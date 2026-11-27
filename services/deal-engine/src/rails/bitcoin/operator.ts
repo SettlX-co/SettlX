@@ -77,12 +77,19 @@ async function locked(d: BitcoinOperatorDeps, fn: () => Promise<OperatorAnswer>)
   return r.ran ? r.value : BUSY;
 }
 
+/** What the routes take: a sweep id is a uuid (bitcoin_sweeps.id), a redemption reference 0x and 64 hex digits. */
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const REDEMPTION_REF = /^0x[0-9a-fA-F]{64}$/;
+const BAD_SWEEP_ID: OperatorAnswer = { status: 400, body: { error: 'the sweep id must be a uuid' } };
+const BAD_REF: OperatorAnswer = { status: 400, body: { error: 'the redemption reference must be 0x and 64 hex digits' } };
+
 const outcome = (abandoned: boolean, reason: string, extra: Record<string, unknown> = {}): OperatorAnswer => (abandoned
   ? { status: 200, body: { ok: true, abandoned: true, reason, ...extra } }
   : { status: 409, body: { error: reason, code: 'NOT_ABANDONED', abandoned: false, ...extra } });
 
 /** Give up the open sweep the chain shows nowhere (sweep.ts abandonBitcoinSweep): its deposits are free for the next. */
 export function abandonSweepAsOperator(d: BitcoinOperatorDeps, sweepId: string): Promise<OperatorAnswer> {
+  if (!UUID.test(sweepId)) return Promise.resolve(BAD_SWEEP_ID);
   return locked(d, async () => {
     const r = await abandonBitcoinSweep({ network: d.network, chain: await d.chain(), store: d.sweeps, log: d.alert }, sweepId);
     return outcome(r.abandoned, r.reason, { sweepId });
@@ -113,6 +120,7 @@ const isAnswer = (x: BitcoinWithdrawalRow | OperatorAnswer): x is OperatorAnswer
  * plan.
  */
 export function abandonUnsignedAsOperator(d: BitcoinOperatorDeps, redemptionRef: string): Promise<OperatorAnswer> {
+  if (!REDEMPTION_REF.test(redemptionRef)) return Promise.resolve(BAD_REF);
   return locked(d, async () => {
     const w = await rowOf(d, redemptionRef, ['STUCK']);
     if (isAnswer(w)) return w;
@@ -121,13 +129,21 @@ export function abandonUnsignedAsOperator(d: BitcoinOperatorDeps, redemptionRef:
   });
 }
 
+/** A withdrawal whose payment was found already ABANDONED_CONFLICTED is moved to STUCK with this error. */
+export const CONFLICTED_ERROR = 'the Bitcoin payment can never confirm (proven and abandoned by an operator): retry pays it afresh';
+
 /**
  * Give up a signed payment the chain proves can never confirm (payments.ts
  * abandonConflictedBitcoinPayment) and move its withdrawal to STUCK, so an
  * operator can retry it (paid afresh) or return it. Only for a row that is
  * PAID (Bitcoin rows are PAID at broadcast), BURNED or already STUCK.
+ *
+ * The payment is abandoned first and its row patched second; if the patch
+ * fails (or the process dies between them), calling it again finds the
+ * payment ABANDONED_CONFLICTED and applies the patch then (`already: true`).
  */
 export function abandonConflictedAsOperator(d: BitcoinOperatorDeps, redemptionRef: string): Promise<OperatorAnswer> {
+  if (!REDEMPTION_REF.test(redemptionRef)) return Promise.resolve(BAD_REF);
   return locked(d, async () => {
     const w = await rowOf(d, redemptionRef, ['PAID', 'BURNED', 'STUCK']);
     if (isAnswer(w)) return w;
@@ -135,6 +151,15 @@ export function abandonConflictedAsOperator(d: BitcoinOperatorDeps, redemptionRe
     const record = await deps.store.byRef(redemptionRef);
     if (record && record.withdrawalId !== w.id) {
       return { status: 409, body: { error: `the payment record names withdrawal ${record.withdrawalId}, not ${w.id}: nothing was changed`, code: 'NOT_ABANDONED', abandoned: false } };
+    }
+    // Re-run safe: the payment was already proven dead and abandoned (a run whose row update failed, or a second
+    // press). Its row is moved to STUCK now if it still says PAID or BURNED; once STUCK, nothing changes.
+    if (record?.state === 'ABANDONED_CONFLICTED') {
+      if (w.status !== 'STUCK') await d.rows.update(w.id, { status: 'STUCK', error: CONFLICTED_ERROR });
+      return {
+        status: 200,
+        body: { ok: true, abandoned: true, already: true, reason: 'the payment was already abandoned as never able to confirm', withdrawalId: w.id },
+      };
     }
     const r = await abandonConflictedBitcoinPayment(deps, redemptionRef, {
       updateWithdrawal: async (id: string, patch: ConflictedWithdrawalPatch) => {

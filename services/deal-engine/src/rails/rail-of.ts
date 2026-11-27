@@ -98,7 +98,3 @@ export function railDescription(network: string, decimals?: number): RailDescrip
   return rail.describe(decimals);
 }
 
-/** The networks this deployment runs, in the adapters' registration order. */
-export function runningNetworks(): Network[] {
-  return availableRailAdapters().map((a) => a.network);
-}

@@ -35,7 +35,6 @@ describe('the Bitcoin adapters in the rail registry', () => {
     expect(btc).toMatchObject({ kind: 'bitcoin', network: 'bitcoin-regtest', currency: 'BTC' });
     expect(btc.mirrorToken!()).toBe(MBTC);
     expect(r.availableRailAdapters().map((a) => a.network)).toEqual(['ethereum-sepolia', 'bitcoin-regtest']);
-    expect(r.runningNetworks()).toEqual(['ethereum-sepolia', 'bitcoin-regtest']);
     // Every customer route takes the USD rails only: the Stellar and EVM rails as they were, Bitcoin never.
     expect(r.railAdaptersOf('USD').map((a) => a.network)).toEqual(['ethereum-sepolia']);
     expect(r.railAdaptersOf('BTC').map((a) => a.network)).toEqual(['bitcoin-regtest']);

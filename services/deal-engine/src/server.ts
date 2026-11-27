@@ -14,7 +14,7 @@ import { hotWalletAgainstAccounts } from './accounts/hot-wallet-check';
 import { AccountShortError, balanceOf, credit, debit, entriesOf, hasEntry, totalBalances } from './accounts/ledger';
 import { ReleaseOrchestrator } from './release.orchestrator';
 import { verifyChain } from './audit';
-import { DealContext, isEvmNetwork, SATOSHIS_PER_MIRROR_UNIT } from '@settlx/shared';
+import { DealContext, isEvmNetwork } from '@settlx/shared';
 import { db, schema } from './db/client';
 import { eq } from 'drizzle-orm';
 import cors from '@fastify/cors';
@@ -42,8 +42,9 @@ import { mailConfig } from './mail/sender';
 import { LOGGER_OPTIONS, redactedNotFound } from './log-redact';
 import { startRails, availableRails, publicPayoutDeps, RAILS_EVERY_MS, runningRails, type Network } from './rails/runtime';
 import { BitcoinAdapter } from './rails/bitcoin/adapter';
-import { bitcoinReserveReport } from './rails/bitcoin/reserve';
-import { bip21 } from './rails/bitcoin/fees';
+import { bitcoinMapEntry, bitcoinReserveReport, unavailableBitcoinReserve } from './rails/bitcoin/reserve';
+import { bitcoinPaymentRequest } from './rails/bitcoin/fees';
+import { reservesView } from './rails/reserves/view';
 import { bitcoinPaymentStore, bitcoinSweepStore } from './rails/bitcoin/store';
 import { BITCOIN_PASS_LOCK_NAMESPACE, bitcoinAlarms } from './rails/bitcoin/tick';
 import {
@@ -5457,11 +5458,9 @@ async function depositsOf(rows: Awaited<ReturnType<DealRepository['dealDeposits'
     // Every figure through formatUnits, so the same amount always reads the same.
     const fmt = (v: unknown) => ethers.formatUnits(displayToBase(String(v), decimals), decimals);
     // Bitcoin: the deposit's own address, and the BIP-21 request for what it asked (mirror units x 100 satoshis).
+    // Read in mBTC decimals (rails/bitcoin/fees.ts bitcoinPaymentRequest), never the USD mirror's.
     const btc = r.network && knownRail(r.network)?.kind === 'bitcoin'
-      ? (() => {
-        const sats = displayToBase(String(r.declaredAmount), decimals) * SATOSHIS_PER_MIRROR_UNIT;
-        return { sats: sats.toString(), paymentRequest: bip21(r.network!, r.accountRef, sats) };
-      })()
+      ? bitcoinPaymentRequest(r.network, r.accountRef, String(r.declaredAmount))
       : null;
     return {
       id: r.id, network: r.network, createdAt: r.createdAt,
@@ -7099,32 +7098,18 @@ app.get('/v1/rails/reserves', { preHandler: requireOperator }, async (_req, repl
     railBacking(sx, network),
     { log: (m, x) => app.log.warn({ x }, m) });
   const reserved = await publicReserved(decimals);
-  const fmt = (r: any) => ({
-    ...r,
-    // What public crypto deals still hold on this chain: not for secure users to withdraw.
-    reserved: ethers.formatUnits(reserved.get(r.network) ?? 0n, decimals),
-    hot: { ...r.hot, balance: ethers.formatUnits(r.hot.balance, decimals), target: ethers.formatUnits(r.hot.target, decimals) },
-    inflow: ethers.formatUnits(r.inflow, decimals), vaultCap: ethers.formatUnits(r.vaultCap, decimals),
-    vaults: r.vaults.map((v: any) => ({ ...v, balance: ethers.formatUnits(v.balance, decimals) })),
-    moves: r.moves.map((m: any) => ({ ...m, amount: ethers.formatUnits(BigInt(m.amount), decimals), signed: undefined })),
-    backing: ethers.formatUnits(r.backing, decimals), owed: ethers.formatUnits(r.owed, decimals), held: ethers.formatUnits(r.held, decimals),
-    atRisk: ethers.formatUnits(r.atRisk, decimals), shortfall: ethers.formatUnits(r.shortfall, decimals),
-  });
   // Bitcoin (Phase A): the treasury only, all of it at risk, in mBTC. One whose explorer cannot be read now is
-  // listed as unavailable, never left out and never failing the other rails' report.
+  // listed as unavailable, in the same full shape zeroed, never left out and never failing the other rails' report.
   const bitcoin = await Promise.all(bitcoinRails().map(async (a) => {
     try {
-      const r = await bitcoinReserveOf(a);
-      return {
-        ...fmt(r),
-        maxTreasury: r.maxTreasurySats === null ? null : ethers.formatUnits(r.maxTreasurySats / 100n, decimals),
-      };
+      return await bitcoinReserveOf(a);
     } catch (e) {
       app.log.warn({ err: String(e) }, `${a.network}: could not read the Bitcoin treasury`);
-      return { network: a.network, kind: 'bitcoin', currency: 'BTC', protected: false, unavailable: true };
+      return unavailableBitcoinReserve(a.network, a.treasury(), a.railConfig().maxTreasury);
     }
   }));
-  return reply.send(bigintsAsStrings([...report.map(fmt), ...bitcoin]));
+  // Each rail in its own mirror's decimals (rails/reserves/view.ts): the USD rails in the deployment's, Bitcoin in mBTC's.
+  return reply.send(bigintsAsStrings(reservesView(report, bitcoin, decimals, reserved)));
 });
 
 /**
@@ -7156,19 +7141,10 @@ app.get('/v1/rails/map', { preHandler: requireOperator }, async (_req, reply) =>
   const chains = await readEachRail(runningRails(), async (network) => {
     const btc = bitcoinRails().find((a) => a.network === network);
     if (btc) {
-      const stuck = stuckAll.filter((w) => w.network === network);
+      // In mBTC decimals (rails/bitcoin/reserve.ts bitcoinMapEntry), never the USD mirror's.
       const r = await bitcoinReserveOf(btc);
       const limits = await railLimitsFor(network, env.decimals, drivers);
-      return {
-        network, currency: 'BTC', protected: false, note: r.note,
-        inDepositAddresses: f(0n), hot: f(r.held), vaults: [], inVaults: f(0n), atRisk: f(r.atRisk), held: f(r.held), owed: f(r.owed),
-        mintedOnSecurex: f(r.backing), covered: r.held - r.owed >= r.backing,
-        // What the treasury can pay out now (rails/availability.ts freeOn): min(backing, capacity) less what is queued.
-        free: f(freeOn(limits)),
-        reserved: f(0n),
-        stuckPayouts: stuck.length, stuckAmount: f(stuck.reduce((t, w) => t + BigInt(w.gross), 0n)),
-        heldPublicPayouts: heldAll.filter((w) => w.network === network).length,
-      };
+      return bitcoinMapEntry(r, freeOn(limits), stuckAll.filter((w) => w.network === network), heldAll.filter((w) => w.network === network).length);
     }
     const driver = drivers.find((d) => d.network === network);
     const hot = await hotBalanceOf(network, env.decimals);
@@ -7412,6 +7388,8 @@ app.post('/v1/rails/bitcoin/payments/:redemptionRef/abandon-conflicted', { preHa
   if (r.body.abandoned === true) {
     await repo.recordAudit(null, (req as any).user.sub, 'BITCOIN_PAYMENT_ABANDONED', {
       network: d.network, redemptionRef, withdrawalId: r.body.withdrawalId, signed: true, conflict: r.body.conflict,
+      // A re-run that found the payment already abandoned and moved its row to STUCK (rails/bitcoin/operator.ts).
+      already: r.body.already === true,
     });
   }
   return reply.code(r.status).send(r.body);

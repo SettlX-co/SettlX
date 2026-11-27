@@ -27,6 +27,7 @@ const cfg: BitcoinRailConfig = {
 };
 const TREASURY = treasuryAddress(cfg);
 const TREASURY_SCRIPT = scriptOfAddress(NET, TREASURY);
+const SWEEP = '00000000-0000-4000-8000-000000000001';
 const DEST = p2wpkh(pubECDSA(new Uint8Array(32).fill(11)), TEST_NETWORK).address!;
 
 class Rows {
@@ -93,14 +94,28 @@ describe('the operator actions run under the Bitcoin pass lock', () => {
   it('a pass holding the lock: 409 BITCOIN_PASS_RUNNING, and nothing is read or changed', async () => {
     const t = await setup({ busy: true });
     for (const r of [
-      await abandonSweepAsOperator(t.d, 's-1'),
-      await abandonUnsignedAsOperator(t.d, '0x01'),
-      await abandonConflictedAsOperator(t.d, '0x01'),
+      await abandonSweepAsOperator(t.d, SWEEP),
+      await abandonUnsignedAsOperator(t.d, '0x' + '01'.repeat(32)),
+      await abandonConflictedAsOperator(t.d, '0x' + '01'.repeat(32)),
     ]) {
       expect(r).toEqual({ status: 409, body: expect.objectContaining({ code: 'BITCOIN_PASS_RUNNING' }) });
     }
     expect(t.locks).toHaveLength(3);
     expect(t.rows.patches).toEqual([]);
+  });
+});
+
+describe('the route parameters are checked before anything is read', () => {
+  it('answers 400 for a sweep id that is not a uuid and a redemption reference that is not 0x and 64 hex digits', async () => {
+    const t = await setup();
+    for (const bad of ['s-1', "1'; drop table x", '', '0x' + 'ab'.repeat(32)]) {
+      expect(await abandonSweepAsOperator(t.d, bad)).toEqual({ status: 400, body: { error: expect.stringMatching(/sweep id/) } });
+    }
+    for (const bad of ['0x01', 'ab'.repeat(32), '0x' + 'zz'.repeat(32), '0x' + 'ab'.repeat(33)]) {
+      expect(await abandonUnsignedAsOperator(t.d, bad)).toEqual({ status: 400, body: { error: expect.stringMatching(/redemption reference/) } });
+      expect(await abandonConflictedAsOperator(t.d, bad)).toEqual({ status: 400, body: { error: expect.stringMatching(/redemption reference/) } });
+    }
+    expect(t.locks).toEqual([]);
   });
 });
 
@@ -151,6 +166,31 @@ describe('abandon-conflicted', () => {
     expect(t.rows.rows.get('w-1')).toMatchObject({ status: 'STUCK', error: expect.stringMatching(/can never confirm/) });
   });
 
+  it('recovers when the row update failed after the payment was abandoned: called again, the row ends STUCK', async () => {
+    const t = await conflicted();
+    const update = t.rows.update.bind(t.rows);
+    let fail = true;
+    t.rows.update = async (id, patch) => { if (fail) { fail = false; throw new Error('the database went away'); } return update(id, patch); };
+    await expect(abandonConflictedAsOperator(t.d, t.w.redemptionRef)).rejects.toThrow(/went away/);
+    expect(t.record().state).toBe('ABANDONED_CONFLICTED');
+    expect(t.rows.rows.get('w-1')!.status).toBe('PAID');
+    const again = await abandonConflictedAsOperator(t.d, t.w.redemptionRef);
+    expect(again).toMatchObject({ status: 200, body: { ok: true, abandoned: true, already: true, withdrawalId: 'w-1' } });
+    expect(t.rows.rows.get('w-1')).toMatchObject({ status: 'STUCK', error: expect.stringMatching(/never confirm/) });
+    // And once it is STUCK, a third call changes nothing more.
+    const patches = t.rows.patches.length;
+    expect(await abandonConflictedAsOperator(t.d, t.w.redemptionRef)).toMatchObject({ status: 200, body: { already: true } });
+    expect(t.rows.patches).toHaveLength(patches);
+  });
+
+  it('a payment confirmed meanwhile wins the race: the abandon is refused and the row stays PAID', async () => {
+    const t = await conflicted();
+    t.store.abandonConflicted = async () => false;
+    expect(await abandonConflictedAsOperator(t.d, t.w.redemptionRef)).toMatchObject({ status: 409, body: { code: 'NOT_ABANDONED', error: expect.stringMatching(/changed meanwhile/) } });
+    expect(t.rows.rows.get('w-1')!.status).toBe('PAID');
+    expect(t.rows.patches).toEqual([]);
+  });
+
   it('refuses while the conflicting spend is not N deep, and changes neither the payment nor the row', async () => {
     const t = await conflicted('PAID', N - 1);
     const r = await abandonConflictedAsOperator(t.d, t.w.redemptionRef);
@@ -176,22 +216,22 @@ describe('abandon-conflicted', () => {
 
 describe('abandon a sweep', () => {
   const sweep = (state: SweepRecord['state'] = 'BROADCAST'): SweepRecord => ({
-    id: 's-1', network: NET, txid: txidOf('sweep'), rawTx: '00', inputs: [], amountSats: 1_000n, feeSats: 100n, state,
+    id: SWEEP, network: NET, txid: txidOf('sweep'), rawTx: '00', inputs: [], amountSats: 1_000n, feeSats: 100n, state,
   });
 
   it('gives up the open sweep the chain shows nowhere', async () => {
     const t = await setup();
     t.sweeps.record = sweep();
-    expect(await abandonSweepAsOperator(t.d, 's-1')).toEqual({ status: 200, body: { ok: true, abandoned: true, reason: expect.any(String), sweepId: 's-1' } });
-    expect(t.sweeps.abandoned).toEqual(['s-1']);
+    expect(await abandonSweepAsOperator(t.d, SWEEP)).toEqual({ status: 200, body: { ok: true, abandoned: true, reason: expect.any(String), sweepId: SWEEP } });
+    expect(t.sweeps.abandoned).toEqual([SWEEP]);
   });
 
   it('refuses one the chain knows, and one that is not the open sweep', async () => {
     const t = await setup();
     t.sweeps.record = sweep();
     t.chain.send({ txid: txidOf('sweep'), outs: [{ script: TREASURY_SCRIPT, value: 900 }] });
-    expect(await abandonSweepAsOperator(t.d, 's-1')).toMatchObject({ status: 409, body: { code: 'NOT_ABANDONED', error: expect.stringMatching(/known on chain/) } });
-    expect(await abandonSweepAsOperator(t.d, 's-2')).toMatchObject({ status: 409, body: { error: 'that is not the open sweep' } });
+    expect(await abandonSweepAsOperator(t.d, SWEEP)).toMatchObject({ status: 409, body: { code: 'NOT_ABANDONED', error: expect.stringMatching(/known on chain/) } });
+    expect(await abandonSweepAsOperator(t.d, '00000000-0000-4000-8000-000000000002')).toMatchObject({ status: 409, body: { error: 'that is not the open sweep' } });
     expect(t.sweeps.abandoned).toEqual([]);
   });
 });

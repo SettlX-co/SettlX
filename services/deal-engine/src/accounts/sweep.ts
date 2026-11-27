@@ -7,13 +7,16 @@ import { credit } from './ledger';
 import { sweptToAccount } from '../modes-guards';
 import { creditReturnRepayingLoan, loanDeliveredTo } from '../loans/repay';
 import { moneyAuditTarget } from '../b2b/view';
+import { knownRail, railCurrency } from '../rails/rail-of';
+import { USD_RAIL_CURRENCY } from '../rails/rail';
 
 /**
  * Keeps company accounts true, every pass of the rails loop.
  *
  * 1. A deposit into an account, once minted to the hot wallet, is credited to
  *    the company (the credit row is the proof; the ledger entry follows it).
- * 2. An account withdrawal refused before anything was burned is credited back.
+ * 2. An account withdrawal refused before anything was burned is credited back,
+ *    when it is in the USD mirror; one on a BTC rail is raised, never credited.
  * 3. Money a deal paid to a party's deal address (a tranche, a refund, the
  *    unused fund) is collected into the hot wallet and credited to that party.
  *    A back-to-back sale's seller address is collected the same way: the
@@ -62,6 +65,18 @@ export async function accountsTick(
     if (await credit({ userId: d.user_id, kind: 'DEPOSIT', amount: money(d.net), ref: d.deposit_ref, network: d.network, tx: d.mint_tx })) credited++;
   }
   for (const w of await repo.failedUnburnedAccountWithdrawals()) {
+    // Only a USD-mirror withdrawal goes back to the USDC ledger: a Bitcoin row's gross is mBTC (accounts/returns.ts,
+    // the same test). It stays FAILED and uncredited, raised once per row per process: there is no BTC ledger yet.
+    const rail = knownRail(w.network);
+    if (rail && railCurrency(rail) !== USD_RAIL_CURRENCY) {
+      if (!warned.has(`not-usd:${w.id}`)) {
+        warned.add(`not-usd:${w.id}`);
+        log(`ALARM: a refused account withdrawal on ${w.network} is in ${railCurrency(rail)}: not credited back to the USDC ledger (there is no ${railCurrency(rail)} ledger); it stays FAILED for an operator`, {
+          withdrawalId: w.id, userId: w.userId, gross: w.gross,
+        });
+      }
+      continue;
+    }
     if (await credit({ userId: w.userId, kind: 'WITHDRAW_REVERSED', amount: money(w.gross), ref: w.id, network: w.network })) credited++;
   }
 

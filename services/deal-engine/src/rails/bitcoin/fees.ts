@@ -1,4 +1,5 @@
-import { BTC_UNITS } from '@settlx/shared';
+import { BTC, BTC_UNITS, SATOSHIS_PER_MIRROR_UNIT } from '@settlx/shared';
+import { ethers } from 'ethers';
 import { DEPOSIT_FEE_BPS, depositGross, feeOf } from '../fees';
 import { validateBitcoinAddress } from './address';
 
@@ -67,4 +68,14 @@ export function bip21(network: string, address: string, sats?: bigint | null): s
   if (sats === undefined || sats === null) return `bitcoin:${address}`;
   if (sats <= 0n) throw new Error('a payment request must be for more than zero');
   return `bitcoin:${address}?amount=${btcDecimal(sats)}`;
+}
+
+/**
+ * The payment request of a Bitcoin deposit as stored: its declared amount is
+ * mBTC text, read in the mBTC mirror's decimals (never the USD mirror's),
+ * times 100 satoshis a unit.
+ */
+export function bitcoinPaymentRequest(network: string, address: string, declaredAmount: string): { sats: string; paymentRequest: string } {
+  const sats = ethers.parseUnits(declaredAmount, BTC.mirrorDecimals) * SATOSHIS_PER_MIRROR_UNIT;
+  return { sats: sats.toString(), paymentRequest: bip21(network, address, sats) };
 }

@@ -122,7 +122,6 @@ describe('the rail adapters behind it', () => {
   it('lists the rails this deployment runs, the EVM chains first and Stellar last, and none it does not', () => {
     const all = fresh();
     expect(all.availableRailAdapters().map((a) => a.network)).toEqual(['ethereum-sepolia', 'stellar-testnet']);
-    expect(all.runningNetworks()).toEqual(['ethereum-sepolia', 'stellar-testnet']);
     const evmOnly = fresh(false);
     expect(evmOnly.availableRailAdapters().map((a) => a.network)).toEqual(['ethereum-sepolia']);
     expect(() => evmOnly.railFor('stellar-testnet')).toThrow('this deployment has no stellar-testnet rail');

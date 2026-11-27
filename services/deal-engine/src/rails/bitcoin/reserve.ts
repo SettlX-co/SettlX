@@ -1,3 +1,5 @@
+import { ethers } from 'ethers';
+import { BTC } from '@settlx/shared';
 import type { BitcoinChain } from './deposits';
 import { SATS_PER_MIRROR_UNIT } from './payments';
 
@@ -65,5 +67,37 @@ export async function bitcoinReserveReport(d: BitcoinReserveDeps) {
     atRisk: held,
     covered: held >= needed,
     shortfall: needed > held ? needed - held : 0n,
+  };
+}
+
+export type BitcoinReserve = Awaited<ReturnType<typeof bitcoinReserveReport>>;
+
+/**
+ * A Bitcoin rail whose explorer cannot be read now: the report entry's full
+ * shape with every figure zero (the operators' page reads `hot`, `vaults` and
+ * `moves` on every entry), `covered: false`, and `unavailable: true`.
+ */
+export function unavailableBitcoinReserve(network: string, treasuryAddress: string | null, maxTreasury: bigint | null): BitcoinReserve & { unavailable: true } {
+  return {
+    network, kind: 'bitcoin', currency: 'BTC', protected: false, note: PHASE_A_NOTE,
+    hot: { address: treasuryAddress ?? '', balance: 0n, target: 0n },
+    treasurySats: 0n, maxTreasurySats: maxTreasury, inflow: 0n, vaultCap: 0n, vaults: [], moves: [],
+    backing: 0n, owed: 0n, held: 0n, atRisk: 0n, covered: false, shortfall: 0n,
+    unavailable: true,
+  };
+}
+
+/** The rails map's entry of a Bitcoin rail (server.ts /v1/rails/map), in the mBTC mirror's decimals. */
+export function bitcoinMapEntry(r: BitcoinReserve, free: bigint, stuck: Array<{ gross: string }>, heldPublicPayouts: number) {
+  const f = (v: bigint) => ethers.formatUnits(v, BTC.mirrorDecimals);
+  return {
+    network: r.network, currency: 'BTC', protected: false, note: r.note,
+    inDepositAddresses: f(0n), hot: f(r.held), vaults: [], inVaults: f(0n), atRisk: f(r.atRisk), held: f(r.held), owed: f(r.owed),
+    mintedOnSecurex: f(r.backing), covered: r.held - r.owed >= r.backing,
+    // What the treasury can pay out now (rails/availability.ts freeOn): min(backing, capacity) less what is queued.
+    free: f(free),
+    reserved: f(0n),
+    stuckPayouts: stuck.length, stuckAmount: f(stuck.reduce((t, w) => t + BigInt(w.gross), 0n)),
+    heldPublicPayouts,
   };
 }
