@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, inArray, isNull, lt, sql } from 'drizzle-orm';
 import { db, schema } from '../../db/client';
 import { DEPOSIT_WATCH_DAYS } from '../../deal.repository';
 import type { BitcoinCreditRow, BitcoinCreditState, BitcoinCreditStore, WatchedBitcoinAddress } from './deposits';
@@ -46,11 +46,13 @@ function toRow(r: CreditDbRow): BitcoinCreditRow {
     depositRef: r.depositRef, network: r.network, depositId: r.depositId, intentId: r.intentId, address: r.address,
     txid: r.txid, vout: r.vout, sats: r.sats, state: r.state as BitcoinCreditState,
     blockHash: r.blockHash, blockHeight: r.blockHeight, lastSeenTip: r.lastSeenTip, recipient: r.recipient, mintTx: r.mintTx,
+    firstSeenAt: r.createdAt,
   };
 }
 
+/** A patch as columns: the reference, the network and when it was first seen never change. */
 function toColumns(p: Partial<BitcoinCreditRow>) {
-  const { depositRef: _r, network: _n, ...rest } = p;
+  const { depositRef: _r, network: _n, firstSeenAt: _f, ...rest } = p;
   return rest;
 }
 
@@ -61,19 +63,23 @@ export function bitcoinCreditStore(network: string): BitcoinCreditStore {
   const cursorName = `bitcoin:${network}`;
   return {
     async watched(): Promise<WatchedBitcoinAddress[]> {
+      // Every address within the horizon (a database read); the pass chooses which few to read on chain.
       const rows = await db.select({
-        depositId: a.depositId, address: a.address,
-        intentId: i.id, recipient: i.recipient, status: i.status,
-        expired: sql<boolean>`${i.createdAt} <= now() - ${days(DEPOSIT_WATCH_DAYS)}`,
+        depositId: a.depositId, address: a.address, openedAt: a.createdAt, lastReadAt: a.lastReadAt,
+        intentId: i.id, recipient: i.recipient, status: i.status, intentOpenedAt: i.createdAt,
       }).from(a)
         .leftJoin(i, and(eq(i.id, a.depositId), eq(i.network, network)))
         .where(and(eq(a.network, network), sql`${a.createdAt} > now() - ${days(DEPOSIT_WATCH_DAYS + BITCOIN_LAPSED_WATCH_DAYS)}`));
       return rows.map((r) => ({
-        depositId: r.depositId, address: r.address,
-        intent: r.intentId && r.recipient
-          ? { id: r.intentId, recipient: r.recipient, expired: r.status === 'EXPIRED' || r.expired === true }
+        depositId: r.depositId, address: r.address, openedAt: r.openedAt, lastReadAt: r.lastReadAt,
+        intent: r.intentId && r.recipient && r.intentOpenedAt
+          ? { id: r.intentId, recipient: r.recipient, openedAt: r.intentOpenedAt, closed: r.status === 'EXPIRED' }
           : null,
       }));
+    },
+    async markRead(addresses: string[], at: Date) {
+      if (!addresses.length) return;
+      await db.update(a).set({ lastReadAt: at }).where(and(eq(a.network, network), inArray(a.address, addresses)));
     },
     async rows(recheckFrom: number) {
       const rows = await db.select().from(c).where(and(eq(c.network, network), sql`(
@@ -85,7 +91,7 @@ export function bitcoinCreditStore(network: string): BitcoinCreditStore {
       const done = await db.insert(c).values({
         depositRef: r.depositRef, network: r.network, depositId: r.depositId, intentId: r.intentId, address: r.address,
         txid: r.txid, vout: r.vout, sats: r.sats, state: r.state, blockHash: r.blockHash, blockHeight: r.blockHeight,
-        lastSeenTip: r.lastSeenTip, recipient: r.recipient, mintTx: r.mintTx,
+        lastSeenTip: r.lastSeenTip, recipient: r.recipient, mintTx: r.mintTx, createdAt: r.firstSeenAt,
       })
         .onConflictDoNothing().returning({ id: c.id });
       return done.length > 0;
@@ -141,13 +147,20 @@ export function bitcoinSweepStore(network: string): SweepStore {
       const [r] = await db.select().from(s).where(and(eq(s.network, network), inArray(s.state, ['PLANNED', 'BROADCAST']))).limit(1);
       return r ? toSweep(r) : null;
     },
-    async candidates(limit: number): Promise<SweepUtxo[]> {
-      const rows = await db.select({
-        depositRef: c.depositRef, address: c.address, index: a.derivationIndex, txid: c.txid, vout: c.vout, sats: c.sats,
+    async candidates(limit: number, minSats: bigint): Promise<SweepUtxo[]> {
+      // Worth sweeping at the current rate, largest first: outputs not worth it can never fill the batch.
+      return db.select({
+        depositRef: c.depositRef, address: c.address, index: a.derivationIndex, txid: c.txid, vout: c.vout, sats: c.sats, since: c.createdAt,
       }).from(c).innerJoin(a, and(eq(a.depositId, c.depositId), eq(a.address, c.address)))
-        .where(and(eq(c.network, network), eq(c.state, 'CREDITED'), isNull(c.sweepId)))
-        .orderBy(asc(c.blockHeight), asc(c.depositRef)).limit(limit);
-      return rows;
+        .where(and(eq(c.network, network), eq(c.state, 'CREDITED'), isNull(c.sweepId), gt(c.sats, minSats)))
+        .orderBy(desc(c.sats), asc(c.depositRef)).limit(limit);
+    },
+    async stale(before: Date, limit: number): Promise<SweepUtxo[]> {
+      return db.select({
+        depositRef: c.depositRef, address: c.address, index: a.derivationIndex, txid: c.txid, vout: c.vout, sats: c.sats, since: c.createdAt,
+      }).from(c).innerJoin(a, and(eq(a.depositId, c.depositId), eq(a.address, c.address)))
+        .where(and(eq(c.network, network), eq(c.state, 'CREDITED'), isNull(c.sweepId), lt(c.createdAt, before)))
+        .orderBy(asc(c.createdAt)).limit(limit);
     },
     async plan(r: SweepRecord) {
       try {
@@ -166,7 +179,7 @@ export function bitcoinSweepStore(network: string): SweepStore {
         });
       } catch (e) {
         // The one-open-sweep index refusing a second open sweep is the other way this is not planned.
-        if (e instanceof SweepNotPlanned || /bitcoin_sweeps_one_open/.test(String((e as any)?.constraint_name ?? (e as Error)?.message))) return false;
+        if (e instanceof SweepNotPlanned || isOneOpenSweepViolation(e)) return false;
         throw e;
       }
     },
@@ -185,3 +198,17 @@ export function bitcoinSweepStore(network: string): SweepStore {
 }
 
 class SweepNotPlanned extends Error {}
+
+/**
+ * Whether `e` is the one-open-sweep index refusing a second open sweep. drizzle-orm 0.45 wraps the driver's error
+ * in a DrizzleQueryError whose message is the failed SQL; the driver's own error (code 23505, the constraint's
+ * name: `constraint_name` from postgres-js, `constraint` from pg) is its `cause`. The bare driver error, and a
+ * message naming the index, are recognised too.
+ */
+export function isOneOpenSweepViolation(e: unknown): boolean {
+  const named = (x: any): boolean => !!x && typeof x === 'object'
+    && ((x.code === '23505' && (x.constraint_name === ONE_OPEN || x.constraint === ONE_OPEN))
+      || (typeof x.message === 'string' && x.message.includes(`"${ONE_OPEN}"`)));
+  return named(e) || named((e as any)?.cause);
+}
+const ONE_OPEN = 'bitcoin_sweeps_one_open';

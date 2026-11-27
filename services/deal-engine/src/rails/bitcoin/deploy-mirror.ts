@@ -21,7 +21,9 @@ import { tokenAdminKey } from '../../fiat/deploy-token';
  * the script refuses to deploy a second one while that is set. The Bitcoin
  * rail reads it from there.
  */
-export const BTC_MIRROR_TOKEN_ENV = 'SECUREX_BTC_TOKEN';
+// The recorded mirror is read by the engine too (tick.ts), which must not load this script's dotenv side effect.
+export { BTC_MIRROR_TOKEN_ENV, recordedBtcMirror } from './mirror';
+import { BTC_MIRROR_TOKEN_ENV, recordedBtcMirror } from './mirror';
 
 /** The devnet (chain id 90210) takes a zero gas price; any other chain prices its own. */
 const DEVNET_CHAIN_ID = 90210;
@@ -31,13 +33,6 @@ export function btcMirrorArgs() {
   return { code: BTC.code, name: BTC.mirrorName, symbol: BTC.mirrorSymbol, decimals: BTC.mirrorDecimals };
 }
 
-/** The BTC mirror this deployment already has: null when none is recorded, a throw when what is recorded is not an address. */
-export function recordedBtcMirror(env: Record<string, string | undefined>): string | null {
-  const v = env[BTC_MIRROR_TOKEN_ENV];
-  if (!v) return null;
-  if (!ethers.isAddress(v)) throw new Error(`${BTC_MIRROR_TOKEN_ENV} ${v} is not an address`);
-  return v;
-}
 
 export interface MirrorArtifact { abi: ethers.InterfaceAbi; bytecode: string }
 

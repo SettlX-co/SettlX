@@ -3,11 +3,15 @@ import type { Credit } from '../deposits';
 import type { BitcoinRailConfig } from './config';
 import { depositAddress, taprootAddress } from './derive';
 import {
+  BITCOIN_LAPSED_READS_PER_PASS, MINT_FAILURES_BEFORE_ALERT, READ_FAILURES_BEFORE_ALERT,
   bitcoinDepositRef, creditBitcoinDeposits, scriptOfAddress, verifiedChain,
   type BitcoinChain, type BitcoinCreditRow, type BitcoinCreditState, type BitcoinCreditStore, type BitcoinDepositDeps,
   type VerifiedChain, type WatchedBitcoinAddress,
 } from './deposits';
 import { FakeChain, txidOf, type FakeTx } from './fake-chain.fixture';
+import { ALERT_MIN_INTERVAL_MS, Alarms } from './alarms';
+
+const DAY = 86_400_000;
 
 const NETWORK = 'bitcoin-testnet' as const;
 const GENESIS = bitcoinNetwork(NETWORK)!.genesisHash;
@@ -27,7 +31,12 @@ class MemStore implements BitcoinCreditStore {
   watchedList: WatchedBitcoinAddress[] = [];
   cp: { block: number; hash: string } | null = null;
   swept = new Set<string>();
+  readonly readLog: string[][] = [];
   async watched() { return this.watchedList.map((w) => ({ ...w, intent: w.intent && { ...w.intent } })); }
+  async markRead(addresses: string[], at: Date) {
+    this.readLog.push([...addresses]);
+    for (const w of this.watchedList) if (addresses.includes(w.address)) w.lastReadAt = at;
+  }
   async rows(recheckFrom: number) {
     return [...this.byRef.values()].filter((r) => !['CREDITED', 'DUST', 'EXPIRED_INTENT'].includes(r.state)
       || r.blockHeight === null || r.blockHeight >= recheckFrom).map((r) => ({ ...r }));
@@ -78,17 +87,24 @@ function issuer() {
   };
 }
 
-function setup(opts: { maxTreasury?: bigint | null } = {}) {
+function setup(opts: { maxTreasury?: bigint | null; budget?: { ms: number; reads: number } } = {}) {
+  const clock = { now: Date.parse('2026-11-01T00:00:00Z') };
+  const alarms = new Alarms(() => clock.now);
   const chain = new FakeChain(NETWORK);
   const store = new MemStore();
   const iss = issuer();
   const credits: Credit[] = [];
   const logs: string[] = [];
   const alerts: { msg: string; detail?: unknown }[] = [];
-  const addr = (id: string, intent: WatchedBitcoinAddress['intent'] = { id, recipient: BUYER, expired: false }) => {
+  /** A deposit's address, opened `ageDays` ago, with its intent (null: none). */
+  const addr = (id: string, intent: WatchedBitcoinAddress['intent'] | 'none' | 'default' = 'default', ageDays = 0) => {
     const { address } = depositAddress(cfg, id);
+    const openedAt = new Date(clock.now - ageDays * DAY);
     chain.scriptOf.set(address, scriptOfAddress(NETWORK, address));
-    store.watchedList.push({ depositId: id, address, intent });
+    store.watchedList.push({
+      depositId: id, address, openedAt, lastReadAt: null,
+      intent: intent === 'none' ? null : intent === 'default' ? { id, recipient: BUYER, openedAt, closed: false } : intent,
+    });
     return address;
   };
   // As repo.recordDepositCredit: one row per deposit reference, a repeat does nothing.
@@ -100,12 +116,15 @@ function setup(opts: { maxTreasury?: bigint | null } = {}) {
     recordCredit: (c) => recordCredit(c),
     log: (m) => { logs.push(m); },
     alert: (msg, detail) => { alerts.push({ msg, detail }); },
+    now: () => clock.now,
+    alarms,
+    ...(opts.budget ? { budget: opts.budget } : {}),
   });
   const pay = (label: string, address: string, value: number, extra: Partial<FakeTx> = {}) =>
     chain.send({ txid: txidOf(label), outs: [{ script: scriptOfAddress(NETWORK, address), address, value }], ...extra });
   const pass = () => creditBitcoinDeposits(deps());
   return {
-    chain, store, iss, credits, logs, alerts, addr, pay, pass, deps,
+    chain, store, iss, credits, logs, alerts, addr, pay, pass, deps, clock, alarms,
     failRecordOnce: () => {
       const real = recordCredit;
       recordCredit = async () => { recordCredit = real; throw new Error('the process died here'); };
@@ -242,8 +261,8 @@ describe('creditBitcoinDeposits: confirmations', () => {
 describe('creditBitcoinDeposits: intents', () => {
   it('flags a payment to an expired intent, and to an address with no intent: never minted, never dropped', async () => {
     const t = setup();
-    const a = t.addr('dep-old', { id: 'dep-old', recipient: BUYER, expired: true });
-    const b = t.addr('dep-none', null);
+    const a = t.addr('dep-old', { id: 'dep-old', recipient: BUYER, openedAt: new Date(t.clock.now - 40 * DAY), closed: false }, 40);
+    const b = t.addr('dep-none', 'none');
     t.pay('late', a, 100_000);
     t.pay('stray', b, 100_000);
     t.chain.mine(2);
@@ -465,5 +484,159 @@ describe('creditBitcoinDeposits: the cursor', () => {
     t.chain.mine(3);
     await t.pass();
     expect(t.store.cp).toEqual({ block: 3, hash: t.chain.hashes[3] });
+  });
+});
+
+describe('creditBitcoinDeposits: expiry is judged when the payment was first seen', () => {
+  it('credits a payment first seen inside the window even when it is buried after the window closed', async () => {
+    const t = setup();
+    const a = t.addr('dep-29', 'default', 29);
+    t.pay('p1', a, 100_000);
+    await t.pass(); // first seen on day 29, in the mempool
+    t.clock.now += 2 * DAY; // day 31
+    t.chain.mine(N);
+    expect(await t.pass()).toMatchObject({ credited: 1, flagged: 0 });
+  });
+
+  it('flags a payment first seen after the window closed', async () => {
+    const t = setup();
+    const a = t.addr('dep-31', 'default', 31);
+    t.pay('p1', a, 100_000);
+    t.chain.mine(N);
+    expect(await t.pass()).toMatchObject({ credited: 0, flagged: 1 });
+    expect(t.store.state(ref('p1'))).toBe('EXPIRED_INTENT');
+  });
+
+  it('flags a payment to an intent closed as EXPIRED, whatever its age', async () => {
+    const t = setup();
+    const a = t.addr('dep-x', { id: 'dep-x', recipient: BUYER, openedAt: new Date(t.clock.now), closed: true });
+    t.pay('p1', a, 100_000);
+    t.chain.mine(N);
+    expect(await t.pass()).toMatchObject({ flagged: 1 });
+  });
+
+  it('never moves a HELD deposit to EXPIRED_INTENT, however long the ceiling holds it', async () => {
+    const t = setup({ maxTreasury: 50_000n });
+    const a = t.addr('dep-1', 'default', 25);
+    t.pay('p1', a, 100_000);
+    t.chain.mine(N);
+    expect(await t.pass()).toMatchObject({ held: 1 });
+    t.clock.now += 60 * DAY;
+    // Even its intent closed meanwhile: a deposit admitted and held stays HELD for an operator, never flagged as expired.
+    t.store.watchedList[0].intent!.closed = true;
+    t.chain.mine();
+    expect(await t.pass()).toMatchObject({ held: 1, flagged: 0 });
+    expect(t.store.state(ref('p1'))).toBe('HELD');
+  });
+});
+
+describe('creditBitcoinDeposits: which addresses a pass reads', () => {
+  it('reads every address of the last 30 days and every address with a payment not final; lapsed ones round-robin, a bounded batch per pass', async () => {
+    const t = setup();
+    const fresh = t.addr('fresh', 'default', 1);
+    const lapsedPending = t.addr('lapsed-pending', 'default', 100);
+    const lapsed = Array.from({ length: BITCOIN_LAPSED_READS_PER_PASS + 5 }, (_, i) => t.addr(`old-${i}`, 'default', 60 + i));
+    // A payment not final at a lapsed address keeps that address read every pass.
+    t.store.byRef.set('ref-x', {
+      depositRef: 'ref-x', network: NETWORK, depositId: 'lapsed-pending', intentId: 'lapsed-pending', address: lapsedPending,
+      txid: txidOf('x'), vout: 0, sats: 1n, state: 'PENDING', blockHash: null, blockHeight: null, lastSeenTip: 0,
+      recipient: null, mintTx: null, firstSeenAt: new Date(t.clock.now),
+    });
+    await t.pass();
+    const first = t.store.readLog[0];
+    expect(first).toEqual(expect.arrayContaining([fresh, lapsedPending]));
+    expect(first.filter((x) => lapsed.includes(x))).toHaveLength(BITCOIN_LAPSED_READS_PER_PASS);
+    t.clock.now += 60_000;
+    await t.pass();
+    const second = t.store.readLog[1];
+    // The lapsed ones not read last time come first.
+    const unreadBefore = lapsed.filter((x) => !first.includes(x));
+    expect(second).toEqual(expect.arrayContaining(unreadBefore));
+    expect(second).toEqual(expect.arrayContaining([fresh, lapsedPending]));
+    expect(second.filter((x) => lapsed.includes(x))).toHaveLength(BITCOIN_LAPSED_READS_PER_PASS);
+  });
+
+  it('stops reading when the pass budget is spent and reads the unread addresses first next pass', async () => {
+    const t = setup({ budget: { ms: 60_000, reads: 3 } });
+    const addrs = Array.from({ length: 5 }, (_, i) => t.addr(`dep-${i}`));
+    for (const [i, a] of addrs.entries()) t.pay(`p${i}`, a, 100_000);
+    t.chain.mine(N);
+    const r1 = await t.pass();
+    expect(r1).toMatchObject({ credited: 3, budgetSpent: true });
+    expect(t.store.readLog[0]).toHaveLength(3);
+    t.clock.now += 60_000;
+    const r2 = await t.pass();
+    expect(r2.credited).toBe(2);
+    expect(t.store.readLog[1].slice(0, 2).sort()).toEqual(addrs.filter((a) => !t.store.readLog[0].includes(a)).sort());
+    expect(t.iss.mints).toHaveLength(5);
+  });
+
+  it('stops on the time budget too', async () => {
+    const t = setup({ budget: { ms: 1_000, reads: 1_000 } });
+    const addrs = Array.from({ length: 4 }, (_, i) => t.addr(`dep-${i}`));
+    const view = t.chain.view();
+    const slow = { ...view, addressTxs: async (a: string) => { t.clock.now += 600; return view.addressTxs(a); } };
+    const r = await creditBitcoinDeposits({ ...t.deps(), chain: slow as VerifiedChain });
+    expect(r.budgetSpent).toBe(true);
+    expect(t.store.readLog[0]).toHaveLength(2);
+    expect(addrs).toEqual(expect.arrayContaining(t.store.readLog[0]));
+  });
+});
+
+describe('creditBitcoinDeposits: alarms escalate and are rate-limited', () => {
+  it('raises an address that keeps failing to read after READ_FAILURES_BEFORE_ALERT passes, then not again within the interval', async () => {
+    const t = setup();
+    t.addr('dep-1');
+    t.chain.down.addressTxs = true;
+    for (let i = 1; i < READ_FAILURES_BEFORE_ALERT; i++) { await t.pass(); t.clock.now += 15_000; }
+    expect(t.alerts).toHaveLength(0);
+    await t.pass();
+    expect(t.alerts.map((x) => x.msg)).toEqual([expect.stringMatching(/could not be read .* passes in a row/)]);
+    t.clock.now += 15_000;
+    await t.pass();
+    expect(t.alerts).toHaveLength(1);
+    t.clock.now += ALERT_MIN_INTERVAL_MS;
+    await t.pass();
+    expect(t.alerts).toHaveLength(2);
+    // Read again: the count starts over.
+    t.chain.down.addressTxs = false;
+    await t.pass();
+    t.chain.down.addressTxs = true;
+    t.clock.now += ALERT_MIN_INTERVAL_MS;
+    await t.pass();
+    expect(t.alerts).toHaveLength(2);
+  });
+
+  it('raises a MINTING payment whose Issuer call keeps failing after MINT_FAILURES_BEFORE_ALERT passes', async () => {
+    const t = setup();
+    const a = t.addr('dep-1');
+    t.pay('p1', a, 100_000);
+    t.chain.mine(N);
+    const deps = { ...t.deps(), issueDeposit: async (): Promise<{ txHash: string | null }> => { throw new Error('the relay is down'); } };
+    for (let i = 1; i < MINT_FAILURES_BEFORE_ALERT; i++) { await creditBitcoinDeposits(deps); t.clock.now += 15_000; }
+    expect(t.alerts).toHaveLength(0);
+    expect(t.store.state(ref('p1'))).toBe('MINTING');
+    await creditBitcoinDeposits(deps);
+    expect(t.alerts.map((x) => x.msg)).toEqual([expect.stringMatching(/MINTING .* failed .* passes in a row/)]);
+    // It recovers: minted once.
+    expect(await t.pass()).toMatchObject({ credited: 1 });
+  });
+
+  it('does not repeat the alarm of a stuck MINTING payment every pass', async () => {
+    const t = setup();
+    const a = t.addr('dep-1');
+    t.pay('p1', a, 100_000);
+    t.chain.mine(N);
+    t.failRecordOnce();
+    await t.pass();
+    t.chain.reorg(N, [txidOf('p1')]);
+    t.chain.mine(N + 2);
+    await t.pass();
+    t.clock.now += 15_000;
+    await t.pass();
+    expect(t.alerts).toHaveLength(1);
+    t.clock.now += ALERT_MIN_INTERVAL_MS;
+    await t.pass();
+    expect(t.alerts).toHaveLength(2);
   });
 });

@@ -1,6 +1,7 @@
 import type { BitcoinRailConfig } from './config';
 import type { BitcoinChain, BitcoinCreditStore } from './deposits';
 import { FakeChain } from './fake-chain.fixture';
+import { Alarms } from './alarms';
 import type { SweepStore } from './sweep';
 import { BITCOIN_PASS_LOCK_NAMESPACE, bitcoinTick } from './tick';
 
@@ -19,12 +20,14 @@ function stores() {
     update: async () => { throw new Error('nothing to update'); },
     remove: async () => { throw new Error('nothing to remove'); },
     custodySats: async () => 0n,
+    markRead: async () => undefined,
     cursor: async () => { asked.push('cursor'); return null; },
     saveCursor: async () => { asked.push('saveCursor'); },
   };
   const sweeps: SweepStore = {
     open: async () => { asked.push('open sweep'); return null; },
     candidates: async () => [],
+    stale: async () => [],
     plan: async () => false,
     advance: async () => false,
     swept: async () => undefined,
@@ -49,7 +52,7 @@ describe('bitcoinTick', () => {
     const s = stores();
     const alerts: string[] = [];
     const r = await bitcoinTick({ recordDepositCredit: async () => { throw new Error('no credit'); } }, { issueDeposit: async () => { throw new Error('no mint'); } },
-      cfg, () => undefined, (m) => { alerts.push(m); }, { chainOf: () => wrong.view(), credits: s.credits, sweeps: s.sweeps, sql: lock(true).sql });
+      cfg, () => undefined, (m) => { alerts.push(m); }, { chainOf: () => wrong.view(), credits: s.credits, sweeps: s.sweeps, alarms: new Alarms(), sql: lock(true).sql });
     expect(r).toEqual({ refused: true, busy: false, deposits: null, sweep: null });
     expect(s.asked).toEqual([]);
     expect(alerts).toEqual([
@@ -69,7 +72,7 @@ describe('bitcoinTick', () => {
     const r = await bitcoinTick({ recordDepositCredit: async () => undefined }, { issueDeposit: async () => ({ txHash: null }) }, cfg,
       () => undefined, (m) => { alerts.push(m); }, {
         chainOf: (urls: readonly string[]): BitcoinChain => { used.push([...urls]); return (urls[0] === 'https://b.test' ? wrong : good).view(); },
-        credits: s.credits, sweeps: s.sweeps, sql: l.sql,
+        credits: s.credits, sweeps: s.sweeps, alarms: new Alarms(), sql: l.sql,
       });
     expect(r.refused).toBe(false);
     expect(r.deposits).toMatchObject({ credited: 0, pending: 0, reorged: 0 });
@@ -83,7 +86,7 @@ describe('bitcoinTick', () => {
     const good = new FakeChain('bitcoin-testnet');
     const s = stores();
     const r = await bitcoinTick({ recordDepositCredit: async () => undefined }, { issueDeposit: async () => ({ txHash: null }) }, cfg,
-      () => undefined, () => undefined, { chainOf: () => good.view(), credits: s.credits, sweeps: s.sweeps, sql: lock(false).sql });
+      () => undefined, () => undefined, { chainOf: () => good.view(), credits: s.credits, sweeps: s.sweeps, alarms: new Alarms(), sql: lock(false).sql });
     expect(r).toEqual({ refused: false, busy: true, deposits: null, sweep: null });
     expect(s.asked).toEqual([]);
   });

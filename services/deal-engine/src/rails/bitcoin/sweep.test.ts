@@ -1,11 +1,14 @@
 import { Transaction, p2tr, utils } from '@scure/btc-signer';
+import { signSchnorr } from '@scure/btc-signer/utils.js';
 import type { BitcoinRailConfig } from './config';
 import { bitcoinAddressParams } from './address';
-import { depositAddress } from './derive';
+import { depositAddress, depositSigningKey, taprootAddress } from './derive';
+import { ALERT_MIN_INTERVAL_MS, Alarms } from './alarms';
+import { schnorrVerify } from './bip340.fixture';
 import { scriptOfAddress, type VerifiedChain } from './deposits';
 import { FakeChain, txidOf } from './fake-chain.fixture';
 import {
-  MAX_SWEEP_FEE_RATE, SWEEP_TARGET_BLOCKS, TAPROOT_INPUT_VBYTES, sweepBitcoinDeposits, treasuryAddress,
+  MAX_SWEEP_FEE_RATE, MAX_SWEEP_INPUTS, SWEEP_TARGET_BLOCKS, UNSWEPT_ALERT_AFTER_MS, TAPROOT_INPUT_VBYTES, sweepBitcoinDeposits, treasuryAddress,
   type SweepDeps, type SweepRecord, type SweepState, type SweepStore, type SweepUtxo,
 } from './sweep';
 
@@ -25,7 +28,15 @@ class MemSweeps implements SweepStore {
   failAdvanceOnce = false;
   constructor(private readonly events: string[]) {}
   async open() { return this.sweeps.find((s) => s.state === 'PLANNED' || s.state === 'BROADCAST') ?? null; }
-  async candidates(limit: number) { return this.credits.filter((c) => !this.claimed.has(c.depositRef)).slice(0, limit); }
+  lastMinSats: bigint | null = null;
+  async candidates(limit: number, minSats: bigint) {
+    this.lastMinSats = minSats;
+    return this.credits.filter((c) => !this.claimed.has(c.depositRef) && c.sats > minSats)
+      .sort((a, b) => (a.sats === b.sats ? 0 : a.sats > b.sats ? -1 : 1)).slice(0, limit);
+  }
+  async stale(before: Date, limit: number) {
+    return this.credits.filter((c) => !this.claimed.has(c.depositRef) && c.since < before).slice(0, limit);
+  }
   async plan(r: SweepRecord) {
     this.events.push(`plan ${r.txid}`);
     if (await this.open()) return false;
@@ -45,6 +56,8 @@ class MemSweeps implements SweepStore {
 }
 
 function setup() {
+  const clock = { now: Date.parse('2026-11-01T00:00:00Z') };
+  const alarms = new Alarms(() => clock.now);
   const chain = new FakeChain(NETWORK);
   const events: string[] = [];
   const store = new MemSweeps(events);
@@ -71,7 +84,7 @@ function setup() {
     const { address, index } = depositAddress(cfg, id);
     chain.scriptOf.set(address, scriptOfAddress(NETWORK, address));
     chain.send({ txid: txidOf(label), outs: [{ script: scriptOfAddress(NETWORK, address), address, value: sats }] });
-    const u = { depositRef: `ref-${label}`, address, index, txid: txidOf(label), vout: 0, sats: BigInt(sats) };
+    const u = { depositRef: `ref-${label}`, address, index, txid: txidOf(label), vout: 0, sats: BigInt(sats), since: new Date(clock.now) };
     store.credits.push(u);
     return u;
   };
@@ -79,8 +92,9 @@ function setup() {
     network: NETWORK, confirmations: N, depositSeed: cfg.depositSeed, treasuryAddress: TREASURY,
     chain: chain.view() as VerifiedChain, store,
     log: (m) => { logs.push(m); }, alert: (m) => { alerts.push(m); },
+    now: () => clock.now, alarms,
   });
-  return { chain, store, events, alerts, logs, credit, pass: () => sweepBitcoinDeposits(deps()) };
+  return { chain, store, events, alerts, logs, credit, clock, pass: () => sweepBitcoinDeposits(deps()) };
 }
 
 const parse = (hex: string) => Transaction.fromRaw(Buffer.from(hex, 'hex'));
@@ -125,7 +139,7 @@ describe('sweepBitcoinDeposits', () => {
     const rate = t.chain.feeRates[String(SWEEP_TARGET_BLOCKS)];
     t.credit('dust', Math.ceil(TAPROOT_INPUT_VBYTES * rate));
     t.chain.mine(N);
-    expect(await t.pass()).toMatchObject({ planned: false, dust: 1 });
+    expect(await t.pass()).toMatchObject({ planned: false });
     expect(t.store.sweeps).toHaveLength(0);
     t.credit('dep-1', 100_000);
     t.chain.mine(N);
@@ -209,7 +223,13 @@ describe('sweepBitcoinDeposits', () => {
     expect(await t.pass()).toMatchObject({ planned: false, broadcast: false });
     expect(t.store.sweeps).toHaveLength(1);
     expect(t.store.sweeps[0].state).toBe('PLANNED');
-    expect(t.alerts.some((m) => /sweep/.test(m))).toBe(true);
+    expect(t.alerts.filter((m) => /sweep/.test(m))).toHaveLength(1);
+    // Not every pass: once per interval.
+    await t.pass();
+    expect(t.alerts.filter((m) => /sweep/.test(m))).toHaveLength(1);
+    t.clock.now += ALERT_MIN_INTERVAL_MS;
+    await t.pass();
+    expect(t.alerts.filter((m) => /sweep/.test(m))).toHaveLength(2);
   });
 
   it('treats the node saying it already has the sweep as broadcast', async () => {
@@ -219,5 +239,75 @@ describe('sweepBitcoinDeposits', () => {
     t.chain.reject = 'txn-already-in-mempool';
     expect(await t.pass()).toMatchObject({ planned: true, broadcast: true });
     expect(t.store.sweeps[0].state).toBe('BROADCAST');
+  });
+});
+
+describe('sweepBitcoinDeposits: no starvation', () => {
+  it('sweeps a big deposit behind a full batch of outputs not worth sweeping', async () => {
+    const t = setup();
+    for (let i = 0; i < MAX_SWEEP_INPUTS; i++) t.credit(`dust-${i}`, 150);
+    t.credit('big', 500_000);
+    t.chain.mine(N);
+    expect(await t.pass()).toMatchObject({ planned: true });
+    expect(t.store.sweeps[0].inputs.map((i) => i.depositRef)).toEqual(['ref-big']);
+    // The store is asked only for outputs worth more than they cost to spend at the current rate.
+    expect(t.store.lastMinSats).toBe(BigInt(Math.ceil(TAPROOT_INPUT_VBYTES * t.chain.feeRates[String(SWEEP_TARGET_BLOCKS)])));
+  });
+
+  it('raises a credited deposit left unswept longer than UNSWEPT_ALERT_AFTER_MS, once per interval', async () => {
+    const t = setup();
+    t.credit('dust', 150);
+    t.chain.mine(N);
+    await t.pass();
+    expect(t.alerts).toHaveLength(0);
+    t.clock.now += UNSWEPT_ALERT_AFTER_MS + 1;
+    await t.pass();
+    expect(t.alerts).toEqual([expect.stringMatching(/unswept/)]);
+    await t.pass();
+    expect(t.alerts).toHaveLength(1);
+  });
+});
+
+describe('sweepBitcoinDeposits: the signatures verify on a real chain', () => {
+  it("each input's Schnorr signature verifies against its BIP-341 sighash under the deposit address's output key", async () => {
+    const t = setup();
+    t.credit('dep-1', 100_000);
+    t.credit('dep-2', 250_000);
+    t.credit('dep-3', 70_000);
+    t.chain.mine(N);
+    await t.pass();
+    const tx = parse(t.store.sweeps[0].rawTx);
+    const prev = Array.from({ length: tx.inputsLength }, (_, i) => {
+      const x = tx.getInput(i);
+      const u = t.store.credits.find((c) => c.txid === Buffer.from(x.txid!).toString('hex'))!;
+      // Derived independently of the sweep: the address's own output key (the tweaked key in its script).
+      const spk = taprootAddress(cfg.depositSeed, NETWORK, 0, u.index).scriptPubKey;
+      return { script: Buffer.from(spk, 'hex'), amount: u.sats, outputKey: Buffer.from(spk.slice(4), 'hex') };
+    });
+    for (let i = 0; i < tx.inputsLength; i++) {
+      const sig = tx.getInput(i).finalScriptWitness![0];
+      expect(sig).toHaveLength(64); // SIGHASH_DEFAULT
+      const msg = tx.preimageWitnessV1(i, prev.map((p) => p.script), 0, prev.map((p) => p.amount));
+      expect(schnorrVerify(sig, msg, prev[i].outputKey)).toBe(true);
+      // And not under the untweaked internal key, nor for another message.
+      const other = Buffer.from(msg); other[0] ^= 1;
+      expect(schnorrVerify(sig, other, prev[i].outputKey)).toBe(false);
+      const u = t.store.credits.find((c) => c.txid === Buffer.from(tx.getInput(i).txid!).toString('hex'))!;
+      expect(schnorrVerify(sig, msg, utils.pubSchnorr(depositSigningKey(cfg.depositSeed, NETWORK, u.index)))).toBe(false);
+    }
+  });
+});
+
+describe('the BIP-340 verifier the sweep tests use', () => {
+  it('accepts what a BIP-340 signer signs and refuses a changed message, key or signature', () => {
+    const key = new Uint8Array(32).fill(0x2a);
+    const msg = Buffer.alloc(32, 7);
+    const sig = signSchnorr(msg, key, new Uint8Array(32));
+    const pub = utils.pubSchnorr(key);
+    expect(schnorrVerify(sig, msg, pub)).toBe(true);
+    expect(schnorrVerify(sig, Buffer.alloc(32, 8), pub)).toBe(false);
+    expect(schnorrVerify(sig, msg, utils.pubSchnorr(new Uint8Array(32).fill(0x2b)))).toBe(false);
+    const bad = Uint8Array.from(sig); bad[63] ^= 1;
+    expect(schnorrVerify(bad, msg, pub)).toBe(false);
   });
 });

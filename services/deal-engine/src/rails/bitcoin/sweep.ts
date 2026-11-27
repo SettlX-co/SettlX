@@ -3,6 +3,7 @@ import { Transaction, p2tr, utils } from '@scure/btc-signer';
 import type { BitcoinRailConfig } from './config';
 import { bitcoinAddressParams } from './address';
 import { depositSigningKey, taprootAddress } from './derive';
+import { Alarms } from './alarms';
 import type { Log, VerifiedChain } from './deposits';
 
 /**
@@ -32,6 +33,13 @@ import type { Log, VerifiedChain } from './deposits';
  *   - after it is N deep, before CONFIRMED and the deposits' sweep_tx are
  *     written: the next pass sees it N deep and writes both (each idempotent).
  *
+ * NO STARVATION. Candidates are read already filtered to outputs worth more
+ * than it costs to spend them at the current rate, largest first, so outputs
+ * not worth sweeping can never fill every batch. A credited deposit still
+ * unswept UNSWEPT_ALERT_AFTER_MS after it was first seen (dust at every rate
+ * since, or an output that cannot be found) is raised for an operator, once
+ * per alarm interval.
+ *
  * Secrets: the keys are derived when signing and dropped; no log line or
  * error carries a key, a seed or a signature.
  */
@@ -48,11 +56,19 @@ export const MAX_SWEEP_INPUTS = 200;
 export const TAPROOT_INPUT_VBYTES = 58;
 /** The smallest Taproot output the network relays (330 sat). */
 export const TAPROOT_DUST_SATS = 330n;
+/** A credited deposit unswept this long after it was first seen is raised. */
+export const UNSWEPT_ALERT_AFTER_MS = 24 * 3_600_000;
+/** Unswept deposits raised per pass, at most. */
+const STALE_PER_PASS = 20;
 
 export type SweepState = 'PLANNED' | 'BROADCAST' | 'CONFIRMED';
 
 /** A credited deposit's output, with what re-derives its key. */
-export interface SweepUtxo { depositRef: string; address: string; index: number; txid: string; vout: number; sats: bigint }
+export interface SweepUtxo {
+  depositRef: string; address: string; index: number; txid: string; vout: number; sats: bigint;
+  /** When the deposit was first seen (its credit row's created_at). */
+  since: Date;
+}
 
 export interface SweepRecord {
   id: string;
@@ -70,7 +86,9 @@ export interface SweepStore {
   /** The open sweep (PLANNED or BROADCAST), if any. */
   open(): Promise<SweepRecord | null>;
   /** CREDITED deposits in no sweep yet, oldest first. */
-  candidates(limit: number): Promise<SweepUtxo[]>;
+  candidates(limit: number, minSats: bigint): Promise<SweepUtxo[]>;
+  /** CREDITED deposits in no sweep, first seen before `before`, oldest first. */
+  stale(before: Date, limit: number): Promise<SweepUtxo[]>;
   /** Record the sweep and claim its deposits in one transaction; false when another sweep is open or a deposit is claimed. */
   plan(r: SweepRecord): Promise<boolean>;
   /** Compare-and-set of the sweep's state. */
@@ -88,6 +106,9 @@ export interface SweepDeps {
   store: SweepStore;
   log?: Log;
   alert?: Log;
+  /** Rate limits that outlive the pass (one per network, tick.ts); a fresh one per pass when unset. */
+  alarms?: Alarms;
+  now?: () => number;
 }
 
 export interface SweepResult { planned: boolean; broadcast: boolean; confirmed: boolean; dust: number }
@@ -143,6 +164,8 @@ function build(d: SweepDeps, inputs: SweepUtxo[], amount: bigint): Transaction {
 export async function sweepBitcoinDeposits(d: SweepDeps): Promise<SweepResult> {
   const log = d.log ?? (() => {});
   const alert = d.alert ?? log;
+  const now = d.now ?? Date.now;
+  const alarms = d.alarms ?? new Alarms(now);
   const res: SweepResult = { planned: false, broadcast: false, confirmed: false, dust: 0 };
   const net = d.network;
   const c = d.chain;
@@ -153,8 +176,8 @@ export async function sweepBitcoinDeposits(d: SweepDeps): Promise<SweepResult> {
     } catch (e) {
       const m = e instanceof Error ? e.message : String(e);
       if (!ALREADY.test(m)) {
-        if (/rejected/i.test(m)) alert(`bitcoin ${net}: the node refuses the open sweep; it is not rebuilt while it may be in a mempool: an operator must look`, { sweep: s.id, txid: s.txid, error: m });
-        else log(`bitcoin ${net}: the open sweep could not be broadcast, will retry`, { sweep: s.id, txid: s.txid, error: m });
+        if (/rejected/i.test(m) && alarms.should(`sweep-refused:${s.id}`)) alert(`bitcoin ${net}: the node refuses the open sweep; it is not rebuilt while it may be in a mempool: an operator must look`, { sweep: s.id, txid: s.txid, error: m });
+        else if (!/rejected/i.test(m)) log(`bitcoin ${net}: the open sweep could not be broadcast, will retry`, { sweep: s.id, txid: s.txid, error: m });
         return false;
       }
     }
@@ -181,17 +204,34 @@ export async function sweepBitcoinDeposits(d: SweepDeps): Promise<SweepResult> {
     return res;
   }
 
-  const candidates = await d.store.candidates(MAX_SWEEP_INPUTS);
-  if (candidates.length === 0) return res;
+  const stale = await d.store.stale(new Date(now() - UNSWEPT_ALERT_AFTER_MS), STALE_PER_PASS);
+  const taken = await plan(d, res, log, send);
+  for (const u of stale) {
+    if (taken.has(u.depositRef) || !alarms.should(`unswept:${u.depositRef}`)) continue;
+    alert(`bitcoin ${net}: a credited deposit is still unswept a day after it was first seen (worth less than it costs to spend, or its output cannot be found)`, {
+      depositRef: u.depositRef, txid: u.txid, vout: u.vout, sats: u.sats.toString(), since: u.since.toISOString(),
+    });
+  }
+  return res;
+}
+
+/** Build, record and send a new sweep; the deposit references it took. */
+async function plan(d: SweepDeps, res: SweepResult, log: Log, send: (s: SweepRecord) => Promise<boolean>): Promise<Set<string>> {
+  const net = d.network;
+  const c = d.chain;
+  const none = new Set<string>();
   const rate = rateFor(await c.feeEstimates());
-  if (rate === null) { log(`bitcoin ${net}: no fee estimate; sweeping waits`); return res; }
-  if (rate > MAX_SWEEP_FEE_RATE) { log(`bitcoin ${net}: the fee rate is ${rate} sat/vB, above ${MAX_SWEEP_FEE_RATE}; sweeping waits`); return res; }
+  if (rate === null) { log(`bitcoin ${net}: no fee estimate; sweeping waits`); return none; }
+  if (rate > MAX_SWEEP_FEE_RATE) { log(`bitcoin ${net}: the fee rate is ${rate} sat/vB, above ${MAX_SWEEP_FEE_RATE}; sweeping waits`); return none; }
+  // Only outputs worth more than they cost to spend, largest first: dust can never fill the batch.
+  const spendCost = feeFor(TAPROOT_INPUT_VBYTES, rate);
+  const candidates = await d.store.candidates(MAX_SWEEP_INPUTS, spendCost);
+  if (candidates.length === 0) return none;
 
   // Each output must still be there, unspent and N deep: read from the deposit address's own UTXOs.
   const tip = await c.tip();
   const byAddress = new Map<string, Awaited<ReturnType<VerifiedChain['utxos']>>>();
   const inputs: SweepUtxo[] = [];
-  const spendCost = feeFor(TAPROOT_INPUT_VBYTES, rate);
   for (const u of candidates) {
     if (!byAddress.has(u.address)) {
       try { byAddress.set(u.address, await c.utxos(u.address)); } catch (e) { log(`bitcoin ${net}: could not read a deposit address's outputs; left for the next sweep`, String(e)); byAddress.set(u.address, []); }
@@ -201,14 +241,14 @@ export async function sweepBitcoinDeposits(d: SweepDeps): Promise<SweepResult> {
     if (u.sats <= spendCost) { res.dust++; continue; }
     inputs.push(u);
   }
-  if (inputs.length === 0) return res;
+  if (inputs.length === 0) return none;
 
   const total = inputs.reduce((s, u) => s + u.sats, 0n);
   // Signed once to learn its size (Schnorr signatures are 64 bytes, so it does not change), then for real.
   const vsize = build(d, inputs, total).vsize;
   const fee = feeFor(vsize, rate);
   const amount = total - fee;
-  if (amount < TAPROOT_DUST_SATS) { res.dust += inputs.length; return res; }
+  if (amount < TAPROOT_DUST_SATS) { res.dust += inputs.length; return none; }
   const tx = build(d, inputs, amount);
   const rec: SweepRecord = {
     id: randomUUID(), network: net, txid: tx.id, rawTx: tx.hex,
@@ -216,9 +256,9 @@ export async function sweepBitcoinDeposits(d: SweepDeps): Promise<SweepResult> {
     amountSats: amount, feeSats: fee, state: 'PLANNED',
   };
   // Recorded before it can be anywhere.
-  if (!(await d.store.plan(rec))) { log(`bitcoin ${net}: another sweep is open; this one is not sent`); return res; }
+  if (!(await d.store.plan(rec))) { log(`bitcoin ${net}: another sweep is open; this one is not sent`); return none; }
   res.planned = true;
   log(`bitcoin ${net}: sweep planned`, { sweep: rec.id, txid: rec.txid, inputs: inputs.length, sats: amount.toString(), fee: fee.toString() });
   await send(rec);
-  return res;
+  return new Set(inputs.map((u) => u.depositRef));
 }

@@ -4372,13 +4372,19 @@ export class DealRepository {
       .orderBy(desc(schema.depositIntents.createdAt));
   }
 
-  /** Credited account deposits the ledger has not credited yet (crash-safe crediting). */
+  /**
+   * Credited account deposits the ledger has not credited yet (crash-safe crediting).
+   * Never a Bitcoin credit: the account ledger is one USDC balance, and a Bitcoin deposit mints mBTC (D1), so its
+   * net would read 1 BTC as about 1.00 USDC. Every reference the Bitcoin rail recorded (bitcoin_deposit_credits) is
+   * left out until BTC has a ledger of its own (rails/bitcoin/deposits.ts, "NOT THE USDC LEDGER").
+   */
   async uncreditedAccountDeposits() {
     const rows = await db.execute(sql`
       SELECT c.deposit_ref, c.net, c.mint_tx, i.user_id, i.network
       FROM rail_deposit_credits c JOIN deposit_intents i ON i.id = c.intent_id
       WHERE i.deal_id IS NULL AND i.loan_id IS NULL AND i.recipient IS NOT NULL
-        AND NOT EXISTS (SELECT 1 FROM account_entries e WHERE e.kind = 'DEPOSIT' AND e.ref = c.deposit_ref)`);
+        AND NOT EXISTS (SELECT 1 FROM account_entries e WHERE e.kind = 'DEPOSIT' AND e.ref = c.deposit_ref)
+        AND NOT EXISTS (SELECT 1 FROM bitcoin_deposit_credits b WHERE b.deposit_ref = c.deposit_ref)`);
     return rows as unknown as Array<{ deposit_ref: string; net: string; mint_tx: string | null; user_id: string; network: string }>;
   }
 

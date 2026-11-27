@@ -1,7 +1,10 @@
 import { pg } from '../../db/client';
 import type { DealRepository } from '../../deal.repository';
 import { withPassLock, type PassLockSql } from '../reserves';
-import type { BitcoinRailConfig } from './config';
+import { Alarms } from './alarms';
+import { bitcoinRailConfig, type BitcoinRailConfig } from './config';
+import { BTC_MIRROR_TOKEN_ENV, recordedBtcMirror } from './mirror';
+import { secretOrUndefined } from '../../secrets';
 import { creditBitcoinDeposits, verifiedChain, type BitcoinChain, type BitcoinCreditResult, type BitcoinCreditStore, type Log } from './deposits';
 import { Esplora } from './esplora';
 import { bitcoinCreditStore, bitcoinSweepStore } from './store';
@@ -18,6 +21,42 @@ import { sweepBitcoinDeposits, treasuryAddress, type SweepResult, type SweepStor
 /** The advisory lock namespace of the Bitcoin deposit pass (withPassLock). */
 export const BITCOIN_PASS_LOCK_NAMESPACE = 'rails-bitcoin-deposits:';
 
+/** The Bitcoin rail as the engine runs it: its configuration and the mBTC mirror it mints (D1: BTC stays BTC). */
+export interface BitcoinRuntime { cfg: BitcoinRailConfig; mirrorToken: string }
+
+/**
+ * The Bitcoin rail at boot: null when it is not configured (off, like the
+ * other rails, and SECUREX_BTC_TOKEN is not needed), or a throw that must stop
+ * the engine: mainnet in this phase (bitcoinRailConfig), or a configured rail
+ * with no mBTC mirror recorded. Without SECUREX_BTC_TOKEN a deposit would be
+ * minted through the deployment's default client, in the USD mirror.
+ */
+export function bitcoinRuntime(
+  env: Record<string, string | undefined> = process.env,
+  secret: (name: string) => string | undefined = secretOrUndefined,
+): BitcoinRuntime | null {
+  const cfg = bitcoinRailConfig(env, secret);
+  if (!cfg) return null;
+  const how = `deploy the mBTC mirror with \`npm run btc:token\` and set ${BTC_MIRROR_TOKEN_ENV} to its address; a Bitcoin deposit must never mint the USD mirror`;
+  let mirrorToken: string | null;
+  try {
+    mirrorToken = recordedBtcMirror(env);
+  } catch {
+    throw new Error(`the Bitcoin rail is configured but ${BTC_MIRROR_TOKEN_ENV} is not an address: ${how} (btc:token)`);
+  }
+  if (!mirrorToken) throw new Error(`the Bitcoin rail is configured but ${BTC_MIRROR_TOKEN_ENV} is not set: ${how} (btc:token)`);
+  return { cfg, mirrorToken };
+}
+
+/** Alarm rate limits and failure counts per network, for the life of the process. */
+const alarmsByNetwork = new Map<string, Alarms>();
+function alarmsOf(network: string): Alarms {
+  let a = alarmsByNetwork.get(network);
+  if (!a) { a = new Alarms(); alarmsByNetwork.set(network, a); }
+  return a;
+}
+
+/** The relay bound to the mBTC mirror (runtime.ts: `sx.withToken(mirrorToken)`). */
 type Sx = { issueDeposit(to: string, amount: bigint, origin: string, depositRef: string): Promise<{ txHash: string | null }> };
 
 export interface BitcoinTickDeps {
@@ -25,6 +64,7 @@ export interface BitcoinTickDeps {
   chainOf?: (urls: readonly string[]) => BitcoinChain;
   credits?: BitcoinCreditStore;
   sweeps?: SweepStore;
+  alarms?: Alarms;
 }
 
 export interface BitcoinTickResult { refused: boolean; busy: boolean; deposits: BitcoinCreditResult | null; sweep: SweepResult | null }
@@ -33,10 +73,13 @@ export async function bitcoinTick(
   repo: Pick<DealRepository, 'recordDepositCredit'>, sx: Sx, cfg: BitcoinRailConfig, log: Log, alert: Log, deps: BitcoinTickDeps = {},
 ): Promise<BitcoinTickResult> {
   const net = cfg.network;
+  const alarms = deps.alarms ?? alarmsOf(net);
   const v = await verifiedChain(net, cfg.esploraUrls, deps.chainOf ?? ((urls) => new Esplora(urls)));
-  for (const r of v.refused) alert(`bitcoin ${net}: Esplora ${r.host} is not used this pass: ${r.reason}`);
+  for (const r of v.refused) {
+    if (alarms.should(`backend:${r.host}`)) alert(`bitcoin ${net}: Esplora ${r.host} is not used this pass: ${r.reason}`);
+  }
   if (!v.chain) {
-    alert(`bitcoin ${net}: no Esplora URL answered the ${net} genesis block; nothing is credited or swept this pass`);
+    if (alarms.should('no-backend')) alert(`bitcoin ${net}: no Esplora URL answered the ${net} genesis block; nothing is credited or swept this pass`);
     return { refused: true, busy: false, deposits: null, sweep: null };
   }
   const chain = v.chain;
@@ -50,14 +93,14 @@ export async function bitcoinTick(
         intentId: c.intentId, depositRef: c.depositRef,
         gross: c.gross.toString(), fee: c.fee.toString(), net: c.net.toString(), mintTx: c.mintTx,
       }),
-      log, alert,
+      log, alert, alarms,
     });
     let sweep: SweepResult | null = null;
     if (!deposits.behind) {
       try {
         sweep = await sweepBitcoinDeposits({
           network: net, confirmations: cfg.confirmations, depositSeed: cfg.depositSeed, treasuryAddress: treasury,
-          chain, store: deps.sweeps ?? bitcoinSweepStore(net), log, alert,
+          chain, store: deps.sweeps ?? bitcoinSweepStore(net), log, alert, alarms,
         });
       } catch (e) {
         log(`bitcoin ${net}: sweep failed, will retry`, String(e));

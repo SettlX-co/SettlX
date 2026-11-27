@@ -4,6 +4,7 @@ import { bitcoinNetwork, bitcoinOriginId } from '@settlx/shared';
 import type { Credit } from '../deposits';
 import { bitcoinAddressParams, validateBitcoinAddress } from './address';
 import type { Esplora, TxStatus } from './esplora';
+import { Alarms } from './alarms';
 import { btcDepositSplit } from './fees';
 
 /**
@@ -70,12 +71,33 @@ import { btcDepositSplit } from './fees';
  *
  * MONEY. Satoshis are bigint throughout. The 0.2% is taken on the mirror
  * amount, after rounding down to 100 sat, as the Stellar path takes it
- * (fees.ts btcDepositSplit). The mint goes to the intent's recipient: the
- * buyer's deal address, or the platform hot wallet for a company account,
- * whose ledger the accounts sweep credits from the rail_deposit_credits row as
- * DEPOSIT. Underpaid, overpaid or several payments to one address: each is
- * credited for what it is, as on the other rails, and the deposit's API status
- * (PARTLY_CREDITED / CREDITED) follows from its credit rows.
+ * (fees.ts btcDepositSplit). The mint is in the mBTC mirror (D1: BTC stays
+ * BTC): `issueDeposit` is the relay bound to SECUREX_BTC_TOKEN (tick.ts,
+ * runtime.ts), never the deployment's default USD mirror client. It goes to the
+ * intent's recipient. Underpaid, overpaid or several payments to one address:
+ * each is credited for what it is, as on the other rails, and the deposit's API
+ * status (PARTLY_CREDITED / CREDITED) follows from its credit rows.
+ *
+ * NOT THE USDC LEDGER. A company account's ledger (accounts/ledger.ts) is one
+ * USDC balance, and the accounts sweep credits `rail_deposit_credits.net` to it
+ * as DEPOSIT: a Bitcoin credit there would read 1 BTC as about 1.00 USDC.
+ * Bitcoin credits MUST NOT reach that ledger. uncreditedAccountDeposits
+ * (deal.repository.ts) skips every reference this rail recorded; the adapter
+ * that opens Bitcoin deposits for company accounts (Task 6) must keep them out
+ * of it or give BTC a ledger of its own.
+ *
+ * WHAT A PASS READS (and its cost). Every pass reads the addresses opened in
+ * the last BITCOIN_CREDIT_WINDOW_DAYS and those with a payment not final;
+ * addresses older than that (up to the store's horizon) are read round-robin,
+ * BITCOIN_LAPSED_READS_PER_PASS a pass, least recently read first. Reading
+ * stops when the pass budget (BITCOIN_PASS_BUDGET: calls and time) is spent,
+ * so this rail cannot hold up the others; the addresses it did not reach are
+ * read first next pass, and nothing at them is judged meanwhile.
+ *
+ * EXPIRY is judged at the time a payment was first seen (its row's
+ * firstSeenAt), against when its deposit was opened: a payment broadcast inside
+ * the window is credited however late it is buried, and a HELD deposit is
+ * never turned into EXPIRED_INTENT by the time the ceiling held it.
  */
 
 /** What the rail asks of an Esplora: the same calls, so a test can stand in for it. */
@@ -87,6 +109,18 @@ export type VerifiedChain = BitcoinChain & { readonly [VERIFIED]: true };
 
 /** Credited payments are re-read while they are within this many times N blocks of the tip. */
 export const RECHECK_MULTIPLE = 2;
+
+/** How long after its deposit is opened a payment is credited (first seen within it): DEPOSIT_WATCH_DAYS of the other rails. */
+export const BITCOIN_CREDIT_WINDOW_DAYS = 30;
+const DAY_MS = 86_400_000;
+/** Addresses older than the window read per pass, round-robin. */
+export const BITCOIN_LAPSED_READS_PER_PASS = 20;
+/** What one pass may spend reading addresses: Esplora calls, and wall time. */
+export const BITCOIN_PASS_BUDGET = { reads: 150, ms: 5_000 } as const;
+/** An address whose history cannot be read this many passes in a row (an outage, or more than the client's page cap) is raised. */
+export const READ_FAILURES_BEFORE_ALERT = 4;
+/** A MINTING payment whose Issuer call fails this many passes in a row is raised. */
+export const MINT_FAILURES_BEFORE_ALERT = 3;
 
 export const BITCOIN_CREDIT_STATES = [
   'PENDING', 'HELD', 'DUST', 'EXPIRED_INTENT', 'MINTING', 'CREDITED', 'REORGED_AFTER_CREDIT',
@@ -115,18 +149,27 @@ export interface BitcoinCreditRow {
   /** Who the mint goes to: written with MINTING, so a retry mints to the same address. */
   recipient: string | null;
   mintTx: string | null;
+  /** When a pass first saw it (bitcoin_deposit_credits.created_at): what its deposit's expiry is judged at. */
+  firstSeenAt: Date;
 }
 
-/** A deposit address the pass reads, and its intent: null when there is none (never opened, or erased). */
+/** A deposit address the pass may read, and its intent: null when there is none (never opened, or erased). */
 export interface WatchedBitcoinAddress {
   depositId: string;
   address: string;
-  intent: { id: string; recipient: string; expired: boolean } | null;
+  /** When the address was reserved. */
+  openedAt: Date;
+  /** When a pass last read its history; null never. */
+  lastReadAt: Date | null;
+  /** `closed`: the intent's status is EXPIRED (closed by hand); its age is judged against `openedAt`. */
+  intent: { id: string; recipient: string; openedAt: Date; closed: boolean } | null;
 }
 
 export interface BitcoinCreditStore {
-  /** The deposit addresses to read, each with its intent (`expired` past the window in which deposits are credited). */
+  /** The deposit addresses within the store's horizon, each with its intent; the pass chooses which to read. */
   watched(): Promise<WatchedBitcoinAddress[]>;
+  /** Record that these addresses' histories were read at `at`. */
+  markRead(addresses: string[], at: Date): Promise<void>;
   /** Every row not final (PENDING, HELD, MINTING, REORGED_AFTER_CREDIT), and the rest mined at or above `recheckFrom` or not mined. */
   rows(recheckFrom: number): Promise<BitcoinCreditRow[]>;
   /** Insert a new sighting; false when the reference is already recorded. */
@@ -157,6 +200,12 @@ export interface BitcoinDepositDeps {
   log?: Log;
   /** Error level: what an operator must see (REORGED_AFTER_CREDIT, EXPIRED_INTENT, HELD, a stuck MINTING). */
   alert?: Log;
+  /** Rate limits and failure counts that outlive the pass (one per network, tick.ts); a fresh one per pass when unset. */
+  alarms?: Alarms;
+  /** Milliseconds since the epoch; Date.now when unset. */
+  now?: () => number;
+  /** BITCOIN_PASS_BUDGET when unset. */
+  budget?: { reads: number; ms: number };
 }
 
 export interface BitcoinCreditResult {
@@ -169,6 +218,10 @@ export interface BitcoinCreditResult {
   alerts: number;
   /** The explorer was behind the last pass: nothing was decided. */
   behind: boolean;
+  /** Addresses read this pass. */
+  read: number;
+  /** The budget ran out before every chosen address was read. */
+  budgetSpent: boolean;
 }
 
 const HEX = /^(?:[0-9a-fA-F]{2})+$/;
@@ -232,7 +285,18 @@ interface Sighting { txid: string; vout: number; sats: bigint; status: TxStatus;
 export async function creditBitcoinDeposits(d: BitcoinDepositDeps): Promise<BitcoinCreditResult> {
   const log = d.log ?? (() => {});
   const alert = d.alert ?? log;
-  const res: BitcoinCreditResult = { credited: 0, pending: 0, reorged: 0, dust: 0, held: 0, flagged: 0, alerts: 0, behind: false };
+  const now = d.now ?? Date.now;
+  const alarms = d.alarms ?? new Alarms(now);
+  const budget = d.budget ?? BITCOIN_PASS_BUDGET;
+  const res: BitcoinCreditResult = {
+    credited: 0, pending: 0, reorged: 0, dust: 0, held: 0, flagged: 0, alerts: 0, behind: false, read: 0, budgetSpent: false,
+  };
+  /** An operator alarm, at most once per key per interval. */
+  const raise = (key: string, msg: string, detail?: unknown) => {
+    if (!alarms.should(key)) return;
+    res.alerts++;
+    alert(msg, detail);
+  };
   const entry = bitcoinNetwork(d.network);
   if (!entry) throw new Error(`${JSON.stringify(d.network)} is not a Bitcoin network`);
   if (!Number.isSafeInteger(d.confirmations) || d.confirmations < 1) {
@@ -271,25 +335,50 @@ export async function creditBitcoinDeposits(d: BitcoinDepositDeps): Promise<Bitc
     return s;
   };
 
-  // 1. Read each watched address's history (deposit addresses only: a short history, unlike the treasury's).
+  // 1. Choose the addresses to read: every one of the window or with a payment not final, then the lapsed ones,
+  //    least recently read first; unread before read, so what a spent budget left out goes first next pass.
+  const started = now();
+  const windowStart = started - BITCOIN_CREDIT_WINDOW_DAYS * DAY_MS;
+  const open = new Set([...rows.values()].filter((r) => !['CREDITED', 'DUST', 'EXPIRED_INTENT'].includes(r.state)).map((r) => r.address));
+  const isHot = (w: WatchedBitcoinAddress) => w.openedAt.getTime() > windowStart || open.has(w.address);
+  const byLastRead = (a: WatchedBitcoinAddress, b: WatchedBitcoinAddress) =>
+    (a.lastReadAt?.getTime() ?? -1) - (b.lastReadAt?.getTime() ?? -1);
+  const hot = watched.filter(isHot).sort(byLastRead);
+  const lapsed = watched.filter((w) => !isHot(w)).sort(byLastRead).slice(0, BITCOIN_LAPSED_READS_PER_PASS);
+
+  // 2. Read their histories (deposit addresses only: a short history, unlike the treasury's), within the budget.
   const read = new Set<string>();
   const seen = new Map<string, Sighting>();
-  for (const w of watched) {
+  let calls = 0;
+  for (const w of [...hot, ...lapsed]) {
+    if (calls >= budget.reads || now() - started >= budget.ms) {
+      res.budgetSpent = true;
+      log(`bitcoin ${net}: the pass budget is spent; the addresses left are read first next pass`, { read: read.size });
+      break;
+    }
     let script: string;
     try {
       script = scriptOf(w.address);
     } catch (e) {
-      res.alerts++;
-      alert(`bitcoin ${net}: a deposit address is not an address of this network; not read`, { depositId: w.depositId, error: String(e) });
+      raise(`address:${w.address}`, `bitcoin ${net}: a deposit address is not an address of this network; not read`, { depositId: w.depositId, error: String(e) });
       continue;
     }
     let txs;
+    calls++;
+    const readKey = `read:${w.address}`;
     try {
       txs = await c.addressTxs(w.address);
     } catch (e) {
       log(`bitcoin ${net}: could not read deposit ${w.depositId}'s address, will retry`, String(e));
+      const n = alarms.failed(readKey);
+      if (n >= READ_FAILURES_BEFORE_ALERT) {
+        raise(readKey, `bitcoin ${net}: deposit ${w.depositId}'s address could not be read ${n} passes in a row; payments to it are not judged`, {
+          depositId: w.depositId, error: String(e),
+        });
+      }
       continue;
     }
+    alarms.cleared(readKey);
     read.add(w.address);
     for (const tx of txs) {
       tx.vout.forEach((o, vout) => {
@@ -304,7 +393,10 @@ export async function creditBitcoinDeposits(d: BitcoinDepositDeps): Promise<Bitc
     }
   }
 
-  // 2. A payment seen for the first time is recorded PENDING before anything is decided about it.
+  res.read = read.size;
+  if (read.size) await d.store.markRead([...read], new Date(now()));
+
+  // 3. A payment seen for the first time is recorded PENDING before anything is decided about it.
   for (const [ref, s] of seen) {
     if (rows.has(ref)) continue;
     const mined = s.status.confirmed;
@@ -312,7 +404,7 @@ export async function creditBitcoinDeposits(d: BitcoinDepositDeps): Promise<Bitc
       depositRef: ref, network: net, depositId: s.watch.depositId, intentId: s.watch.intent?.id ?? null,
       address: s.watch.address, txid: s.txid, vout: s.vout, sats: s.sats, state: 'PENDING',
       blockHash: mined ? s.status.block_hash!.toLowerCase() : null, blockHeight: mined ? s.status.block_height! : null,
-      lastSeenTip: tip, recipient: null, mintTx: null,
+      lastSeenTip: tip, recipient: null, mintTx: null, firstSeenAt: new Date(now()),
     };
     // False: already recorded (final and out of the recheck window, or another pass's); judged where it is.
     if (await d.store.insert(row)) rows.set(ref, row);
@@ -333,8 +425,7 @@ export async function creditBitcoinDeposits(d: BitcoinDepositDeps): Promise<Bitc
       if (!t) return { kind: 'gone' };
       const o = t.vout[row.vout];
       if (!o || typeof o.scriptpubkey !== 'string' || o.scriptpubkey.toLowerCase() !== scriptOf(row.address) || BigInt(o.value) !== row.sats) {
-        res.alerts++;
-        alert(`bitcoin ${net}: the explorer describes a recorded payment differently; not judged`, { depositRef: row.depositRef, txid: row.txid, vout: row.vout });
+        raise(`differs:${row.depositRef}`, `bitcoin ${net}: the explorer describes a recorded payment differently; not judged`, { depositRef: row.depositRef, txid: row.txid, vout: row.vout });
         return { kind: 'unknown' };
       }
       status = t.status;
@@ -361,7 +452,20 @@ export async function creditBitcoinDeposits(d: BitcoinDepositDeps): Promise<Bitc
     const ref = row.depositRef;
     if (!row.recipient || !row.intentId) throw new Error('a payment being minted has no recipient');
     const split = btcDepositSplit(row.sats);
-    const r = await d.issueDeposit(row.recipient, split.net, origin, ref);
+    const mintKey = `mint:${ref}`;
+    let r: { txHash: string | null };
+    try {
+      r = await d.issueDeposit(row.recipient, split.net, origin, ref);
+    } catch (e) {
+      const n = alarms.failed(mintKey);
+      if (n >= MINT_FAILURES_BEFORE_ALERT) {
+        raise(mintKey, `bitcoin ${net}: minting a MINTING payment has failed ${n} passes in a row; it is retried, never minted twice`, {
+          depositRef: ref, txid: row.txid, vout: row.vout, error: String(e),
+        });
+      }
+      throw e;
+    }
+    alarms.cleared(mintKey);
     // The mint's transaction before anything else, so a restart's credit still names it.
     if (r.txHash) await d.store.update(ref, 'MINTING', { mintTx: r.txHash });
     const mintTx = r.txHash ?? row.mintTx;
@@ -377,12 +481,20 @@ export async function creditBitcoinDeposits(d: BitcoinDepositDeps): Promise<Bitc
     const ref = row.depositRef;
     const intent = (row.depositId ? byDeposit.get(row.depositId)?.intent : null) ?? null;
     const facts = { depositRef: ref, depositId: row.depositId, txid: row.txid, vout: row.vout, sats: row.sats.toString() };
-    if (!intent || intent.expired) {
+    // Judged when the payment was first seen, not now; a HELD deposit was admitted already and stays held, never expired.
+    const expired = !intent || intent.closed
+      || row.firstSeenAt.getTime() - intent.openedAt.getTime() > BITCOIN_CREDIT_WINDOW_DAYS * DAY_MS;
+    if (row.state !== 'HELD' && expired) {
       if (await d.store.update(ref, row.state, { ...patch, state: 'EXPIRED_INTENT' })) {
         res.flagged++;
-        res.alerts++;
-        alert(`bitcoin ${net}: a payment to an expired or unknown deposit is N deep: flagged EXPIRED_INTENT, not minted; an operator decides`, facts);
+        raise(`expired:${ref}`, `bitcoin ${net}: a payment to an expired or unknown deposit is N deep: flagged EXPIRED_INTENT, not minted; an operator decides`, facts);
       }
+      return;
+    }
+    if (!intent) {
+      // HELD, and its intent is gone (erased): it stays held for an operator rather than minting to nobody.
+      res.held++;
+      raise(`held-no-intent:${ref}`, `bitcoin ${net}: a HELD deposit has no intent any more; it stays HELD`, facts);
       return;
     }
     const split = btcDepositSplit(row.sats);
@@ -396,8 +508,7 @@ export async function creditBitcoinDeposits(d: BitcoinDepositDeps): Promise<Bitc
     if (d.maxTreasury !== null && (await holding()) + row.sats > d.maxTreasury) {
       if (row.state !== 'HELD') {
         if (await d.store.update(ref, row.state, { ...patch, state: 'HELD' })) {
-          res.alerts++;
-          alert(`bitcoin ${net}: a deposit would take what the platform holds over RAILS_BITCOIN_MAX_TREASURY: HELD, not minted`, { ...facts, ceiling: d.maxTreasury.toString() });
+          raise(`held:${ref}`, `bitcoin ${net}: a deposit would take what the platform holds over RAILS_BITCOIN_MAX_TREASURY: HELD, not minted`, { ...facts, ceiling: d.maxTreasury.toString() });
         }
       } else {
         await d.store.update(ref, 'HELD', patch);
@@ -457,8 +568,7 @@ export async function creditBitcoinDeposits(d: BitcoinDepositDeps): Promise<Bitc
       }
       case 'MINTING': {
         if (w.kind === 'block' && confs >= N) { await mint(row, mined); return; }
-        res.alerts++;
-        alert(`bitcoin ${net}: a payment marked MINTING is no longer ${N} deep in the best chain; not minted again until it is (it may already be minted)`, {
+        raise(`minting-off-chain:${ref}`, `bitcoin ${net}: a payment marked MINTING is no longer ${N} deep in the best chain; not minted again until it is (it may already be minted)`, {
           depositRef: ref, txid: row.txid, vout: row.vout, sats: row.sats.toString(), where: w.kind,
         });
         return;
@@ -474,8 +584,7 @@ export async function creditBitcoinDeposits(d: BitcoinDepositDeps): Promise<Bitc
         // In the mempool or gone: it left the best chain after it was minted. Raised; nothing is reversed.
         if (await d.store.update(ref, 'CREDITED', { state: 'REORGED_AFTER_CREDIT', lastSeenTip: tip })) {
           res.reorged++;
-          res.alerts++;
-          alert(`bitcoin ${net}: REORGED_AFTER_CREDIT: a credited deposit left the best chain; its mint stands, nothing was reversed; an operator must look`, {
+          raise(`reorged:${ref}`, `bitcoin ${net}: REORGED_AFTER_CREDIT: a credited deposit left the best chain; its mint stands, nothing was reversed; an operator must look`, {
             depositRef: ref, txid: row.txid, vout: row.vout, sats: row.sats.toString(),
             blockHash: row.blockHash, blockHeight: row.blockHeight, mintTx: row.mintTx, now: w.kind,
           });

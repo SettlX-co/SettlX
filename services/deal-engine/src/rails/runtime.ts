@@ -38,8 +38,7 @@ import {
   sweepEscrow, tokenUnitsOf, type EvmRail,
 } from './evm';
 import { availableRailAdapters, configuredRail, knownRail, type Network } from './rail-of';
-import { bitcoinRailConfig, type BitcoinRailConfig } from './bitcoin/config';
-import { bitcoinTick } from './bitcoin/tick';
+import { bitcoinRuntime, bitcoinTick, type BitcoinRuntime } from './bitcoin/tick';
 
 export type { Network };
 
@@ -340,10 +339,11 @@ export function publicPayoutDeps(repo: DealRepository, sx: Sx, log: Log): Public
 
 /**
  * One pass over every rail: credit and sweep deposits, then burn and pay withdrawals.
- * `bitcoin` is the Bitcoin rail's configuration as startRails read it at boot (null: no Bitcoin rail);
+ * `bitcoin` is the Bitcoin rail as startRails read it at boot (null: no Bitcoin rail): its configuration and
+ * the mBTC mirror its deposits are minted in;
  * `alert` is the error-level log its operator alarms go to (REORGED_AFTER_CREDIT and the like).
  */
-export async function railsTick(repo: DealRepository, log: Log, bitcoin: BitcoinRailConfig | null = null, alert: Log = log) {
+export async function railsTick(repo: DealRepository, log: Log, bitcoin: BitcoinRuntime | null = null, alert: Log = log) {
   const sx = securex()?.sx;
   if (!sx) return;
   try { await eraseTick(repo, sx, log); } catch (e) { log('erase pass failed', String(e)); }
@@ -368,14 +368,16 @@ export async function railsTick(repo: DealRepository, log: Log, bitcoin: Bitcoin
   // Bitcoin: deposits credited at N confirmations and swept into the treasury (rails/bitcoin/tick.ts). Its
   // adapter, and so its withdrawals and routes, come later; its own advisory lock keeps it to one process.
   if (bitcoin) {
+    const net = bitcoin.cfg.network;
     try {
-      const r = await bitcoinTick(repo, sx, bitcoin, log, alert);
+      // Minted in mBTC, never through the default client (the deployment's USD mirror): D1, BTC stays BTC.
+      const r = await bitcoinTick(repo, sx.withToken(bitcoin.mirrorToken), bitcoin.cfg, log, alert);
       const d = r.deposits;
-      if (d && (d.credited || d.reorged || d.dust || d.held || d.flagged || r.sweep?.planned || r.sweep?.confirmed)) {
-        log(`rails pass: ${bitcoin.network}`, { ...d, sweep: r.sweep });
+      if (d && (d.credited || d.reorged || d.dust || d.held || d.flagged || d.budgetSpent || r.sweep?.planned || r.sweep?.confirmed)) {
+        log(`rails pass: ${net}`, { ...d, sweep: r.sweep });
       }
     } catch (e) {
-      log(`rails pass failed: ${bitcoin.network}`, String(e));
+      log(`rails pass failed: ${net}`, String(e));
     }
   }
   // Back-to-back suppliers: pay each DUE row from the carve-out the escrow paid into the hot wallet (b2b/supplier-pay.ts).
@@ -414,9 +416,10 @@ export async function railsTick(repo: DealRepository, log: Log, bitcoin: Bitcoin
 
 /** Run the rails every RAILS_EVERY_MS, one pass at a time. `alert` takes what an operator must see (error level). */
 export function startRails(repo: DealRepository, log: Log, alert: Log = log): Network[] {
-  // Read at boot and NOT caught: RAILS_BITCOIN_NETWORK=bitcoin (mainnet, refused in this phase) or a setting that is
-  // set but wrong throws here and stops the engine; an unconfigured rail is null, and simply off, like the others.
-  const bitcoin = bitcoinRailConfig();
+  // Read at boot and NOT caught: RAILS_BITCOIN_NETWORK=bitcoin (mainnet, refused in this phase), a setting that is
+  // set but wrong, or a configured rail without its mBTC mirror (SECUREX_BTC_TOKEN, `npm run btc:token`) throws here
+  // and stops the engine; an unconfigured rail is null, and simply off, like the others.
+  const bitcoin = bitcoinRuntime();
   // Runs with or without a rail: erasing closed deals needs only SecureX.
   const rails = availableRails();
   if (!securex()) return [];
