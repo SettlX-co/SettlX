@@ -58,6 +58,8 @@ CREATE INDEX IF NOT EXISTS "bitcoin_deposit_credits_sweep_idx" ON "bitcoin_depos
 --> statement-breakpoint
 -- A sweep of credited deposits into the treasury: the signed transaction and its txid are written before it is
 -- broadcast, it is only ever re-sent as recorded, and at most one per network is open (PLANNED or BROADCAST).
+-- ABANDONED: given up by an operator once the chain shows it nowhere and none of its inputs spent (sweep.ts
+-- abandonBitcoinSweep); its deposits' sweep_id is cleared in the same transaction.
 CREATE TABLE IF NOT EXISTS "bitcoin_sweeps" (
   "id" uuid PRIMARY KEY NOT NULL,
   "network" text NOT NULL,
@@ -70,7 +72,58 @@ CREATE TABLE IF NOT EXISTS "bitcoin_sweeps" (
   "created_at" timestamp with time zone DEFAULT now() NOT NULL,
   "updated_at" timestamp with time zone DEFAULT now() NOT NULL,
   CONSTRAINT "bitcoin_sweeps_txid_unique" UNIQUE ("txid"),
-  CONSTRAINT "bitcoin_sweeps_state_check" CHECK ("state" IN ('PLANNED', 'BROADCAST', 'CONFIRMED'))
+  CONSTRAINT "bitcoin_sweeps_state_check" CHECK ("state" IN ('PLANNED', 'BROADCAST', 'CONFIRMED', 'ABANDONED'))
 );
 --> statement-breakpoint
 CREATE UNIQUE INDEX IF NOT EXISTS "bitcoin_sweeps_one_open" ON "bitcoin_sweeps" ("network") WHERE "state" IN ('PLANNED', 'BROADCAST');
+--> statement-breakpoint
+-- A Bitcoin withdrawal's payment (payments.ts, design D8), one per redemption reference: PLANNED -> SIGNED ->
+-- BROADCAST -> CONFIRMED, REORGED_AFTER_PAY (confirmed, then left the best chain: raised, never paid again) and
+-- ABANDONED (an operator, only while never signed). The signed transaction and its txid are written before any
+-- broadcast; a replacement by fee keeps the earlier versions in "replaced". "version" is the compare-and-set key.
+CREATE TABLE IF NOT EXISTS "bitcoin_payments" (
+  "id" uuid PRIMARY KEY NOT NULL,
+  "network" text NOT NULL,
+  "redemption_ref" text NOT NULL,
+  "withdrawal_id" text NOT NULL,
+  "destination" text NOT NULL,
+  "net_sats" bigint NOT NULL,
+  "ceiling_sats" bigint NOT NULL,
+  "inputs" jsonb NOT NULL,
+  "change_sats" bigint NOT NULL,
+  "fee_sats" bigint NOT NULL,
+  "fee_rate_milli" bigint NOT NULL,
+  "txid" text,
+  "raw_tx" text,
+  "replaced" jsonb DEFAULT '[]'::jsonb NOT NULL,
+  "state" text DEFAULT 'PLANNED' NOT NULL,
+  "version" integer DEFAULT 0 NOT NULL,
+  "broadcast_at" timestamp with time zone,
+  "confirmed_txid" text,
+  "block_hash" text,
+  "block_height" integer,
+  "created_at" timestamp with time zone DEFAULT now() NOT NULL,
+  "updated_at" timestamp with time zone DEFAULT now() NOT NULL,
+  CONSTRAINT "bitcoin_payments_redemption_ref_unique" UNIQUE ("redemption_ref"),
+  CONSTRAINT "bitcoin_payments_state_check" CHECK ("state" IN ('PLANNED', 'SIGNED', 'BROADCAST', 'CONFIRMED', 'ABANDONED', 'REORGED_AFTER_PAY')),
+  CONSTRAINT "bitcoin_payments_amounts_check" CHECK ("net_sats" > 0 AND "fee_sats" > 0 AND "fee_sats" <= "ceiling_sats" AND "change_sats" >= 0),
+  -- Signed from SIGNED on: a payment past PLANNED always has the bytes it is sent as.
+  CONSTRAINT "bitcoin_payments_signed_check" CHECK ("state" IN ('PLANNED', 'ABANDONED') OR ("txid" IS NOT NULL AND "raw_tx" IS NOT NULL)),
+  CONSTRAINT "bitcoin_payments_confirmed_check" CHECK ("state" <> 'CONFIRMED' OR ("confirmed_txid" IS NOT NULL AND "block_hash" IS NOT NULL AND "block_height" IS NOT NULL))
+);
+--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "bitcoin_payments_state_idx" ON "bitcoin_payments" ("network", "state");
+--> statement-breakpoint
+-- A treasury output claimed by a payment, in the same transaction as its record: the primary key is the outpoint, so
+-- no two payments ever spend one. Released (deleted) only when the payment is ABANDONED or re-planned while unsigned.
+CREATE TABLE IF NOT EXISTS "bitcoin_payment_claims" (
+  "network" text NOT NULL,
+  "txid" text NOT NULL,
+  "vout" integer NOT NULL,
+  "payment_id" uuid NOT NULL,
+  "created_at" timestamp with time zone DEFAULT now() NOT NULL,
+  CONSTRAINT "bitcoin_payment_claims_pkey" PRIMARY KEY ("network", "txid", "vout"),
+  CONSTRAINT "bitcoin_payment_claims_vout_check" CHECK ("vout" >= 0)
+);
+--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "bitcoin_payment_claims_payment_idx" ON "bitcoin_payment_claims" ("payment_id");

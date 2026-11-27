@@ -8,7 +8,7 @@ import { schnorrVerify } from './bip340.fixture';
 import { scriptOfAddress, type VerifiedChain } from './deposits';
 import { FakeChain, txidOf } from './fake-chain.fixture';
 import {
-  MAX_SWEEP_FEE_RATE, MAX_SWEEP_INPUTS, SWEEP_TARGET_BLOCKS, UNSWEPT_ALERT_AFTER_MS, TAPROOT_INPUT_VBYTES, sweepBitcoinDeposits, treasuryAddress,
+  MAX_SWEEP_FEE_RATE, MAX_SWEEP_INPUTS, abandonBitcoinSweep, SWEEP_TARGET_BLOCKS, UNSWEPT_ALERT_AFTER_MS, TAPROOT_INPUT_VBYTES, sweepBitcoinDeposits, treasuryAddress,
   type SweepDeps, type SweepRecord, type SweepState, type SweepStore, type SweepUtxo,
 } from './sweep';
 
@@ -58,6 +58,13 @@ class MemSweeps implements SweepStore {
     return true;
   }
   async swept(r: SweepRecord) { this.sweptRefs.push({ refs: r.inputs.map((i) => i.depositRef), txid: r.txid }); }
+  async abandon(id: string, from: SweepState) {
+    const s = this.sweeps.find((x) => x.id === id);
+    if (!s || s.state !== from || !['PLANNED', 'BROADCAST'].includes(s.state)) return false;
+    s.state = 'ABANDONED';
+    for (const [ref, owner] of [...this.claimed]) if (owner === id) this.claimed.delete(ref);
+    return true;
+  }
 }
 
 function setup() {
@@ -99,7 +106,7 @@ function setup() {
     log: (m) => { logs.push(m); }, alert: (m) => { alerts.push(m); },
     now: () => clock.now, alarms,
   });
-  return { chain, store, events, alerts, logs, credit, clock, pass: () => sweepBitcoinDeposits(deps()) };
+  return { chain, store, events, alerts, logs, credit, clock, deps, pass: () => sweepBitcoinDeposits(deps()) };
 }
 
 const parse = (hex: string) => Transaction.fromRaw(Buffer.from(hex, 'hex'));
@@ -315,6 +322,59 @@ describe('sweepBitcoinDeposits: the signatures verify on a real chain', () => {
       const u = t.store.credits.find((c) => c.txid === Buffer.from(tx.getInput(i).txid!).toString('hex'))!;
       expect(schnorrVerify(sig, msg, utils.pubSchnorr(depositSigningKey(cfg.depositSeed, NETWORK, u.index)))).toBe(false);
     }
+  });
+});
+
+describe('abandonBitcoinSweep', () => {
+  /** A sweep of two deposits, broadcast, whose first deposit then leaves the chain in a reorg (REORGED_AFTER_CREDIT). */
+  async function jammed() {
+    const t = setup();
+    const bad = t.credit('dep-bad', 100_000);
+    const good = t.credit('dep-good', 200_000);
+    t.chain.mine(N);
+    await t.pass();
+    const [rec] = t.store.sweeps;
+    t.chain.reorg(N, [bad.txid, rec.txid]);
+    t.chain.mine(N); // the good deposit is mined again; the bad one and the sweep are gone
+    t.chain.reject = 'bad-txns-inputs-missingorspent'; // what a node says of the sweep now
+    return { t, rec, bad, good };
+  }
+
+  it('refuses while the sweep is known on chain, and changes nothing', async () => {
+    const t = setup();
+    t.credit('dep-1', 100_000);
+    t.chain.mine(N);
+    await t.pass();
+    const [rec] = t.store.sweeps;
+    expect(await abandonBitcoinSweep(t.deps(), rec.id)).toMatchObject({ abandoned: false, reason: expect.stringMatching(/known on chain/) });
+    expect(rec.state).toBe('BROADCAST');
+    expect(t.store.claimed.size).toBe(1);
+  });
+
+  it('refuses when an input on the chain is no longer unspent: something spent it, perhaps this sweep', async () => {
+    const { t, rec, good } = await jammed();
+    t.chain.send({ txid: txidOf('elsewhere'), outs: [{ script: '51', value: 1 }], ins: [{ txid: good.txid, vout: good.vout }] });
+    expect(await abandonBitcoinSweep(t.deps(), rec.id)).toMatchObject({ abandoned: false, reason: expect.stringMatching(/spent by something/) });
+    expect(rec.state).toBe('BROADCAST');
+  });
+
+  it('refuses a sweep that is not the open one', async () => {
+    const { t } = await jammed();
+    expect(await abandonBitcoinSweep(t.deps(), 'not-it')).toMatchObject({ abandoned: false });
+  });
+
+  it('abandons a sweep jammed by a reorged deposit once the chain shows it nowhere, and the next pass sweeps the rest', async () => {
+    const { t, rec, good } = await jammed();
+    expect(await t.pass()).toMatchObject({ planned: false }); // jammed: the open sweep is only ever sent again
+    t.chain.reject = null;
+    expect(await abandonBitcoinSweep(t.deps(), rec.id)).toMatchObject({ abandoned: true });
+    expect(rec.state).toBe('ABANDONED');
+    expect(t.store.claimed.size).toBe(0);
+    // The reorged deposit is no longer CREDITED in the real store (REORGED_AFTER_CREDIT): it leaves the candidates.
+    t.store.credits = t.store.credits.filter((c) => c.depositRef === good.depositRef);
+    expect(await t.pass()).toMatchObject({ planned: true });
+    const next = t.store.sweeps[1];
+    expect(next.inputs.map((i) => i.depositRef)).toEqual([good.depositRef]);
   });
 });
 

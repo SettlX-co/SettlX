@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { Transaction } from '@scure/btc-signer';
 import { bitcoinNetwork } from '@settlx/shared';
 import type { Tx, Utxo } from './esplora';
 import type { BitcoinChain } from './deposits';
@@ -37,6 +38,16 @@ export class FakeChain {
   /** Raw transactions broadcast, by txid, and what broadcasting one says when it is rejected. */
   reject: string | null = null;
   onBroadcast?: (hex: string) => string;
+  /**
+   * Bitcoin's one rule for conflicting spends, when set: a transaction spending
+   * an output a mempool transaction already spends replaces it (RBF), and a
+   * block never takes a spend of an output already spent on the chain.
+   */
+  conflicts = false;
+  /** Answers for the next broadcasts, in order: the node rejects it with this reason and does not take it. */
+  readonly rejectNext: string[] = [];
+  /** Answers for the next broadcasts, in order: the node TAKES it, then the call fails with this (a lost reply, a fallback's 4xx). */
+  readonly takeThenFail: string[] = [];
 
   constructor(network = 'bitcoin-testnet', genesis = bitcoinNetwork(network)!.genesisHash) {
     this.hashes = [genesis];
@@ -44,7 +55,25 @@ export class FakeChain {
 
   get height(): number { return this.hashes.length - 1; }
 
-  send(tx: FakeTx): FakeTx { this.txs.set(tx.txid, tx); this.mempool.add(tx.txid); return tx; }
+  send(tx: FakeTx): FakeTx {
+    if (this.conflicts) {
+      for (const id of [...this.mempool]) {
+        if (id !== tx.txid && this.spendsSame(this.txs.get(id)!, tx)) this.drop(id);
+      }
+    }
+    this.txs.set(tx.txid, tx); this.mempool.add(tx.txid); return tx;
+  }
+
+  /** Put a transaction in the mempool beside whatever it conflicts with (two miners' mempools at once). */
+  sendBeside(tx: FakeTx): FakeTx { this.txs.set(tx.txid, tx); this.mempool.add(tx.txid); return tx; }
+
+  /** Whether two transactions spend an output in common. */
+  spendsSame(a: FakeTx, b: FakeTx): boolean {
+    return (a.ins ?? []).some((i) => (b.ins ?? []).some((j) => i.txid === j.txid && i.vout === j.vout));
+  }
+
+  /** Whether a transaction is in the mempool (not mined, not dropped). */
+  inMempool(txid: string): boolean { return this.mempool.has(txid); }
 
   /** Mine `n` blocks; the first takes the whole mempool, or only `only` when given. */
   mine(n = 1, only?: string[]): void {
@@ -52,7 +81,15 @@ export class FakeChain {
       const h = this.hashes.length;
       this.hashes.push(sha(`block:${h}:${this.salt}`));
       const take = i === 0 ? (only ?? [...this.mempool]) : [];
-      for (const id of take) { if (this.mempool.delete(id)) this.at.set(id, h); }
+      for (const id of take) {
+        if (!this.mempool.has(id)) continue;
+        if (this.conflicts) {
+          const t = this.txs.get(id)!;
+          const clash = [...this.at.keys()].some((m) => m !== id && this.spendsSame(this.txs.get(m)!, t));
+          if (clash) { this.drop(id); continue; } // a double spend of a mined output: never mined
+        }
+        this.mempool.delete(id); this.at.set(id, h);
+      }
     }
   }
 
@@ -124,10 +161,29 @@ export class FakeChain {
       feeEstimates: async () => ({ ...this.feeRates }),
       broadcast: async (hex: string) => {
         this.broadcasts.push(hex);
+        const no = this.rejectNext.shift();
+        if (no !== undefined) throw new Error(`the Bitcoin node rejected the transaction (HTTP 400): ${no}`);
         if (this.reject) throw new Error(`the Bitcoin node rejected the transaction (HTTP 400): ${this.reject}`);
         if (!this.onBroadcast) throw new Error('this fake chain takes no broadcasts');
-        return this.onBroadcast(hex);
+        const id = this.onBroadcast(hex);
+        const lost = this.takeThenFail.shift();
+        if (lost !== undefined) throw new Error(lost);
+        return id;
       },
     };
   }
+}
+
+/** A signed transaction as the fake chain holds it: its txid, outputs (script, value) and the outpoints it spends. */
+export function fakeTxOfHex(hex: string): FakeTx {
+  const tx = Transaction.fromRaw(Buffer.from(hex, 'hex'));
+  const outs = Array.from({ length: tx.outputsLength }, (_, i) => {
+    const o = tx.getOutput(i);
+    return { script: Buffer.from(o.script!).toString('hex'), value: Number(o.amount) };
+  });
+  const ins = Array.from({ length: tx.inputsLength }, (_, i) => {
+    const x = tx.getInput(i);
+    return { txid: Buffer.from(x.txid!).toString('hex'), vout: x.index! };
+  });
+  return { txid: tx.id, outs, ins };
 }

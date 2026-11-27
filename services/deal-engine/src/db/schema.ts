@@ -1,4 +1,4 @@
-import { pgTable, uuid, text, timestamp, jsonb, integer, bigint, bigserial, boolean, unique, uniqueIndex, index, numeric, date } from 'drizzle-orm/pg-core';
+import { pgTable, uuid, text, timestamp, jsonb, integer, bigint, bigserial, boolean, unique, uniqueIndex, index, numeric, date, primaryKey } from 'drizzle-orm/pg-core';
 import { sql } from 'drizzle-orm';
 
 export const deals = pgTable('deals', {
@@ -1405,6 +1405,58 @@ export const bitcoinSweeps = pgTable('bitcoin_sweeps', {
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => ({
   oneOpen: uniqueIndex('bitcoin_sweeps_one_open').on(t.network).where(sql`state IN ('PLANNED', 'BROADCAST')`),
+}));
+
+/**
+ * A Bitcoin withdrawal's payment (rails/bitcoin/payments.ts, design D8), one per
+ * redemption reference: PLANNED -> SIGNED -> BROADCAST -> CONFIRMED, with
+ * REORGED_AFTER_PAY (a confirmed one left the best chain: raised, never paid
+ * again) and ABANDONED (an operator, only while never signed). The signed
+ * transaction and its txid are written before any broadcast; a replacement by
+ * fee keeps every earlier version in `replaced`, any of which confirming is the
+ * payment. `version` is bumped by every write: the compare-and-set key.
+ */
+export const bitcoinPayments = pgTable('bitcoin_payments', {
+  id: uuid('id').primaryKey(),
+  network: text('network').notNull(),
+  redemptionRef: text('redemption_ref').notNull().unique(),
+  withdrawalId: text('withdrawal_id').notNull(),
+  destination: text('destination').notNull(),
+  netSats: bigint('net_sats', { mode: 'bigint' }).notNull(),
+  /** The quoted miner fee: the most it may spend on miners, first or by replacement. */
+  ceilingSats: bigint('ceiling_sats', { mode: 'bigint' }).notNull(),
+  /** The treasury outputs it spends: [{ txid, vout, sats }], sats as decimal strings; the same in every version. */
+  inputs: jsonb('inputs').notNull(),
+  changeSats: bigint('change_sats', { mode: 'bigint' }).notNull(),
+  feeSats: bigint('fee_sats', { mode: 'bigint' }).notNull(),
+  /** The current version's rate, milli-sat/vB. */
+  feeRateMilli: bigint('fee_rate_milli', { mode: 'bigint' }).notNull(),
+  txid: text('txid'),
+  rawTx: text('raw_tx'),
+  /** Earlier versions replaced by fee: [{ txid, rawTx, feeSats }], oldest first. */
+  replaced: jsonb('replaced').notNull().default([]),
+  state: text('state').notNull().default('PLANNED'),
+  version: integer('version').notNull().default(0),
+  broadcastAt: timestamp('broadcast_at', { withTimezone: true }),
+  confirmedTxid: text('confirmed_txid'),
+  blockHash: text('block_hash'),
+  blockHeight: integer('block_height'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => ({
+  byState: index('bitcoin_payments_state_idx').on(t.network, t.state),
+}));
+
+/** A treasury output claimed by a payment: unique per outpoint, so no two payments ever spend one; released only when it is ABANDONED. */
+export const bitcoinPaymentClaims = pgTable('bitcoin_payment_claims', {
+  network: text('network').notNull(),
+  txid: text('txid').notNull(),
+  vout: integer('vout').notNull(),
+  paymentId: uuid('payment_id').notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => ({
+  pk: primaryKey({ name: 'bitcoin_payment_claims_pkey', columns: [t.network, t.txid, t.vout] }),
+  byPayment: index('bitcoin_payment_claims_payment_idx').on(t.paymentId),
 }));
 
 /**

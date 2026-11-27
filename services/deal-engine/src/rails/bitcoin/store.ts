@@ -4,6 +4,7 @@ import { DEPOSIT_WATCH_DAYS } from '../../deal.repository';
 import type { BitcoinCreditRow, BitcoinCreditState, BitcoinCreditStore, WatchedBitcoinAddress } from './deposits';
 import type { DepositAddressRow, DepositAddressStore } from './open-deposit';
 import type { SweepRecord, SweepState, SweepStore, SweepUtxo } from './sweep';
+import type { BitcoinPaymentRecord, BitcoinPaymentState, BitcoinPaymentStore, PaymentPatch } from './payments';
 
 /**
  * The Bitcoin rail's tables (migration 0044) behind the stores its passes take
@@ -195,6 +196,15 @@ export function bitcoinSweepStore(network: string): SweepStore {
         .where(and(eq(s.id, id), eq(s.state, from))).returning({ id: s.id });
       return done.length > 0;
     },
+    async abandon(id: string, from: SweepState) {
+      return db.transaction(async (q) => {
+        const done = await q.update(s).set({ state: 'ABANDONED', updatedAt: new Date() })
+          .where(and(eq(s.id, id), eq(s.state, from), inArray(s.state, ['PLANNED', 'BROADCAST']))).returning({ id: s.id });
+        if (!done.length) return false;
+        await q.update(c).set({ sweepId: null, updatedAt: new Date() }).where(eq(c.sweepId, id));
+        return true;
+      });
+    },
     async swept(r: SweepRecord) {
       const refs = r.inputs.map((x) => x.depositRef);
       if (!refs.length) return;
@@ -205,6 +215,122 @@ export function bitcoinSweepStore(network: string): SweepStore {
 }
 
 class SweepNotPlanned extends Error {}
+
+type PaymentDbRow = typeof schema.bitcoinPayments.$inferSelect;
+
+function toPayment(r: PaymentDbRow): BitcoinPaymentRecord {
+  const inputs = (r.inputs as { txid: string; vout: number; sats: string }[]).map((x) => ({ txid: x.txid, vout: x.vout, sats: BigInt(x.sats) }));
+  const replaced = (r.replaced as { txid: string; rawTx: string; feeSats: string }[]).map((x) => ({ txid: x.txid, rawTx: x.rawTx, feeSats: BigInt(x.feeSats) }));
+  return {
+    id: r.id, network: r.network, redemptionRef: r.redemptionRef, withdrawalId: r.withdrawalId, destination: r.destination,
+    netSats: r.netSats, ceilingSats: r.ceilingSats, inputs, changeSats: r.changeSats, feeSats: r.feeSats, feeRateMilli: r.feeRateMilli,
+    txid: r.txid, rawTx: r.rawTx, replaced, state: r.state as BitcoinPaymentState, version: r.version,
+    broadcastAt: r.broadcastAt, confirmedTxid: r.confirmedTxid, blockHash: r.blockHash, blockHeight: r.blockHeight,
+  };
+}
+
+/** A patch as columns: the jsonb lists with their satoshis as decimal strings. */
+function paymentColumns(p: PaymentPatch) {
+  const { inputs, replaced, ...rest } = p;
+  return {
+    ...rest,
+    ...(inputs ? { inputs: inputs.map((x) => ({ txid: x.txid, vout: x.vout, sats: x.sats.toString() })) } : {}),
+    ...(replaced ? { replaced: replaced.map((x) => ({ txid: x.txid, rawTx: x.rawTx, feeSats: x.feeSats.toString() })) } : {}),
+  };
+}
+
+class PaymentNotPlanned extends Error {}
+const CLAIM_PKEY = 'bitcoin_payment_claims_pkey';
+
+/**
+ * The payment records of payments.ts: unique on the redemption reference,
+ * their treasury outputs claimed in bitcoin_payment_claims (primary key: the
+ * outpoint) in the same transaction as the record, and every change a
+ * compare-and-set on (state, version).
+ */
+export function bitcoinPaymentStore(network: string): BitcoinPaymentStore {
+  const p = schema.bitcoinPayments;
+  const k = schema.bitcoinPaymentClaims;
+  const a = schema.bitcoinDepositAddresses;
+  const claimRows = (id: string, inputs: { txid: string; vout: number }[]) =>
+    inputs.map((x) => ({ network, txid: x.txid.toLowerCase(), vout: x.vout, paymentId: id }));
+  return {
+    async byRef(ref: string) {
+      const [r] = await db.select().from(p).where(eq(p.redemptionRef, ref)).limit(1);
+      return r ? toPayment(r) : null;
+    },
+    async claimed() {
+      const rows = await db.select({ txid: k.txid, vout: k.vout }).from(k).where(eq(k.network, network));
+      return new Set(rows.map((r) => `${r.txid.toLowerCase()}:${r.vout}`));
+    },
+    async plan(r: BitcoinPaymentRecord) {
+      try {
+        return await db.transaction(async (q) => {
+          const inserted = await q.insert(p).values({
+            id: r.id, network, redemptionRef: r.redemptionRef, withdrawalId: r.withdrawalId, destination: r.destination,
+            netSats: r.netSats, ceilingSats: r.ceilingSats, changeSats: r.changeSats, feeSats: r.feeSats, feeRateMilli: r.feeRateMilli,
+            inputs: r.inputs.map((x) => ({ txid: x.txid, vout: x.vout, sats: x.sats.toString() })), replaced: [],
+            state: 'PLANNED', version: 0,
+          }).onConflictDoNothing({ target: p.redemptionRef }).returning({ id: p.id });
+          if (!inserted.length) return 'exists' as const;
+          await q.insert(k).values(claimRows(r.id, r.inputs));
+          return 'planned' as const;
+        });
+      } catch (e) {
+        if (isUniqueViolation(e, CLAIM_PKEY)) return 'claimed';
+        throw e;
+      }
+    },
+    async replan(id, from, patch) {
+      try {
+        return await db.transaction(async (q) => {
+          const done = await q.update(p).set({ ...paymentColumns(patch), version: sql`${p.version} + 1`, updatedAt: new Date() })
+            .where(and(eq(p.id, id), eq(p.state, from.state), eq(p.version, from.version), inArray(p.state, ['PLANNED', 'ABANDONED'])))
+            .returning({ id: p.id });
+          if (!done.length) throw new PaymentNotPlanned();
+          await q.delete(k).where(eq(k.paymentId, id));
+          if (patch.inputs) await q.insert(k).values(claimRows(id, patch.inputs));
+          return true;
+        });
+      } catch (e) {
+        if (e instanceof PaymentNotPlanned || isUniqueViolation(e, CLAIM_PKEY)) return false;
+        throw e;
+      }
+    },
+    async update(id, from, patch) {
+      const done = await db.update(p).set({ ...paymentColumns(patch), version: sql`${p.version} + 1`, updatedAt: new Date() })
+        .where(and(eq(p.id, id), eq(p.state, from.state), eq(p.version, from.version))).returning({ id: p.id });
+      return done.length > 0;
+    },
+    async abandon(id, version) {
+      return db.transaction(async (q) => {
+        const done = await q.update(p).set({ state: 'ABANDONED', version: sql`${p.version} + 1`, updatedAt: new Date() })
+          .where(and(eq(p.id, id), eq(p.state, 'PLANNED'), eq(p.version, version))).returning({ id: p.id });
+        if (!done.length) return false;
+        await q.delete(k).where(eq(k.paymentId, id));
+        return true;
+      });
+    },
+    async active(recheckFrom: number) {
+      const rows = await db.select().from(p).where(and(eq(p.network, network), sql`(
+        ${p.state} IN ('SIGNED', 'BROADCAST', 'REORGED_AFTER_PAY')
+        OR (${p.state} = 'CONFIRMED' AND ${p.blockHeight} >= ${recheckFrom}))`));
+      return rows.map(toPayment);
+    },
+    async isDepositAddress(address: string) {
+      const [r] = await db.select({ id: a.depositId }).from(a).where(and(eq(a.network, network), eq(a.address, address))).limit(1);
+      return !!r;
+    },
+  };
+}
+
+/** Whether `e` (drizzle's wrapped error, or the driver's own) is a unique violation of the constraint `name`. */
+export function isUniqueViolation(e: unknown, name: string): boolean {
+  const named = (x: any): boolean => !!x && typeof x === 'object'
+    && ((x.code === '23505' && (x.constraint_name === name || x.constraint === name))
+      || (typeof x.message === 'string' && x.message.includes(`"${name}"`)));
+  return named(e) || named((e as any)?.cause);
+}
 
 /**
  * Whether `e` is the one-open-sweep index refusing a second open sweep. drizzle-orm 0.45 wraps the driver's error
