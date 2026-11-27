@@ -1,10 +1,17 @@
 import type { EvmNetwork, TokenUnits } from '@settlx/shared';
 
 /**
- * What a rail is to the rest of the engine: one interface that owns everything
- * that used to be "Stellar, or else an EVM chain". A rail kind is an adapter
+ * What a rail is to the rest of the engine: one interface that owns what used
+ * to be "Stellar, or else an EVM chain". A rail kind is an adapter
  * (stellar-adapter.ts, evm-adapter.ts, and Bitcoin's after them), registered
- * here; the engine asks the adapter of a network and never branches on its kind.
+ * here; server.ts and the rail facades (rail-of.ts) ask the adapter of a
+ * network instead of branching on its kind.
+ *
+ * Sites that still branch on the kind: modes.ts and public-payouts.ts (pure
+ * `chain.startsWith('stellar-')` format checks with their own validators),
+ * and the per-kind tick wiring in runtime.ts (stellarTick, evmTick,
+ * publicReceives). `railOf` (rail-of.ts) builds the typed `RailRef` of the two
+ * kinds that have one, for the code that needs the rail's own objects.
  *
  * What the app is told about a rail besides its contracts: see `RailDescription`.
  */
@@ -26,6 +33,15 @@ export interface RailDescription {
   chainId?: number;
   /** The token's decimals, where known. */
   decimals?: number;
+}
+
+/** What the app shows about one rail: its description and its contracts (the asset, the escrow, the devnet flag). */
+export interface RailView extends RailDescription {
+  asset: { code: string; issuer?: string; token?: string };
+  /** Whether the app may make test payments on this rail. */
+  devnet: boolean;
+  escrow?: string;
+  testToken?: boolean;
 }
 
 /** What a withdrawal is paid under: the reference the burn carries, and the payout contract's nonce where the rail has one. */
@@ -60,6 +76,8 @@ export interface RailAdapter {
   // The rest is the per-kind work the engine's branches used to do inline.
   /** What the app is told about the rail besides its contracts. */
   describe(decimals?: number): RailDescription;
+  /** The description plus the rail's contracts; `devnet` says whether the deployment runs on the devnet chain. */
+  view(devnet: boolean): Promise<RailView>;
   /** A new deposit address on the rail, and its origin: a funded Stellar account, or a reference for the deposit contract. */
   openDeposit(depositId: string): Promise<{ account: string; origin: string }>;
   /** DEVNET: make a deposit of `amount` mirror base units into `accountRef` with the rail's own test money; the transaction. */

@@ -5,7 +5,7 @@ import { newAccountRef } from '../deposit-intent';
 import {
   devnetDeposit, evmOriginId, evmRail, evmRedemptionRef, maxPayoutOf, payoutFloat, tokenUnitsOf, type EvmRail,
 } from './evm';
-import type { PaymentQuery, RailAdapter, RailDescription, Redemption } from './rail';
+import type { PaymentQuery, RailAdapter, RailDescription, RailView, Redemption } from './rail';
 import { BAD_ADDRESS } from './stellar-adapter';
 
 /** What the payout contract says of a payout that cannot succeed however often it is tried. */
@@ -54,6 +54,16 @@ export class EvmAdapter implements RailAdapter {
     return {
       network: this.network, kind: 'evm', label: c.label, testnet: c.testnet, explorerTx: c.explorerTx, chainId: c.chainId,
       ...(decimals === undefined ? {} : { decimals }),
+    };
+  }
+
+  async view(devnet: boolean): Promise<RailView> {
+    const rail = this.rail();
+    // Known once read; a chain whose RPC is down must not fail every deal view, so it is described without.
+    const decimals = await tokenUnitsOf(rail).then((u) => u.decimals, () => undefined);
+    return {
+      ...this.describe(decimals), asset: { code: this.assetCode(), token: await rail.token.getAddress() },
+      escrow: await rail.escrow.getAddress(), devnet: devnet && rail.testToken, testToken: rail.testToken,
     };
   }
 

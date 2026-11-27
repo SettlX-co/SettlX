@@ -29,16 +29,19 @@ export type RailRef =
   | { kind: 'stellar'; network: 'stellar-testnet'; rail: StellarRail }
   | { kind: 'evm'; network: EvmNetwork; rail: EvmRail };
 
-/** The configured rail of `network`; throws, naming it, when this deployment has none. */
+/**
+ * The configured rail of `network`, typed by kind, for code that needs the
+ * rail's own objects. Found through the registry: throws, naming it, when this
+ * deployment has none, and names a kind that has no `RailRef` variant.
+ */
 export function railOf(network: string): RailRef {
-  if (network === 'stellar-testnet') {
-    const rail = stellarRail();
-    if (rail) return { kind: 'stellar', network, rail };
-  } else {
-    const rail = evmRail(network);
-    if (rail) return { kind: 'evm', network: rail.network, rail };
+  const adapter = railFor(network);
+  if (adapter.kind === 'stellar') return { kind: 'stellar', network: 'stellar-testnet', rail: stellarRail()! };
+  if (adapter.kind === 'evm') {
+    const rail = evmRail(network)!;
+    return { kind: 'evm', network: rail.network, rail };
   }
-  throw new Error(`this deployment has no ${network} rail`);
+  throw new Error(`${network} is a ${adapter.kind} rail, which has no typed rail reference`);
 }
 
 /** The Issuer's bucket for the rail's chain: the Stellar passphrase's, or the EVM chain id's. */

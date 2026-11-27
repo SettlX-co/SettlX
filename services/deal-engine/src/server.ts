@@ -41,7 +41,7 @@ import { startMail } from './mail/runtime';
 import { mailConfig } from './mail/sender';
 import { LOGGER_OPTIONS, redactedNotFound } from './log-redact';
 import { startRails, availableRails, publicPayoutDeps, RAILS_EVERY_MS, type Network } from './rails/runtime';
-import { blockSecondsOf, hotBalanceOf, maxPerWithdrawalOf, originOf, railDescription, railFor, railOf, railUnitsOf } from './rails/rail-of';
+import { blockSecondsOf, hotBalanceOf, maxPerWithdrawalOf, originOf, railFor, railUnitsOf } from './rails/rail-of';
 import { reserveDrivers, reservePolicy, reserveReport, reservesPass, sumByMovable, vaultHoldings } from './rails/reserves';
 import { checkEvmTokens, checkMirrorDecimals, depositWallet, devnetMintTo, evmRail, evmRails, recentLogs, tokenUnitsOf } from './rails/evm';
 import { freeOn, checkLegs, proposeSplit, readEachRail, unreadableRail, type RailLimits } from './rails/availability';
@@ -5408,16 +5408,7 @@ function railNetwork(asked: unknown): Network | null {
  */
 async function describeRail(network: Network) {
   const devnet = (await securexEnv()).chainId === DEVNET_CHAIN_ID;
-  const r = railOf(network);
-  if (r.kind === 'stellar') {
-    return { ...railDescription(network), asset: { code: railFor(network).assetCode(), issuer: r.rail.asset.issuer! }, devnet: devnet && !!r.rail.issuer };
-  }
-  // Known once read; a chain whose RPC is down must not fail every deal view, so it is described without.
-  const decimals = await tokenUnitsOf(r.rail).then((u) => u.decimals, () => undefined);
-  return {
-    ...railDescription(network, decimals), asset: { code: railFor(network).assetCode(), token: await r.rail.token.getAddress() },
-    escrow: await r.rail.escrow.getAddress(), devnet: devnet && r.rail.testToken, testToken: r.rail.testToken,
-  };
+  return railFor(network).view(devnet);
 }
 
 /**

@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { ethers } from 'ethers';
 import { MIRROR_UNITS, type TokenUnits } from '@settlx/shared';
 import { stellarOriginId } from './fees';
-import type { PaymentQuery, RailAdapter, RailDescription, Redemption } from './rail';
+import type { PaymentQuery, RailAdapter, RailDescription, RailView, Redemption } from './rail';
 import {
   assetBalance, depositKeypair, devnetPay, findByMemo, openDepositAccount, stellarRail, trustsAsset, type StellarRail,
 } from './stellar';
@@ -57,6 +57,11 @@ export class StellarAdapter implements RailAdapter {
 
   describe(): RailDescription {
     return { network: this.network, kind: 'stellar', label: this.label(), testnet: this.testnet(), explorerTx: this.explorerTx() };
+  }
+
+  async view(devnet: boolean): Promise<RailView> {
+    const rail = this.rail();
+    return { ...this.describe(), asset: { code: this.assetCode(), issuer: rail.asset.issuer! }, devnet: devnet && !!rail.issuer };
   }
 
   /** A fresh Stellar account for the deposit, opened with its trustline at the sponsor's expense. */

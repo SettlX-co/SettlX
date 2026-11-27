@@ -236,6 +236,68 @@ describe('the rail adapters behind it', () => {
   });
 });
 
+describe('what the app shows about each rail, from its adapter', () => {
+  const saved = { ...process.env };
+  afterEach(() => { process.env = { ...saved }; });
+  it('gives the same fields and values describeRail gave: Stellar asset and issuer, EVM token, escrow and test token', async () => {
+    for (const k of Object.keys(process.env)) if (k.startsWith('RAILS_')) delete process.env[k];
+    Object.assign(process.env, SEPOLIA_ENV, STELLAR_ENV, { RAILS_STELLAR_ISSUER_SECRET: Keypair.random().secret(), RAILS_SEPOLIA_TEST_TOKEN: '1' });
+    let mod!: typeof import('./rail-of');
+    jest.isolateModules(() => { mod = require('./rail-of'); });
+    const { railFor, railOf } = mod;
+    expect(await railFor('stellar-testnet').view(true)).toEqual({
+      network: 'stellar-testnet', kind: 'stellar', label: 'Stellar', testnet: true,
+      explorerTx: 'https://stellar.expert/explorer/testnet/tx/{tx}',
+      asset: { code: 'USDC', issuer: STELLAR_ISSUER }, devnet: true,
+    });
+    expect((await railFor('stellar-testnet').view(false)).devnet).toBe(false);
+    const evm = railOf('ethereum-sepolia').rail as any;
+    evm.units = Promise.resolve(tokenUnits(6));
+    evm.token = { getAddress: async () => '0xTOKEN' };
+    evm.escrow = { getAddress: async () => '0xESCROW' };
+    expect(await railFor('ethereum-sepolia').view(true)).toEqual({
+      network: 'ethereum-sepolia', kind: 'evm', label: 'Ethereum Sepolia', testnet: true,
+      explorerTx: 'https://sepolia.etherscan.io/tx/{tx}', chainId: 11155111, decimals: 6,
+      asset: { code: 'USDC', token: '0xTOKEN' }, escrow: '0xESCROW', devnet: true, testToken: true,
+    });
+    evm.units = Promise.reject(new Error('rpc down'));
+    expect(await railFor('ethereum-sepolia').view(true)).not.toHaveProperty('decimals');
+  });
+});
+
+describe('a rail that is in the registry but not configured, and one that is not a rail', () => {
+  const saved = { ...process.env };
+  afterEach(() => { process.env = { ...saved }; });
+  const bare = () => {
+    for (const k of Object.keys(process.env)) if (k.startsWith('RAILS_')) delete process.env[k];
+    let mod!: typeof import('./rail-of');
+    jest.isolateModules(() => { mod = require('./rail-of'); });
+    return mod;
+  };
+
+  it('still reads its block time and description from the registry, and the facades that need the rail name it', () => {
+    const { blockSecondsOf, railDescription, railFor, railOf } = bare();
+    expect(blockSecondsOf('base-sepolia')).toBe(2);
+    expect(railDescription('base-sepolia', 6)).toMatchObject({
+      network: 'base-sepolia', kind: 'evm', label: 'Base Sepolia', testnet: true, chainId: 84532, decimals: 6,
+    });
+    expect(() => railFor('base-sepolia')).toThrow('this deployment has no base-sepolia rail');
+    expect(() => railOf('base-sepolia')).toThrow('this deployment has no base-sepolia rail');
+  });
+
+  it('is not a rail when no kind answers to the network', () => {
+    const { railDescription, railOf } = bare();
+    expect(() => railDescription('dogecoin-mainnet')).toThrow('dogecoin-mainnet is not a rail');
+    expect(() => railOf('dogecoin-mainnet')).toThrow('this deployment has no dogecoin-mainnet rail');
+  });
+
+  it('refuses a registered kind that has no typed reference, naming the network, instead of treating it as EVM', () => {
+    const { railOf, registerRail } = bare();
+    registerRail({ kind: 'bitcoin', network: 'bitcoin-testnet' } as any);
+    expect(() => railOf('bitcoin-testnet')).toThrow('bitcoin-testnet is a bitcoin rail, which has no typed rail reference');
+  });
+});
+
 describe('the withdrawal runner asks the rail what a permanent payout error is', () => {
   const { runWithdrawals } = require('./withdrawals') as typeof import('./withdrawals');
   const run = async (message: string, permanentError?: (m: string) => boolean) => {
