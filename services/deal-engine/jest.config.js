@@ -19,8 +19,10 @@ module.exports = {
   // class covers Windows backslash separators.
   //
   // @stellar/stellar-sdk (rails/soroban.ts) adds uint8array-extras, ESM only too.
+  // The Bitcoin rail's @scure/btc-signer, @scure/bip32 and @scure/bip39 are ESM only, and
+  // btc-signer's micro-packed with them (its @scure and @noble parts are covered above).
   transformIgnorePatterns: [
-    'node_modules[/\\\\](?!.*(otplib|@otplib|@scure|@noble|mrz|uint8array-extras))',
+    'node_modules[/\\\\](?!.*(otplib|@otplib|@scure|@noble|micro-packed|mrz|uint8array-extras))',
   ],
 
   transform: {

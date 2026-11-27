@@ -184,6 +184,9 @@ export const PLATFORM_SECRETS: readonly string[] = [
     ? [`RAILS_${c.envPrefix}_KEY`, `RAILS_${c.envPrefix}_GOVERNANCE_KEY`, `RAILS_${c.envPrefix}_DEPOSIT_SEED`]
     : [`RAILS_${c.envPrefix}_KEY`, `RAILS_${c.envPrefix}_DEPOSIT_SEED`])),
   'RAILS_COSIGNER_HMAC_KEY',
+  // The Bitcoin rail's receiving-address seed and treasury key.
+  'RAILS_BITCOIN_DEPOSIT_SEED',
+  'RAILS_BITCOIN_TREASURY_KEY',
   // data
   'DATA_ROOT_KEY',
   'COMPLIANCE_ROOT_KEY',
