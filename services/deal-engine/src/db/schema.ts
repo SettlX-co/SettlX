@@ -1328,6 +1328,81 @@ export const railCursors = pgTable('rail_cursors', {
 });
 
 /**
+ * The Bitcoin rail (migration 0044; rails/bitcoin/). Its watcher's cursor is a
+ * `rail_cursors` row named `bitcoin:<network>`.
+ *
+ * A deposit's Taproot address, reserved before it is shown (open-deposit.ts):
+ * the address is unique, and so is its derivation index per network, because
+ * two deposit ids can draw the same index; the attempt that found a free one
+ * is kept, so the spending key re-derives from the row. Keyed by the deposit
+ * (deposit_intents.id), which the routes create after the address exists.
+ */
+export const bitcoinDepositAddresses = pgTable('bitcoin_deposit_addresses', {
+  depositId: uuid('deposit_id').primaryKey(),
+  network: text('network').notNull(),
+  address: text('address').notNull().unique(),
+  derivationIndex: integer('derivation_index').notNull(),
+  attempt: integer('attempt').notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => ({
+  indexUniq: unique('bitcoin_deposit_addresses_network_index_unique').on(t.network, t.derivationIndex),
+}));
+
+/**
+ * One output paying a Bitcoin deposit address, and where its credit stands
+ * (rails/bitcoin/deposits.ts: PENDING, HELD, DUST, EXPIRED_INTENT, MINTING,
+ * CREDITED, REORGED_AFTER_CREDIT). Unique on the deposit reference, as the
+ * Issuer's mint is, and on the outpoint. A credited row keeps its txid and
+ * block hash (D6); the minted amount's books are the rail_deposit_credits row.
+ */
+export const bitcoinDepositCredits = pgTable('bitcoin_deposit_credits', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  network: text('network').notNull(),
+  depositRef: text('deposit_ref').notNull().unique(),
+  depositId: uuid('deposit_id'),
+  intentId: uuid('intent_id'),
+  address: text('address').notNull(),
+  txid: text('txid').notNull(),
+  vout: integer('vout').notNull(),
+  sats: bigint('sats', { mode: 'bigint' }).notNull(),
+  state: text('state').notNull().default('PENDING'),
+  blockHash: text('block_hash'),
+  blockHeight: integer('block_height'),
+  lastSeenTip: integer('last_seen_tip').notNull(),
+  recipient: text('recipient'),
+  mintTx: text('mint_tx'),
+  /** The sweep that spends it into the treasury, once one is planned. */
+  sweepId: uuid('sweep_id'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => ({
+  outpointUniq: unique('bitcoin_deposit_credits_outpoint_unique').on(t.network, t.txid, t.vout),
+  byState: index('bitcoin_deposit_credits_state_idx').on(t.network, t.state),
+  bySweep: index('bitcoin_deposit_credits_sweep_idx').on(t.sweepId),
+}));
+
+/**
+ * A sweep of credited deposits into the treasury (rails/bitcoin/sweep.ts):
+ * PLANNED -> BROADCAST -> CONFIRMED. The signed transaction and its txid are
+ * written before it is broadcast; at most one per network is open.
+ */
+export const bitcoinSweeps = pgTable('bitcoin_sweeps', {
+  id: uuid('id').primaryKey(),
+  network: text('network').notNull(),
+  txid: text('txid').notNull().unique(),
+  rawTx: text('raw_tx').notNull(),
+  /** The outputs it spends: [{ depositRef, txid, vout, sats }], sats as decimal strings. */
+  inputs: jsonb('inputs').notNull(),
+  amountSats: bigint('amount_sats', { mode: 'bigint' }).notNull(),
+  feeSats: bigint('fee_sats', { mode: 'bigint' }).notNull(),
+  state: text('state').notNull().default('PLANNED'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => ({
+  oneOpen: uniqueIndex('bitcoin_sweeps_one_open').on(t.network).where(sql`state IN ('PLANNED', 'BROADCAST')`),
+}));
+
+/**
  * A withdrawal from a SecureX deal address to another chain.
  * REQUESTED -> BURNED -> PAID, or -> FAILED before anything was burned.
  * A public deal's payout or refund (purpose PUBLIC_*) is HELD instead of

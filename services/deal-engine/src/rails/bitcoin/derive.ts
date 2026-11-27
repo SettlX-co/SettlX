@@ -105,6 +105,22 @@ export function taprootAddress(
 }
 
 /**
+ * The secret key of `m/86'/coin'/0'/0/index` on `network`: what signs the
+ * key-path spend of a deposit (sweep.ts). The untweaked BIP-32 child key; the
+ * signer applies the BIP-86 tweak. Secret: never logged, never in an error,
+ * never stored; the caller derives it when it signs and lets it go.
+ */
+export function depositSigningKey(seed: Uint8Array, network: string, index: number): Uint8Array {
+  checkSeed(seed);
+  bitcoinAddressParams(network);
+  if (!Number.isInteger(index) || index < 0 || index >= HARDENED) throw new Error(`the address index must be 0 to ${HARDENED - 1}`);
+  const coin = bitcoinNetwork(network)!.testnet ? 1 : 0;
+  const child = HDKey.fromMasterSeed(seed).derive(`m/86'/${coin}'/0'/0/${index}`);
+  if (!child.privateKey) throw new Error('the derived key has no secret part');
+  return child.privateKey;
+}
+
+/**
  * The deposit address of `depositId`, and the index it was derived at. The
  * same seed and id always give the same address (see the header for the one
  * rare case of two ids sharing an index, and `attempt`).

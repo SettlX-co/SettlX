@@ -1,0 +1,224 @@
+import { randomUUID } from 'node:crypto';
+import { Transaction, p2tr, utils } from '@scure/btc-signer';
+import type { BitcoinRailConfig } from './config';
+import { bitcoinAddressParams } from './address';
+import { depositSigningKey, taprootAddress } from './derive';
+import type { Log, VerifiedChain } from './deposits';
+
+/**
+ * Sweeping credited deposits into the treasury (D7: batched, paid by the
+ * platform), idempotent by a sweep record written BEFORE the broadcast.
+ *
+ * A sweep is one transaction spending the UTXOs of credited deposits (key-path
+ * Taproot spends, each signed with its deposit's derived key) to the treasury
+ * address, less the miner fee at the current rate for SWEEP_TARGET_BLOCKS.
+ *
+ * STATES (bitcoin_sweeps.state): PLANNED -> BROADCAST -> CONFIRMED. At most
+ * one sweep per network is open (PLANNED or BROADCAST): a partial unique index
+ * enforces it, and while one is open no other is built.
+ *
+ * NEVER REBUILT. Once a sweep is signed and recorded it may be in a mempool,
+ * so it is only ever sent again as recorded (the same bytes: harmless), never
+ * replaced by a new one. A sweep the node refuses stays open and is raised at
+ * error level for an operator.
+ *
+ * CRASH WINDOWS:
+ *   - before the record: nothing was broadcast; the next pass builds afresh.
+ *   - after the record, before or during the broadcast: the next pass finds
+ *     the open sweep, does not find it on chain, and broadcasts the recorded
+ *     bytes again.
+ *   - after the broadcast, before BROADCAST is written: the next pass finds it
+ *     on chain (or in the mempool) by its txid and writes BROADCAST.
+ *   - after it is N deep, before CONFIRMED and the deposits' sweep_tx are
+ *     written: the next pass sees it N deep and writes both (each idempotent).
+ *
+ * Secrets: the keys are derived when signing and dropped; no log line or
+ * error carries a key, a seed or a signature.
+ */
+
+/** The confirmation target the sweep's fee rate is read for: no hurry, it is the platform's own money. */
+export const SWEEP_TARGET_BLOCKS = 6;
+/** sat/vB above which sweeping waits for a calmer mempool. */
+export const MAX_SWEEP_FEE_RATE = 100;
+/** sat/vB: the relay floor. */
+export const MIN_SWEEP_FEE_RATE = 1;
+/** Inputs per sweep: keeps it far under the standard transaction size. */
+export const MAX_SWEEP_INPUTS = 200;
+/** A key-path Taproot input: 41 bytes plus a 66-byte witness / 4, rounded up. */
+export const TAPROOT_INPUT_VBYTES = 58;
+/** The smallest Taproot output the network relays (330 sat). */
+export const TAPROOT_DUST_SATS = 330n;
+
+export type SweepState = 'PLANNED' | 'BROADCAST' | 'CONFIRMED';
+
+/** A credited deposit's output, with what re-derives its key. */
+export interface SweepUtxo { depositRef: string; address: string; index: number; txid: string; vout: number; sats: bigint }
+
+export interface SweepRecord {
+  id: string;
+  network: string;
+  txid: string;
+  /** The signed transaction, as broadcast. */
+  rawTx: string;
+  inputs: { depositRef: string; txid: string; vout: number; sats: bigint }[];
+  amountSats: bigint;
+  feeSats: bigint;
+  state: SweepState;
+}
+
+export interface SweepStore {
+  /** The open sweep (PLANNED or BROADCAST), if any. */
+  open(): Promise<SweepRecord | null>;
+  /** CREDITED deposits in no sweep yet, oldest first. */
+  candidates(limit: number): Promise<SweepUtxo[]>;
+  /** Record the sweep and claim its deposits in one transaction; false when another sweep is open or a deposit is claimed. */
+  plan(r: SweepRecord): Promise<boolean>;
+  /** Compare-and-set of the sweep's state. */
+  advance(id: string, from: SweepState, to: SweepState): Promise<boolean>;
+  /** The sweep is N deep: its deposits are swept (rail_deposit_credits.sweep_tx); idempotent. */
+  swept(r: SweepRecord): Promise<void>;
+}
+
+export interface SweepDeps {
+  network: string;
+  confirmations: number;
+  depositSeed: Uint8Array;
+  treasuryAddress: string;
+  chain: VerifiedChain;
+  store: SweepStore;
+  log?: Log;
+  alert?: Log;
+}
+
+export interface SweepResult { planned: boolean; broadcast: boolean; confirmed: boolean; dust: number }
+
+/** The treasury's address: the key-path Taproot address of RAILS_BITCOIN_TREASURY_KEY on the network. */
+export function treasuryAddress(cfg: Pick<BitcoinRailConfig, 'network' | 'treasuryKey'>): string {
+  return p2tr(utils.pubSchnorr(cfg.treasuryKey), undefined, bitcoinAddressParams(cfg.network)).address!;
+}
+
+/** The node already has it: as good as broadcast. */
+const ALREADY = /already in (the )?(mempool|block ?chain|utxo set)|txn-already-(known|in-mempool)|transaction already exists/i;
+
+/** The rate for the target, or the nearest slower target's, at least the floor; milli-sat/vB, rounded up. */
+function rateFor(estimates: Record<string, number>): number | null {
+  const targets = Object.keys(estimates).map(Number).filter((t) => Number.isInteger(t) && t > 0).sort((a, b) => a - b);
+  const t = targets.find((x) => x >= SWEEP_TARGET_BLOCKS) ?? targets[targets.length - 1];
+  if (t === undefined) return null;
+  return Math.max(estimates[String(t)], MIN_SWEEP_FEE_RATE);
+}
+
+/** ceil(vbytes * rate) in satoshis, without letting a float decide a satoshi. */
+function feeFor(vbytes: number, rate: number): bigint {
+  const milli = BigInt(Math.ceil(rate * 1000));
+  return (BigInt(vbytes) * milli + 999n) / 1000n;
+}
+
+function build(d: SweepDeps, inputs: SweepUtxo[], amount: bigint): Transaction {
+  const params = bitcoinAddressParams(d.network);
+  const tx = new Transaction();
+  for (const u of inputs) {
+    const pub = taprootAddress(d.depositSeed, d.network, 0, u.index);
+    if (pub.address !== u.address) throw new Error(`deposit ${u.depositRef}: its index does not derive its address`);
+    tx.addInput({
+      txid: u.txid, index: u.vout,
+      witnessUtxo: { script: Buffer.from(pub.scriptPubKey, 'hex'), amount: u.sats },
+      // BIP-86: the internal key is the child's x-only key; the signer tweaks it.
+      tapInternalKey: utils.pubSchnorr(depositSigningKey(d.depositSeed, d.network, u.index)),
+    });
+  }
+  tx.addOutputAddress(d.treasuryAddress, amount, params);
+  inputs.forEach((u, i) => {
+    const key = depositSigningKey(d.depositSeed, d.network, u.index);
+    try {
+      if (!tx.signIdx(key, i)) throw new Error(`deposit ${u.depositRef}: its derived key does not sign its output`);
+    } finally {
+      key.fill(0);
+    }
+  });
+  tx.finalize();
+  return tx;
+}
+
+export async function sweepBitcoinDeposits(d: SweepDeps): Promise<SweepResult> {
+  const log = d.log ?? (() => {});
+  const alert = d.alert ?? log;
+  const res: SweepResult = { planned: false, broadcast: false, confirmed: false, dust: 0 };
+  const net = d.network;
+  const c = d.chain;
+
+  const send = async (s: SweepRecord): Promise<boolean> => {
+    try {
+      await c.broadcast(s.rawTx);
+    } catch (e) {
+      const m = e instanceof Error ? e.message : String(e);
+      if (!ALREADY.test(m)) {
+        if (/rejected/i.test(m)) alert(`bitcoin ${net}: the node refuses the open sweep; it is not rebuilt while it may be in a mempool: an operator must look`, { sweep: s.id, txid: s.txid, error: m });
+        else log(`bitcoin ${net}: the open sweep could not be broadcast, will retry`, { sweep: s.id, txid: s.txid, error: m });
+        return false;
+      }
+    }
+    if (s.state === 'PLANNED') await d.store.advance(s.id, 'PLANNED', 'BROADCAST');
+    res.broadcast = true;
+    return true;
+  };
+
+  const open = await d.store.open();
+  if (open) {
+    const tip = await c.tip();
+    const t = await c.tx(open.txid);
+    if (!t) { await send(open); return res; }
+    if (open.state === 'PLANNED') { await d.store.advance(open.id, 'PLANNED', 'BROADCAST'); res.broadcast = true; }
+    if (t.status.confirmed) {
+      const h = t.status.block_height!;
+      if (tip - h + 1 >= d.confirmations && (await c.blockHash(h)) === t.status.block_hash!.toLowerCase()) {
+        await d.store.swept(open);
+        await d.store.advance(open.id, 'BROADCAST', 'CONFIRMED');
+        res.confirmed = true;
+        log(`bitcoin ${net}: sweep confirmed`, { sweep: open.id, txid: open.txid, inputs: open.inputs.length });
+      }
+    }
+    return res;
+  }
+
+  const candidates = await d.store.candidates(MAX_SWEEP_INPUTS);
+  if (candidates.length === 0) return res;
+  const rate = rateFor(await c.feeEstimates());
+  if (rate === null) { log(`bitcoin ${net}: no fee estimate; sweeping waits`); return res; }
+  if (rate > MAX_SWEEP_FEE_RATE) { log(`bitcoin ${net}: the fee rate is ${rate} sat/vB, above ${MAX_SWEEP_FEE_RATE}; sweeping waits`); return res; }
+
+  // Each output must still be there, unspent and N deep: read from the deposit address's own UTXOs.
+  const tip = await c.tip();
+  const byAddress = new Map<string, Awaited<ReturnType<VerifiedChain['utxos']>>>();
+  const inputs: SweepUtxo[] = [];
+  const spendCost = feeFor(TAPROOT_INPUT_VBYTES, rate);
+  for (const u of candidates) {
+    if (!byAddress.has(u.address)) {
+      try { byAddress.set(u.address, await c.utxos(u.address)); } catch (e) { log(`bitcoin ${net}: could not read a deposit address's outputs; left for the next sweep`, String(e)); byAddress.set(u.address, []); }
+    }
+    const live = byAddress.get(u.address)!.find((x) => x.txid.toLowerCase() === u.txid.toLowerCase() && x.vout === u.vout);
+    if (!live || BigInt(live.value) !== u.sats || !live.status.confirmed || tip - live.status.block_height! + 1 < d.confirmations) continue;
+    if (u.sats <= spendCost) { res.dust++; continue; }
+    inputs.push(u);
+  }
+  if (inputs.length === 0) return res;
+
+  const total = inputs.reduce((s, u) => s + u.sats, 0n);
+  // Signed once to learn its size (Schnorr signatures are 64 bytes, so it does not change), then for real.
+  const vsize = build(d, inputs, total).vsize;
+  const fee = feeFor(vsize, rate);
+  const amount = total - fee;
+  if (amount < TAPROOT_DUST_SATS) { res.dust += inputs.length; return res; }
+  const tx = build(d, inputs, amount);
+  const rec: SweepRecord = {
+    id: randomUUID(), network: net, txid: tx.id, rawTx: tx.hex,
+    inputs: inputs.map((u) => ({ depositRef: u.depositRef, txid: u.txid, vout: u.vout, sats: u.sats })),
+    amountSats: amount, feeSats: fee, state: 'PLANNED',
+  };
+  // Recorded before it can be anywhere.
+  if (!(await d.store.plan(rec))) { log(`bitcoin ${net}: another sweep is open; this one is not sent`); return res; }
+  res.planned = true;
+  log(`bitcoin ${net}: sweep planned`, { sweep: rec.id, txid: rec.txid, inputs: inputs.length, sats: amount.toString(), fee: fee.toString() });
+  await send(rec);
+  return res;
+}

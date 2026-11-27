@@ -309,6 +309,13 @@
       "when": 1794042000000,
       "tag": "0043_invite_by_email",
       "breakpoints": true
+    },
+    {
+      "idx": 44,
+      "version": "7",
+      "when": 1794128400000,
+      "tag": "0044_bitcoin_rail",
+      "breakpoints": true
     }
   ]
 }

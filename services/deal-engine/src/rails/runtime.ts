@@ -38,6 +38,8 @@ import {
   sweepEscrow, tokenUnitsOf, type EvmRail,
 } from './evm';
 import { availableRailAdapters, configuredRail, knownRail, type Network } from './rail-of';
+import { bitcoinRailConfig, type BitcoinRailConfig } from './bitcoin/config';
+import { bitcoinTick } from './bitcoin/tick';
 
 export type { Network };
 
@@ -336,8 +338,12 @@ export function publicPayoutDeps(repo: DealRepository, sx: Sx, log: Log): Public
   };
 }
 
-/** One pass over every rail: credit and sweep deposits, then burn and pay withdrawals. */
-export async function railsTick(repo: DealRepository, log: Log) {
+/**
+ * One pass over every rail: credit and sweep deposits, then burn and pay withdrawals.
+ * `bitcoin` is the Bitcoin rail's configuration as startRails read it at boot (null: no Bitcoin rail);
+ * `alert` is the error-level log its operator alarms go to (REORGED_AFTER_CREDIT and the like).
+ */
+export async function railsTick(repo: DealRepository, log: Log, bitcoin: BitcoinRailConfig | null = null, alert: Log = log) {
   const sx = securex()?.sx;
   if (!sx) return;
   try { await eraseTick(repo, sx, log); } catch (e) { log('erase pass failed', String(e)); }
@@ -357,6 +363,19 @@ export async function railsTick(repo: DealRepository, log: Log) {
     } catch (e) {
       // One network being down does not stop the other.
       log(`rails pass failed: ${name}`, String(e));
+    }
+  }
+  // Bitcoin: deposits credited at N confirmations and swept into the treasury (rails/bitcoin/tick.ts). Its
+  // adapter, and so its withdrawals and routes, come later; its own advisory lock keeps it to one process.
+  if (bitcoin) {
+    try {
+      const r = await bitcoinTick(repo, sx, bitcoin, log, alert);
+      const d = r.deposits;
+      if (d && (d.credited || d.reorged || d.dust || d.held || d.flagged || r.sweep?.planned || r.sweep?.confirmed)) {
+        log(`rails pass: ${bitcoin.network}`, { ...d, sweep: r.sweep });
+      }
+    } catch (e) {
+      log(`rails pass failed: ${bitcoin.network}`, String(e));
     }
   }
   // Back-to-back suppliers: pay each DUE row from the carve-out the escrow paid into the hot wallet (b2b/supplier-pay.ts).
@@ -393,8 +412,11 @@ export async function railsTick(repo: DealRepository, log: Log) {
   await reservesPass(repo, decimals, log);
 }
 
-/** Run the rails every RAILS_EVERY_MS, one pass at a time. */
-export function startRails(repo: DealRepository, log: Log): Network[] {
+/** Run the rails every RAILS_EVERY_MS, one pass at a time. `alert` takes what an operator must see (error level). */
+export function startRails(repo: DealRepository, log: Log, alert: Log = log): Network[] {
+  // Read at boot and NOT caught: RAILS_BITCOIN_NETWORK=bitcoin (mainnet, refused in this phase) or a setting that is
+  // set but wrong throws here and stops the engine; an unconfigured rail is null, and simply off, like the others.
+  const bitcoin = bitcoinRailConfig();
   // Runs with or without a rail: erasing closed deals needs only SecureX.
   const rails = availableRails();
   if (!securex()) return [];
@@ -405,7 +427,7 @@ export function startRails(repo: DealRepository, log: Log): Network[] {
   const tick = async () => {
     if (running) return;
     running = true;
-    try { await railsTick(repo, log); }
+    try { await railsTick(repo, log, bitcoin, alert); }
     catch (e) { log('rails pass failed', String(e)); }
     finally { running = false; }
   };

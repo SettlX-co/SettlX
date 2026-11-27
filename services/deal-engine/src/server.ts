@@ -8301,7 +8301,7 @@ async function start() {
     startCompliance(repo, (msg, detail) => app.log.info({ detail }, msg));
 
     // Deposits and withdrawals for SecureX deals, when this deployment has a rail.
-    const rails = startRails(repo, (msg, detail) => app.log.info({ detail }, msg));
+    const rails = startRails(repo, (msg, detail) => app.log.info({ detail }, msg), (msg, detail) => app.log.error({ detail }, msg));
     if (rails.length) app.log.info(`rails running: ${rails.join(', ')}`);
 
     // Queued email (invitations): sent through Resend, or captured on the devnet (mail/runtime.ts).

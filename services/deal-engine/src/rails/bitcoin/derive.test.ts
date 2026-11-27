@@ -1,5 +1,7 @@
 import { mnemonicToSeedSync } from '@scure/bip39';
-import { depositAddress, depositIndex, taprootAddress } from './derive';
+import { p2tr, utils } from '@scure/btc-signer';
+import { bitcoinAddressParams } from './address';
+import { depositAddress, depositIndex, depositSigningKey, taprootAddress } from './derive';
 import type { BitcoinRailConfig } from './config';
 import { validateBitcoinAddress } from './address';
 
@@ -153,5 +155,22 @@ describe('depositIndex', () => {
     expect(() => depositIndex(SEED, 'x', -1)).toThrow(/attempt/);
     expect(() => depositIndex(SEED, 'x', 1.5)).toThrow(/attempt/);
     expect(() => depositIndex(SEED, '')).toThrow(/deposit id/i);
+  });
+});
+
+describe('depositSigningKey', () => {
+  it('is the secret key whose key-path Taproot address is the deposit address of that index', () => {
+    for (const network of ['bitcoin', 'bitcoin-testnet', 'bitcoin-regtest'] as const) {
+      for (const index of [0, 1, 2 ** 31 - 1]) {
+        const key = depositSigningKey(SEED, network, index);
+        expect(key).toHaveLength(32);
+        const fromKey = p2tr(utils.pubSchnorr(key), undefined, bitcoinAddressParams(network)).address;
+        expect(fromKey).toBe(taprootAddress(SEED, network, 0, index).address);
+      }
+    }
+  });
+  it('refuses an index out of range, as taprootAddress does', () => {
+    expect(() => depositSigningKey(SEED, 'bitcoin', -1)).toThrow(/index/);
+    expect(() => depositSigningKey(SEED, 'bitcoin', 2 ** 31)).toThrow(/index/);
   });
 });

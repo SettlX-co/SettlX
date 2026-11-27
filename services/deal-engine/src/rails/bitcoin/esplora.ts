@@ -192,6 +192,21 @@ export class Esplora {
     }, undefined, undefined, true);
   }
 
+  /**
+   * The hash of the block at `height` on this explorer's best chain, or null
+   * past its tip. Block 0 names the chain: the deposit watcher checks it
+   * against the network's genesis block before believing anything else a
+   * backend says (deposits.ts verifiedChain).
+   */
+  async blockHash(height: number): Promise<string | null> {
+    if (!isCount(height)) throw new Error('a block height is a whole number, 0 or more');
+    return this.call(`/block-height/${height}`, (body) => {
+      const h = body.trim();
+      if (!isHex64(h)) throw new Malformed('the answer is not a block hash');
+      return h.toLowerCase();
+    }, undefined, undefined, true);
+  }
+
   /** Fee rates in sat/vB by confirmation target (blocks), as the explorer estimates them. */
   async feeEstimates(): Promise<Record<string, number>> {
     return this.call('/fee-estimates', (body) => {

@@ -282,3 +282,25 @@ describe('Esplora.feeEstimates', () => {
     }
   });
 });
+
+describe('Esplora.blockHash', () => {
+  const HASH = '000000000933ea01ad0ee984209779baaec3ced90fa3f408719526f8d77f4943';
+  it('reads the hash of the block at a height, lower-cased', async () => {
+    const { fn, calls } = stub(text(`${HASH.toUpperCase()}\n`));
+    expect(await new Esplora([A], { fetch: fn }).blockHash(0)).toBe(HASH);
+    expect(calls[0].url).toBe(`${A}/block-height/0`);
+  });
+  it('answers null for a height past the tip (a 404)', async () => {
+    const { fn } = stub(text('Block not found', 404));
+    expect(await new Esplora([A], { fetch: fn }).blockHash(900_000)).toBeNull();
+  });
+  it('treats a body that is not a hash as the backend failing, and refuses a height that is not a count', async () => {
+    const { fn } = stub(text('<html>gateway</html>'));
+    await expect(new Esplora([A], { fetch: fn }).blockHash(1)).rejects.toThrow(/malformed/i);
+    const none = stub();
+    const e = new Esplora([A], { fetch: none.fn });
+    await expect(e.blockHash(-1)).rejects.toThrow(/height/);
+    await expect(e.blockHash(1.5)).rejects.toThrow(/height/);
+    expect(none.calls).toHaveLength(0);
+  });
+});
