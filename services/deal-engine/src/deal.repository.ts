@@ -4695,6 +4695,12 @@ export class DealRepository {
     return row ?? null;
   }
 
+  /** The withdrawal a burn's redemption reference belongs to (unique): how a rail's payment record finds its row. */
+  async withdrawalByRedemptionRef(ref: string) {
+    const [row] = await db.select().from(schema.securexWithdrawals).where(eq(schema.securexWithdrawals.redemptionRef, ref)).limit(1);
+    return row ?? null;
+  }
+
   async updateWithdrawal(id: string, patch: Partial<typeof schema.securexWithdrawals.$inferInsert>) {
     await db.update(schema.securexWithdrawals).set({ ...patch, updatedAt: new Date() })
       .where(eq(schema.securexWithdrawals.id, id));

@@ -1,4 +1,5 @@
 import type { EvmNetwork, TokenUnits } from '@settlx/shared';
+import { depositGrossOn, depositNetOn } from './fees';
 
 /**
  * What a rail is to the rest of the engine: one interface that owns what used
@@ -44,8 +45,47 @@ export interface RailView extends RailDescription {
   testToken?: boolean;
 }
 
-/** What a withdrawal is paid under: the reference the burn carries, and the payout contract's nonce where the rail has one. */
-export interface Redemption { redemptionRef: string; payoutNonce: string | null }
+/**
+ * What a withdrawal is paid under: the reference the burn carries, and the
+ * payout contract's nonce where the rail has one. A rail whose payment costs a
+ * fee quoted at the request (Bitcoin's miner fee) also fixes the row's `fee`
+ * and `net` (mirror units) and says the quote (`minerFee`); without them the
+ * row is written with the 0.2% alone (`withdrawalAmounts`).
+ */
+export interface Redemption {
+  redemptionRef: string;
+  payoutNonce: string | null;
+  fee?: bigint;
+  net?: bigint;
+  minerFee?: bigint;
+}
+
+/** What a deposit of a rail that quotes its own amounts is credited as, in mirror units (Bitcoin: btcDepositSplit). */
+export interface DepositQuote { gross: bigint; fee: bigint; net: bigint }
+
+/**
+ * A deposit opened on a rail: the address (or reference) and the Issuer's
+ * bucket; a rail that quotes its own amounts (Bitcoin) also says what to send
+ * and how it is credited (`quote`), and the payment request a wallet reads
+ * (`paymentRequest`, a BIP-21 URI).
+ */
+export interface OpenedDeposit { account: string; origin: string; quote?: DepositQuote; paymentRequest?: string }
+
+/** What a deposit is opened for: the net that must land (a deal, a loan), or what the customer says they will send (an account). */
+export type DepositWant = { net: bigint } | { gross: bigint };
+
+/**
+ * What a deposit asks for and is credited as, in mirror units: the rail's own
+ * quote when it gives one (Bitcoin: openBitcoinDeposit, the Stellar rounding
+ * order on satoshis), else the escrow arithmetic of fees.ts (depositGrossOn,
+ * depositNetOn), as every route has always computed it for Stellar and EVM.
+ */
+export function depositQuote(opened: Pick<OpenedDeposit, 'quote'>, want: DepositWant, units: TokenUnits): DepositQuote {
+  if (opened.quote) return opened.quote;
+  const gross = 'net' in want ? depositGrossOn(want.net, units) : want.gross;
+  const net = depositNetOn(gross, units);
+  return { gross, fee: gross - net, net };
+}
 
 /** What `findPayment` needs of a withdrawal row. */
 export interface PaymentQuery { destination: string; gross: bigint; redemptionRef: string; payoutNonce: string | null }
@@ -53,6 +93,14 @@ export interface PaymentQuery { destination: string; gross: bigint; redemptionRe
 export interface RailAdapter {
   readonly kind: RailKind;
   readonly network: string;
+  /**
+   * The currency the rail's money is, and so the only currency an amount
+   * moved on it may be in: absent is the deployment's USD mirror (Stellar,
+   * the EVM chains). Bitcoin's is BTC, minted in its own mirror (`mirrorToken`).
+   */
+  readonly currency?: string;
+  /** The SecureX token the rail's deposits are minted in and its withdrawals burn; absent is the deployment's default (USD) mirror. */
+  mirrorToken?(): string;
   label(): string;
   testnet(): boolean;
   explorerTx(): string;
@@ -78,8 +126,14 @@ export interface RailAdapter {
   describe(decimals?: number): RailDescription;
   /** The description plus the rail's contracts; `devnet` says whether the deployment runs on the devnet chain. */
   view(devnet: boolean): Promise<RailView>;
-  /** A new deposit address on the rail, and its origin: a funded Stellar account, or a reference for the deposit contract. */
-  openDeposit(depositId: string): Promise<{ account: string; origin: string }>;
+  /**
+   * A new deposit address on the rail, and its origin: a funded Stellar
+   * account, or a reference for the deposit contract. `want` is what the
+   * deposit is for (mirror units): a rail that quotes its own amounts
+   * (Bitcoin) answers with `quote` and a payment request for it; the others
+   * ignore it, and the route quotes them (fees.ts depositGrossOn).
+   */
+  openDeposit(depositId: string, want?: DepositWant): Promise<OpenedDeposit>;
   /** DEVNET: make a deposit of `amount` mirror base units into `accountRef` with the rail's own test money; the transaction. */
   devnetDeposit(accountRef: string, amount: bigint): Promise<string>;
   /** The redemption a requested withdrawal will be paid under, or the refusal (a destination that cannot receive). */
@@ -88,6 +142,28 @@ export interface RailAdapter {
   publicRedemption(destination: string, gross: bigint, seed: string, nonce: bigint): Promise<Redemption>;
   /** The transaction that already paid this withdrawal, or null: asked before one stuck is returned to the account. */
   findPayment(w: PaymentQuery): Promise<string | null>;
+}
+
+/** The currency of a rail's money: its adapter's, or the deployment's USD mirror's. */
+export const USD_RAIL_CURRENCY = 'USD';
+export function railCurrency(a: Pick<RailAdapter, 'currency'>): string {
+  return a.currency ?? USD_RAIL_CURRENCY;
+}
+
+/**
+ * A withdrawal row's fee and net (mirror units, as strings): what the rail fixed
+ * at the request (`Redemption.fee`/`net`, Bitcoin's miner fee included), or the
+ * 0.2% (`withdrawNet`) on a rail that fixes nothing. Every row writer goes
+ * through here, so a Bitcoin row is never written without its quote.
+ */
+export function withdrawalAmounts(
+  gross: bigint, red: Pick<Redemption, 'fee' | 'net'> | null | undefined, withdrawNet: (gross: bigint) => bigint,
+): { fee: string; net: string } {
+  if (red && red.fee !== undefined && red.net !== undefined) {
+    if (red.fee + red.net !== gross) throw new Error("a rail's quoted fee and net must add up to the gross");
+    return { fee: red.fee.toString(), net: red.net.toString() };
+  }
+  return { fee: (gross - withdrawNet(gross)).toString(), net: withdrawNet(gross).toString() };
 }
 
 interface Entry { adapter: RailAdapter; configured: () => boolean }
@@ -123,4 +199,13 @@ export function railFor(network: string): RailAdapter {
 /** Every rail this deployment runs, in registration order: the EVM chains in registry order, then the rest. */
 export function availableRailAdapters(): RailAdapter[] {
   return [...registry.values()].filter((e) => e.configured()).map((e) => e.adapter);
+}
+
+/**
+ * The rails this deployment runs whose money is `currency`: the only rails an
+ * amount in that currency may be moved on. Every customer route moves the USD
+ * mirror today (deals, accounts, loans), so a BTC rail is never offered there.
+ */
+export function railAdaptersOf(currency: string): RailAdapter[] {
+  return availableRailAdapters().filter((a) => railCurrency(a) === currency);
 }

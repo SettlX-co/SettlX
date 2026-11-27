@@ -3,7 +3,7 @@ import type { BitcoinChain, BitcoinCreditStore } from './deposits';
 import { FakeChain } from './fake-chain.fixture';
 import { Alarms } from './alarms';
 import type { SweepStore } from './sweep';
-import { BITCOIN_PASS_LOCK_NAMESPACE, bitcoinTick } from './tick';
+import { BITCOIN_PASS_LOCK_NAMESPACE, bitcoinAlarms, bitcoinTick } from './tick';
 
 const cfg: BitcoinRailConfig = {
   network: 'bitcoin-testnet', esploraUrls: ['https://a.test', 'https://b.test'], depositSeed: new Uint8Array(32).fill(3),
@@ -90,5 +90,52 @@ describe('bitcoinTick', () => {
       () => undefined, () => undefined, { chainOf: () => good.view(), credits: s.credits, sweeps: s.sweeps, alarms: new Alarms(), sql: lock(false).sql });
     expect(r).toEqual({ refused: false, busy: true, deposits: null, sweep: null });
     expect(s.asked).toEqual([]);
+  });
+
+  it('runs the withdrawals in the same pass, under the same lock, on the verified chain, with the long-lived alarms of the network', async () => {
+    const good = new FakeChain('bitcoin-testnet');
+    const s = stores();
+    const l = lock(true);
+    const calls: Array<{ keys: number; chain: unknown; alarms: Alarms }> = [];
+    const payouts = async (chain: unknown, alarms: Alarms) => { calls.push({ keys: l.keys.length, chain, alarms }); return { paid: 1 }; };
+    const run = () => bitcoinTick({ recordDepositCredit: async () => undefined }, { issueDeposit: async () => ({ txHash: null }) }, cfg,
+      () => undefined, () => undefined, { chainOf: () => good.view(), credits: s.credits, sweeps: s.sweeps, sql: l.sql, payouts });
+    const r = await run();
+    await run();
+    expect(r.payouts).toEqual({ paid: 1 });
+    // Inside the lock: the lock was taken (one key read) and not yet released (the unlock is the second).
+    expect(calls.map((c) => c.keys)).toEqual([1, 3]);
+    expect(l.keys).toEqual(Array(4).fill(`${BITCOIN_PASS_LOCK_NAMESPACE}bitcoin-testnet`));
+    expect(typeof (calls[0].chain as { tip?: unknown }).tip).toBe('function');
+    // The same Alarms from pass to pass: rate limits survive passes.
+    expect(calls[0].alarms).toBe(calls[1].alarms);
+    expect(calls[0].alarms).toBe(bitcoinAlarms('bitcoin-testnet'));
+  });
+
+  it('runs no withdrawals while another process holds the lock, or while the explorer is behind the last pass', async () => {
+    const good = new FakeChain('bitcoin-testnet');
+    const s = stores();
+    let ran = 0;
+    const payouts = async () => { ran++; };
+    await bitcoinTick({ recordDepositCredit: async () => undefined }, { issueDeposit: async () => ({ txHash: null }) }, cfg,
+      () => undefined, () => undefined, { chainOf: () => good.view(), credits: s.credits, sweeps: s.sweeps, sql: lock(false).sql, payouts });
+    const behind = { ...s.credits, cursor: async () => ({ block: 99, hash: 'ab'.repeat(32) }) };
+    const r = await bitcoinTick({ recordDepositCredit: async () => undefined }, { issueDeposit: async () => ({ txHash: null }) }, cfg,
+      () => undefined, () => undefined, { chainOf: () => good.view(), credits: behind, sweeps: s.sweeps, sql: lock(true).sql, payouts });
+    expect(r.deposits?.behind).toBe(true);
+    expect(ran).toBe(0);
+  });
+
+  it('a withdrawal pass that throws is logged and retried next pass; the deposits stand', async () => {
+    const good = new FakeChain('bitcoin-testnet');
+    const s = stores();
+    const logs: string[] = [];
+    const r = await bitcoinTick({ recordDepositCredit: async () => undefined }, { issueDeposit: async () => ({ txHash: null }) }, cfg,
+      (m) => { logs.push(m); }, () => undefined, {
+        chainOf: () => good.view(), credits: s.credits, sweeps: s.sweeps, sql: lock(true).sql,
+        payouts: async () => { throw new Error('the relay is down'); },
+      });
+    expect(r.deposits).toMatchObject({ credited: 0 });
+    expect(logs).toContain('bitcoin bitcoin-testnet: withdrawals failed, will retry');
   });
 });

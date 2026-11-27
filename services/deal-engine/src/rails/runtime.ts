@@ -14,7 +14,7 @@ import { payDueSuppliers, withTimeout } from '../b2b/supplier-pay';
 import { liveSupplierPayDeps, liveUnrecordedDeps } from '../b2b/supplier-pay-live';
 import { RELEASE_READ_TIMEOUT_MS, unrecordedReleases, watchUnrecordedReleases } from '../b2b/unrecorded';
 import { settleClosedDealTopUps } from '../securex/top-up-reconcile';
-import { canCollect, collect, collectedFrom, ensureIssuerApproval, hotWallet } from '../accounts/hot-wallet';
+import { canCollect, collect, collectedFrom, ensureIssuerApproval, hotWallet, hotWalletFor } from '../accounts/hot-wallet';
 import { keyAddress } from '../securex/seats';
 import {
   isPublicPurpose, publicPayoutNonce, publicPayoutsTick, publicRedemptionSeed, publicWalletReceives, type PublicPayoutDeps,
@@ -37,8 +37,13 @@ import {
   depositEvent, evmOriginId, evmRails, forwardReceived, payEvmWithdrawal, payoutFloat, railVar,
   sweepEscrow, tokenUnitsOf, type EvmRail,
 } from './evm';
-import { availableRailAdapters, configuredRail, knownRail, type Network } from './rail-of';
+import { availableRailAdapters, configuredRail, knownRail, railAdaptersOf, type Network } from './rail-of';
+import { USD_RAIL_CURRENCY } from './rail';
 import { bitcoinRuntime, bitcoinTick, type BitcoinRuntime } from './bitcoin/tick';
+import { bitcoinWithdrawalDeps, watchBitcoinPayments, type PaymentWatchResult } from './bitcoin/payments';
+import { bitcoinPaymentStore } from './bitcoin/store';
+import { bitcoinPayTxRecorder } from './bitcoin/operator';
+import type { VerifiedChain } from './bitcoin/deposits';
 import { BTC_MIRROR_DECIMALS, BTC_MIRROR_TOKEN_ENV } from './bitcoin/mirror';
 import { Alarms } from './bitcoin/alarms';
 
@@ -62,9 +67,19 @@ export function evmOrigin(rail: EvmRail): string {
 /** Sepolia's origin by its old name (the e2e scripts). */
 export const sepoliaOrigin = evmOrigin;
 
-/** The rails this deployment has, by network. */
+/**
+ * The rails this deployment has for the USD mirror, by network: every rail a
+ * customer's deal, account or loan amount may move on (all of them are in the
+ * USD mirror). A BTC rail is not one: it moves mBTC (rails/bitcoin/adapter.ts),
+ * and is in `runningRails` only.
+ */
 export function availableRails(): Network[] {
   // The EVM chains in registry order, Ethereum Sepolia first (it is the default chain wherever one is picked), then Stellar.
+  return railAdaptersOf(USD_RAIL_CURRENCY).map((a) => a.network);
+}
+
+/** Every rail this deployment runs, whatever its currency (the reserve report, the rails map, the operator routes). */
+export function runningRails(): Network[] {
   return availableRailAdapters().map((a) => a.network);
 }
 
@@ -205,6 +220,49 @@ async function evmTick(repo: DealRepository, sx: Sx, rail: EvmRail, log: Log) {
     canReceive: (w) => publicReceives(rail.network, w.destination),
   });
   return { deposits, withdrawals };
+}
+
+/**
+ * A public payout burns from the hot wallet with no permit: the Issuer must be
+ * approved on the token it burns. For Bitcoin that is the mBTC mirror, never
+ * the USD one the hot wallet's default contract is.
+ */
+async function approveIssuerOn(token: string): Promise<void> {
+  const hw = hotWallet();
+  if (!hw) throw new Error('this deployment has no hot wallet: a public payout cannot be burned');
+  await ensureIssuerApproval(hotWalletFor(hw, token), process.env.SECUREX_ISSUER!);
+}
+
+export interface BitcoinPayoutsResult { withdrawals: Awaited<ReturnType<typeof runWithdrawals>>; payments: PaymentWatchResult }
+
+/**
+ * The Bitcoin rail's withdrawal side, run by bitcoinTick under its pass lock
+ * after the deposits and the sweep, on the pass's verified chain: burn in mBTC
+ * and pay by the payment record (runWithdrawals with bitcoinWithdrawalDeps),
+ * then carry every signed payment to CONFIRMED (watchBitcoinPayments), writing
+ * the version that confirmed back to its withdrawal row. `alarms` is the
+ * network's long-lived set (tick.ts bitcoinAlarms), so rate limits survive passes.
+ */
+export function bitcoinPayouts(repo: DealRepository, sx: Sx, bitcoin: BitcoinRuntime, log: Log, alert: Log = log) {
+  const { cfg, mirrorToken } = bitcoin;
+  const net = cfg.network;
+  return async (chain: VerifiedChain, alarms: Alarms): Promise<BitcoinPayoutsResult> => {
+    const store = bitcoinPaymentStore(net);
+    const withdrawals = await runWithdrawals(bitcoinWithdrawalDeps(cfg, {
+      mirrorToken, sx, chain, store,
+      rows: { pending: pendingRows(repo, net), update: (id, patch) => repo.updateWithdrawal(id, patch) },
+      beforePublicBurn: () => approveIssuerOn(mirrorToken),
+      log, alert, alarms,
+    }));
+    const payments = await watchBitcoinPayments({
+      network: net, confirmations: cfg.confirmations, treasuryKey: cfg.treasuryKey, chain, store, log, alert, alarms,
+      recordPayTx: bitcoinPayTxRecorder({
+        byRedemptionRef: (ref) => repo.withdrawalByRedemptionRef(ref),
+        update: (id, patch) => repo.updateWithdrawal(id, patch),
+      }, log, alert),
+    });
+    return { withdrawals, payments };
+  };
 }
 
 /** How long a closed deal stays readable before it is erased. */
@@ -371,8 +429,9 @@ export async function railsTick(repo: DealRepository, log: Log, bitcoin: Bitcoin
       log(`rails pass failed: ${name}`, String(e));
     }
   }
-  // Bitcoin: deposits credited at N confirmations and swept into the treasury (rails/bitcoin/tick.ts). Its
-  // adapter, and so its withdrawals and routes, come later; its own advisory lock keeps it to one process.
+  // Bitcoin: deposits credited at N confirmations and swept into the treasury, then withdrawals burned in mBTC and
+  // paid, and signed payments watched to CONFIRMED (rails/bitcoin/tick.ts), all under the rail's one advisory lock.
+  // Its adapter (rails/bitcoin/adapter.ts) is registered in rail-of.ts; no customer route offers it (a BTC rail).
   if (bitcoin) {
     const net = bitcoin.cfg.network;
     try {
@@ -390,10 +449,12 @@ export async function railsTick(repo: DealRepository, log: Log, bitcoin: Bitcoin
         }
         mbtcChecked.add(token);
       }
-      const r = await bitcoinTick(repo, mbtc, bitcoin.cfg, log, alert);
+      const r = await bitcoinTick(repo, mbtc, bitcoin.cfg, log, alert, { payouts: bitcoinPayouts(repo, sx, bitcoin, log, alert) });
       const d = r.deposits;
-      if (d && (d.credited || d.reorged || d.dust || d.held || d.flagged || d.budgetSpent || r.sweep?.planned || r.sweep?.confirmed)) {
-        log(`rails pass: ${net}`, { ...d, sweep: r.sweep });
+      const p = r.payouts as BitcoinPayoutsResult | undefined;
+      const paidOut = p && (p.withdrawals.burned || p.withdrawals.paid || p.withdrawals.failed || p.payments.confirmed || p.payments.reorged);
+      if (d && (d.credited || d.reorged || d.dust || d.held || d.flagged || d.budgetSpent || r.sweep?.planned || r.sweep?.confirmed || paidOut)) {
+        log(`rails pass: ${net}`, { ...d, sweep: r.sweep, ...(p ? { withdrawals: p.withdrawals, payments: p.payments } : {}) });
       }
     } catch (e) {
       log(`rails pass failed: ${net}`, String(e));

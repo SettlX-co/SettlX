@@ -5,7 +5,9 @@ import { Alarms } from './alarms';
 import { bitcoinRailConfig, type BitcoinRailConfig } from './config';
 import { BTC_MIRROR_TOKEN_ENV, recordedBtcMirror } from './mirror';
 import { secretOrUndefined } from '../../secrets';
-import { creditBitcoinDeposits, verifiedChain, type BitcoinChain, type BitcoinCreditResult, type BitcoinCreditStore, type Log } from './deposits';
+import {
+  creditBitcoinDeposits, verifiedChain, type BitcoinChain, type BitcoinCreditResult, type BitcoinCreditStore, type Log, type VerifiedChain,
+} from './deposits';
 import { Esplora } from './esplora';
 import { bitcoinCreditStore, bitcoinSweepStore } from './store';
 import { sweepBitcoinDeposits, treasuryAddress, type SweepResult, type SweepStore } from './sweep';
@@ -14,8 +16,10 @@ import { sweepBitcoinDeposits, treasuryAddress, type SweepResult, type SweepStor
  * One pass of the Bitcoin rail's deposits: check every Esplora URL is on the
  * configured chain, then credit (deposits.ts) and sweep (sweep.ts), under a
  * Postgres session advisory lock of its own so two processes never run it at
- * once (the runtime's `running` flag covers one process). No adapter is
- * registered here (Task 6); withdrawals are Task 5.
+ * once (the runtime's `running` flag covers one process). The withdrawals and
+ * the payment watch run in the same pass, under the same lock (`payouts`,
+ * wired by runtime.ts), and so do the operator's abandons (bitcoin/operator.ts):
+ * one lock per network for everything that moves this rail's bitcoin.
  */
 
 /** The advisory lock namespace of the Bitcoin deposit pass (withPassLock). */
@@ -50,6 +54,8 @@ export function bitcoinRuntime(
 
 /** Alarm rate limits and failure counts per network, for the life of the process. */
 const alarmsByNetwork = new Map<string, Alarms>();
+/** The network's long-lived alarms: shared by the deposit, sweep, withdrawal and payment passes, so rate limits survive passes. */
+export function bitcoinAlarms(network: string): Alarms { return alarmsOf(network); }
 function alarmsOf(network: string): Alarms {
   let a = alarmsByNetwork.get(network);
   if (!a) { a = new Alarms(); alarmsByNetwork.set(network, a); }
@@ -60,6 +66,12 @@ function alarmsOf(network: string): Alarms {
 type Sx = { issueDeposit(to: string, amount: bigint, origin: string, depositRef: string): Promise<{ txHash: string | null }> };
 
 export interface BitcoinTickDeps {
+  /**
+   * The withdrawal side, run in the same pass under the same lock, after the
+   * sweep, on the same verified chain (runtime.ts: runWithdrawals and the
+   * payment watch). Skipped, like the sweep, while the explorer is behind.
+   */
+  payouts?: (chain: VerifiedChain, alarms: Alarms) => Promise<unknown>;
   sql?: PassLockSql;
   chainOf?: (urls: readonly string[]) => BitcoinChain;
   credits?: BitcoinCreditStore;
@@ -67,7 +79,9 @@ export interface BitcoinTickDeps {
   alarms?: Alarms;
 }
 
-export interface BitcoinTickResult { refused: boolean; busy: boolean; deposits: BitcoinCreditResult | null; sweep: SweepResult | null }
+export interface BitcoinTickResult {
+  refused: boolean; busy: boolean; deposits: BitcoinCreditResult | null; sweep: SweepResult | null; payouts?: unknown;
+}
 
 export async function bitcoinTick(
   repo: Pick<DealRepository, 'recordDepositCredit'>, sx: Sx, cfg: BitcoinRailConfig, log: Log, alert: Log, deps: BitcoinTickDeps = {},
@@ -106,7 +120,15 @@ export async function bitcoinTick(
         log(`bitcoin ${net}: sweep failed, will retry`, String(e));
       }
     }
-    return { deposits, sweep };
+    let payouts: unknown;
+    if (deps.payouts && !deposits.behind) {
+      try {
+        payouts = await deps.payouts(chain, alarms);
+      } catch (e) {
+        log(`bitcoin ${net}: withdrawals failed, will retry`, String(e));
+      }
+    }
+    return { deposits, sweep, payouts };
   }, BITCOIN_PASS_LOCK_NAMESPACE);
   if (!ran.ran) {
     log(`bitcoin ${net}: another process holds the deposit pass; skipped`);

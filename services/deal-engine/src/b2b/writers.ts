@@ -3,6 +3,7 @@ import { creditWithin, type Entry, type LedgerTx } from '../accounts/ledger';
 import { wireOrderAmounts } from '../fiat/amounts';
 import { SYSTEM_SENT, type AccountProblem, type WireOrderRow } from '../fiat/payouts';
 import { withdrawNet } from '../rails/fees';
+import { withdrawalAmounts, type Redemption as RailRedemption } from '../rails/rail';
 import type { DueRow, SupplierPayContext } from './supplier-pay';
 import { insertWireOrderInTx, insertWithdrawalInTx, type WithdrawalInsert } from './tx-writes';
 
@@ -12,7 +13,8 @@ import { insertWireOrderInTx, insertWithdrawalInTx, type WithdrawalInsert } from
  * passes, as the sale's mode pays any seller. Everything goes through a TxSink, the database in the passes and a
  * recorder in the tests.
  */
-export interface Redemption { redemptionRef: string; payoutNonce: string | null }
+/** A payout's redemption (rails/rail.ts Redemption): with the fee and net a rail fixes at the request (Bitcoin), when it does. */
+export type Redemption = RailRedemption;
 export type RedemptionOf = (network: string, destination: string, gross: bigint, collectRef: string) => Promise<Redemption | null>;
 
 export interface TxSink {
@@ -59,7 +61,7 @@ const publicRow = (i: {
   red: Redemption; nowMs: number; purpose: string; milestoneSeq: number | null; collectRef: string;
 }): WithdrawalInsert => ({
   dealId: i.dealId, userId: i.userId, party: i.party, holder: i.hotWallet, network: i.network, destination: i.destination,
-  gross: i.gross.toString(), fee: (i.gross - withdrawNet(i.gross)).toString(), net: withdrawNet(i.gross).toString(),
+  gross: i.gross.toString(), ...withdrawalAmounts(i.gross, i.red, withdrawNet),
   redemptionRef: i.red.redemptionRef, payoutNonce: i.red.payoutNonce,
   permitDeadline: String(Math.floor(i.nowMs / 1000) + NO_PERMIT_SECS), permitSignature: '0x', intentSignature: '',
   purpose: i.purpose, milestoneSeq: i.milestoneSeq, reason: null, collectRef: i.collectRef,

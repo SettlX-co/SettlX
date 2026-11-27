@@ -1,11 +1,12 @@
-import { EVM_CHAINS, type EvmNetwork, type TokenUnits } from '@settlx/shared';
+import { BITCOIN_NETWORKS, EVM_CHAINS, type EvmNetwork, type TokenUnits } from '@settlx/shared';
 import { stellarRail, type StellarRail } from './stellar';
 import { evmRail, type EvmRail } from './evm';
 import { EvmAdapter } from './evm-adapter';
 import { STELLAR_BLOCK_SECONDS, StellarAdapter } from './stellar-adapter';
+import { BitcoinAdapter, currentBitcoinRuntime } from './bitcoin/adapter';
 import { availableRailAdapters, knownRail, railFor, registerRail, type Network, type RailDescription } from './rail';
 
-export { availableRailAdapters, configuredRail, knownRail, railFor, registerRail } from './rail';
+export { availableRailAdapters, configuredRail, knownRail, railAdaptersOf, railCurrency, railFor, registerRail } from './rail';
 export type { KnownNetwork, Network, RailAdapter, RailDescription, RailKind } from './rail';
 
 /**
@@ -14,7 +15,9 @@ export type { KnownNetwork, Network, RailAdapter, RailDescription, RailKind } fr
  * (@settlx/shared evm-chains.ts) is handled everywhere at once. The adapters
  * of the kinds that exist today are registered here: the EVM chains in
  * registry order, Ethereum Sepolia first (it is the default chain wherever one
- * is picked), then Stellar.
+ * is picked), then Stellar, then the Bitcoin networks (rails/bitcoin/adapter.ts:
+ * each configured only while RAILS_BITCOIN_* and SECUREX_BTC_TOKEN name it; a
+ * BTC rail, never offered for a USD amount, see rail.ts railAdaptersOf).
  */
 for (const chain of EVM_CHAINS) {
   const adapter = new EvmAdapter(chain);
@@ -23,6 +26,10 @@ for (const chain of EVM_CHAINS) {
 {
   const stellar = new StellarAdapter();
   registerRail(stellar, () => stellar.configured());
+}
+for (const entry of BITCOIN_NETWORKS) {
+  const adapter = new BitcoinAdapter(entry, { runtime: () => currentBitcoinRuntime() });
+  registerRail(adapter, () => adapter.configured());
 }
 
 export type RailRef =
@@ -47,6 +54,21 @@ export function railOf(network: string): RailRef {
 /** The Issuer's bucket for the rail's chain: the Stellar passphrase's, or the EVM chain id's. */
 export function originOf(network: string): string {
   return railFor(network).originId();
+}
+
+/** The Issuer's backing reads of a relay: the default (USD) mirror's, and another token's through `withToken`. */
+export interface BackingReader { backing(origin: string): Promise<bigint>; withToken(token: string): { backing(origin: string): Promise<bigint> } }
+
+/**
+ * The Issuer's backing of a rail's origin, in the token the rail mints: the
+ * USD mirror for Stellar and the EVM chains, mBTC for Bitcoin. The Issuer
+ * keeps backing per (token, origin): read in the USD mirror, a Bitcoin origin
+ * would always say 0, and a rail limit or a reserve check would read nothing
+ * minted on it.
+ */
+export function railBackingOf(sx: BackingReader, network: string): Promise<bigint> {
+  const token = railFor(network).mirrorToken?.();
+  return (token ? sx.withToken(token) : sx).backing(originOf(network));
 }
 
 /** What the rail's hot wallet can pay now, in mirror units: the Stellar treasury, or the payout contract's float. */

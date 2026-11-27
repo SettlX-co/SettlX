@@ -2,6 +2,7 @@ import { ethers } from 'ethers';
 import { moneyAuditTarget } from '../b2b/view';
 import { walletValidForChain } from '../modes';
 import { withdrawNet } from './fees';
+import { withdrawalAmounts, type Redemption } from './rail';
 
 /**
  * Paying a public crypto deal out to the parties' own wallets (platform
@@ -200,7 +201,7 @@ export interface PublicPayoutDeps {
   canReceive(chain: string, address: string): Promise<boolean | null>;
   /** The redemption reference (and EVM payout nonce) for a payout, deterministic in `collectRef`. */
   redemption(network: string, destination: string, gross: bigint, collectRef: string)
-    : Promise<{ redemptionRef: string; payoutNonce: string | null } | null>;
+    : Promise<Redemption | null>;
   /**
    * Deal loans (loans/repay.ts): money returning to a financed deal's buyer
    * repays SettlX first, the rest is refunded. Absent: no loans here.
@@ -353,7 +354,8 @@ export async function publicPayoutsTick(deps: PublicPayoutDeps): Promise<{ queue
           }
           const inserted = await repo.recordPublicPayout({
             dealId, userId: p.key.subject_id, party: p.party, holder: hw.address, network: chain, destination,
-            gross: gross.toString(), fee: (gross - withdrawNet(gross)).toString(), net: withdrawNet(gross).toString(),
+            // The rail's quote where it fixes one at the request (Bitcoin's miner fee), else the 0.2%.
+            gross: gross.toString(), ...withdrawalAmounts(gross, ref, withdrawNet),
             redemptionRef: ref.redemptionRef, payoutNonce: ref.payoutNonce,
             permitDeadline: String(Math.floor(now() / 1000) + NO_PERMIT_DAYS * 86_400), permitSignature: '0x', intentSignature: '',
             purpose: p.party === 'SELLER' ? 'PUBLIC_PAYOUT' : 'PUBLIC_REFUND',
