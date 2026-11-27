@@ -19,24 +19,40 @@ import type { BitcoinRailConfig } from './config';
  * reachable through `taprootAddress` for the published BIP-86 vector's sake.
  *
  * THE INDEX. A deposit id is not a number, and BIP-32 has 2^31 non-hardened
- * children, so the index is the first 31 bits of HKDF-SHA256 over the seed,
- * with a fixed salt and the id (and an attempt counter) as the info. It is
- * deterministic, needs no database, and is keyed by the seed, so ids cannot be
- * ground to land on a chosen index by anyone who does not hold the seed.
+ * children, so the index is the first 31 bits of HKDF-SHA256 (RFC 5869) with
  *
- * COLLISIONS ARE NOT IMPOSSIBLE, THEY ARE DETECTED. A hash into 2^31 slots
- * collides about once in 46 000 deposits by the birthday bound (about 0.01% at
- * a thousand). Two deposits sharing an address could not be told apart on
- * chain, so that must never be handed out. The rule is: the caller that
- * records a deposit (Task 4) stores the address under a UNIQUE constraint and,
- * if the insert finds the address or the index taken by another deposit, asks
- * for `depositAddress(cfg, id, attempt + 1)`, which is an independent draw and
- * as deterministic: the stored attempt (or just the stored address) is what
- * re-derives the key later. A collision is therefore detected before the
- * address is shown to anyone, never silently accepted.
+ *     ikm  = the seed
+ *     salt = "settlx-bitcoin-deposit-index"   (UTF-8)
+ *     info = "settlx-bitcoin-deposit/v1"      (UTF-8, the encoding's version)
+ *            || u32be(byte length of the id)
+ *            || the id                        (UTF-8)
+ *            || u64be(attempt)
+ *     L    = 4 bytes, read big-endian, & 0x7fffffff
+ *
+ * The length prefix and the fixed-width attempt make the info unambiguous: no
+ * (id, attempt) pair encodes like another, so id "x" at attempt 1 and id
+ * "x#1" at attempt 0 are different draws. THIS ENCODING MUST NEVER CHANGE once
+ * a deposit address exists: the address is re-derived from it, so a change
+ * moves every address already given out. derive.test.ts pins concrete values.
+ * It is deterministic, needs no database, and is keyed by the seed, so ids
+ * cannot be ground to land on a chosen index by anyone who does not hold it.
+ *
+ * COLLISIONS WILL HAPPEN, AND ARE DETECTED. A hash into 2^31 slots reaches a
+ * 50% chance of a collision at about 54 600 deposits (sqrt(2 ln 2 * 2^31)), and
+ * at production volume they are certain: about 233 colliding pairs are
+ * expected at one million deposits. Two deposits sharing an address could not
+ * be told apart on chain, so that must never be handed out. So the rule below
+ * is MANDATORY, not a safeguard for a rare case: the caller that records a
+ * deposit (Task 4) stores the address under a UNIQUE constraint and, if the
+ * insert finds the address or the index taken by another deposit, asks for
+ * `depositAddress(cfg, id, attempt + 1)`, an independent draw and as
+ * deterministic: the stored attempt (or just the stored address) is what
+ * re-derives the key later. A collision is therefore found before the address
+ * is shown to anyone, never silently accepted.
  */
 
 const INDEX_SALT = 'settlx-bitcoin-deposit-index';
+const INDEX_INFO = 'settlx-bitcoin-deposit/v1';
 const MIN_SEED_BYTES = 16;
 const HARDENED = 0x80000000;
 
@@ -59,8 +75,13 @@ function checkDepositId(depositId: string): void {
 export function depositIndex(seed: Uint8Array, depositId: string, attempt = 0): number {
   checkSeed(seed);
   checkDepositId(depositId);
-  if (!Number.isInteger(attempt) || attempt < 0) throw new Error('the attempt must be a non-negative integer');
-  const info = attempt === 0 ? depositId : `${depositId}#${attempt}`;
+  if (!Number.isSafeInteger(attempt) || attempt < 0) throw new Error('the attempt must be a non-negative integer');
+  const id = Buffer.from(depositId, 'utf8');
+  const len = Buffer.alloc(4);
+  len.writeUInt32BE(id.length);
+  const att = Buffer.alloc(8);
+  att.writeBigUInt64BE(BigInt(attempt));
+  const info = Buffer.concat([Buffer.from(INDEX_INFO, 'utf8'), len, id, att]);
   const out = Buffer.from(hkdfSync('sha256', seed, INDEX_SALT, info, 4));
   return out.readUInt32BE(0) & 0x7fffffff;
 }

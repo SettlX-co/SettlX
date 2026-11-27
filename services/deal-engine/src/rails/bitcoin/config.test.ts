@@ -1,5 +1,5 @@
 import { WIF } from '@scure/btc-signer';
-import { bitcoinRailConfig, DEFAULT_CONFIRMATIONS } from './config';
+import { bitcoinRailConfig, DEFAULT_CONFIRMATIONS, MAINNET_ENABLED } from './config';
 
 const MNEMONIC = 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about';
 const SEED_HEX = 'a1'.repeat(32);
@@ -17,7 +17,7 @@ function env(over: Record<string, string | undefined> = {}): Record<string, stri
 const secrets = (e: Record<string, string | undefined>) => (name: string) => e[name];
 const build = (over: Record<string, string | undefined> = {}) => {
   const e = env(over);
-  return bitcoinRailConfig(e, secrets(e));
+  return bitcoinRailConfig(e, secrets(e), { mainnetEnabled: true });
 };
 
 describe('bitcoinRailConfig', () => {
@@ -94,9 +94,9 @@ describe('bitcoinRailConfig', () => {
 
   it('refuses a plain-http explorer for mainnet, where a man in the middle could forge a deposit', () => {
     const e = env({ RAILS_BITCOIN_NETWORK: 'bitcoin', RAILS_BITCOIN_ESPLORA_URLS: 'http://a.test', RAILS_BITCOIN_MAX_TREASURY: '100000' });
-    expect(() => bitcoinRailConfig(e, secrets(e))).toThrow(/https/);
+    expect(() => bitcoinRailConfig(e, secrets(e), { mainnetEnabled: true })).toThrow(/https/);
     const ok = env({ RAILS_BITCOIN_NETWORK: 'bitcoin', RAILS_BITCOIN_ESPLORA_URLS: 'https://a.test', RAILS_BITCOIN_MAX_TREASURY: '100000' });
-    expect(bitcoinRailConfig(ok, secrets(ok))!.network).toBe('bitcoin');
+    expect(bitcoinRailConfig(ok, secrets(ok), { mainnetEnabled: true })!.network).toBe('bitcoin');
   });
 
   it('defaults confirmations to 1 on regtest, 2 on testnet and 6 on mainnet when unset', () => {
@@ -127,6 +127,40 @@ describe('bitcoinRailConfig', () => {
 
   it('requires a treasury limit on mainnet: money there is never held without a ceiling', () => {
     const e = env({ RAILS_BITCOIN_NETWORK: 'bitcoin', RAILS_BITCOIN_ESPLORA_URLS: 'https://a.test' });
-    expect(() => bitcoinRailConfig(e, secrets(e))).toThrow(/RAILS_BITCOIN_MAX_TREASURY/);
+    expect(() => bitcoinRailConfig(e, secrets(e), { mainnetEnabled: true })).toThrow(/RAILS_BITCOIN_MAX_TREASURY/);
+  });
+});
+
+describe('mainnet is not enabled in this phase', () => {
+  const mainnetEnv = () => env({
+    RAILS_BITCOIN_NETWORK: 'bitcoin', RAILS_BITCOIN_ESPLORA_URLS: 'https://a.test', RAILS_BITCOIN_MAX_TREASURY: '100000',
+  });
+
+  it('is switched off', () => {
+    expect(MAINNET_ENABLED).toBe(false);
+  });
+
+  it('refuses RAILS_BITCOIN_NETWORK=bitcoin on the default path, naming the variable and the phase', () => {
+    const e = mainnetEnv();
+    expect(() => bitcoinRailConfig(e, secrets(e))).toThrow(/RAILS_BITCOIN_NETWORK.*mainnet is not enabled in this phase/);
+  });
+
+  it('refuses before any secret is read, parsed or echoed, even when the rest is incomplete or bad', () => {
+    const asked: string[] = [];
+    const leaky = (n: string) => { asked.push(n); return 'SECRET-VALUE-' + n; };
+    for (const e of [mainnetEnv(), { RAILS_BITCOIN_NETWORK: 'bitcoin' }, env({ RAILS_BITCOIN_NETWORK: 'bitcoin', RAILS_BITCOIN_MAX_TREASURY: 'abc' })]) {
+      let msg = '';
+      try { bitcoinRailConfig(e, leaky); } catch (err) { msg = (err as Error).message; }
+      expect(msg).toMatch(/mainnet is not enabled/);
+      expect(msg).not.toContain('SECRET-VALUE');
+    }
+    expect(asked).toEqual([]);
+  });
+
+  it('still lets the test networks through on the default path', () => {
+    const e = env();
+    expect(bitcoinRailConfig(e, secrets(e))!.network).toBe('bitcoin-regtest');
+    const t = env({ RAILS_BITCOIN_NETWORK: 'bitcoin-testnet' });
+    expect(bitcoinRailConfig(t, secrets(t))!.network).toBe('bitcoin-testnet');
   });
 });

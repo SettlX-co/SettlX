@@ -32,6 +32,17 @@ export interface BitcoinRailConfig {
   maxTreasury: bigint | null;
 }
 
+/**
+ * The one switch that keeps this rail off mainnet. This phase is testnet only:
+ * the treasury must not be run with real money (Phase B vaults, the audit and
+ * the legal items come first), and a seed-derived hot wallet must not be one
+ * environment variable away from it. A later phase removes the refusal by
+ * flipping this constant; the mainnet-only rules below (https explorer URLs, a
+ * required treasury ceiling) stay in the code, behind it, and are tested with
+ * the switch injected on.
+ */
+export const MAINNET_ENABLED = false;
+
 /** Blocks of depth by network when RAILS_BITCOIN_CONFIRMATIONS is unset (D6: finality is explicit, never implied). */
 export const DEFAULT_CONFIRMATIONS: Readonly<Record<BitcoinNetwork, number>> = {
   'bitcoin-regtest': 1,
@@ -111,7 +122,8 @@ function parseUrls(raw: string, network: BitcoinNetwork): string[] {
 }
 
 /**
- * The rail's configuration, or null while it is incomplete (the network, the
+ * The rail's configuration, or a throw for mainnet while MAINNET_ENABLED is
+ * off, or null while it is incomplete (the network, the
  * explorer URLs and the two secrets all set): a deployment without Bitcoin
  * simply has none. What is set but wrong throws, naming the variable and never
  * its value: a typo in a limit must not become a silent default.
@@ -119,8 +131,13 @@ function parseUrls(raw: string, network: BitcoinNetwork): string[] {
 export function bitcoinRailConfig(
   env: Record<string, string | undefined> = process.env,
   secret: (name: string) => string | undefined = secretOrUndefined,
+  opts: { mainnetEnabled?: boolean } = {},
 ): BitcoinRailConfig | null {
   const networkName = env[NAMES.network];
+  // First of all, before a secret is even fetched, let alone parsed or named in an error.
+  if (networkName === 'bitcoin' && !(opts.mainnetEnabled ?? MAINNET_ENABLED)) {
+    throw new Error(`${NAMES.network}=bitcoin: mainnet is not enabled in this phase (the vaults, the audit and the legal items come first); use bitcoin-testnet or bitcoin-regtest`);
+  }
   const urlsRaw = env[NAMES.urls];
   const seedRaw = secret(NAMES.seed);
   const keyRaw = secret(NAMES.key);

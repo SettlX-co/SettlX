@@ -124,6 +124,31 @@ describe('depositIndex', () => {
     expect(seen.size).toBe(20_000);
   });
 
+  it('encodes the id and the attempt unambiguously: "x" at attempt 1 is not "x#1" at attempt 0', () => {
+    expect(depositIndex(SEED, 'x', 1)).not.toBe(depositIndex(SEED, 'x#1', 0));
+    expect(depositIndex(SEED, 'x', 2)).not.toBe(depositIndex(SEED, 'x#2', 0));
+    // a length prefix means no id is a prefix-shifted version of another
+    expect(depositIndex(SEED, 'ab', 0)).not.toBe(depositIndex(SEED, 'a', 0));
+    // multi-byte ids count in bytes
+    expect(depositIndex(SEED, 'dépôt-é', 0)).toBe(depositIndex(SEED, 'dépôt-é', 0));
+  });
+
+  it('gives the same index for the same (id, attempt), always', () => {
+    for (const [id, attempt] of [['deposit-1', 0], ['deposit-1', 1], ['x#1', 0], ['dépôt', 3]] as const) {
+      expect(depositIndex(SEED, id, attempt)).toBe(depositIndex(SEED, id, attempt));
+    }
+  });
+
+  it('is pinned: the encoding must never change once addresses exist (seed = 64 bytes of 0x01)', () => {
+    // Computed independently of derive.ts with a hand-written HKDF-SHA256 over
+    // the v1 encoding described in its header. If this fails, addresses that deposits already use would move.
+    const seed = new Uint8Array(64).fill(1);
+    expect(depositIndex(seed, 'deposit-1', 0)).toBe(2013819707);
+    expect(depositIndex(seed, 'deposit-1', 1)).toBe(1985017320);
+    expect(depositIndex(seed, 'x', 1)).toBe(1827171468);
+    expect(depositIndex(seed, 'x#1', 0)).toBe(1622886553);
+  });
+
   it('refuses an attempt that is not a non-negative integer, and an empty id', () => {
     expect(() => depositIndex(SEED, 'x', -1)).toThrow(/attempt/);
     expect(() => depositIndex(SEED, 'x', 1.5)).toThrow(/attempt/);
