@@ -337,6 +337,31 @@ export async function stellarSeedFromVault(vault: Uint8Array, salt: string): Pro
 }
 
 /**
+ * A deal's ML-DSA-65 seed, from the vault secret: HKDF-SHA256, empty salt, info `ml-dsa-65:<salt>`.
+ *
+ * Its own info prefix for the reason `stellar:` has one: the same HKDF output at the same salt would make the
+ * post-quantum key and the ECDSA key one secret, and a leak of either the other. Every 32-byte string is a valid
+ * ML-DSA seed (keygen expands it), so there is no validity loop.
+ */
+export async function pqSeedFromVault(vault: Uint8Array, salt: string): Promise<Uint8Array> {
+  if (vault.length !== VAULT_BYTES) {
+    throw new Error(`vault secret must be ${VAULT_BYTES} bytes, got ${vault.length}`);
+  }
+  const base = await subtle().importKey('raw', vault as BufferSource, 'HKDF', false, ['deriveBits']);
+  const bits = await subtle().deriveBits(
+    {
+      name: 'HKDF',
+      hash: 'SHA-256',
+      salt: new Uint8Array(0) as BufferSource,
+      info: new TextEncoder().encode(`ml-dsa-65:${salt}`) as BufferSource,
+    },
+    base,
+    256,
+  );
+  return new Uint8Array(bits);
+}
+
+/**
  * The passphrase-only derivation, kept for one job: bootstrapping.
  *
  * A user with no vault yet — because they have never had one, or because

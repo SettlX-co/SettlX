@@ -1,7 +1,7 @@
 import { webcrypto } from 'crypto';
 import {
   dealKeyFromVault, newPrfSalt, newVaultSecret, rewrapVault, toHex, unwrapVault,
-  stellarSeedFromVault, unwrapVaultWithPrf, wrapVault, wrapVaultWithPrf,
+  pqSeedFromVault, stellarSeedFromVault, unwrapVaultWithPrf, wrapVault, wrapVaultWithPrf,
   type WrappedVault,
 } from './vault';
 import { dealSalt } from './deal-key';
@@ -193,5 +193,17 @@ describe('stellarSeedFromVault', () => {
 
   it('rejects a wrong-sized vault', async () => {
     await expect(stellarSeedFromVault(new Uint8Array(16), 'x')).rejects.toThrow(/32 bytes/);
+  });
+});
+
+describe('pqSeedFromVault', () => {
+  const vault = new Uint8Array(32).fill(3);
+  it('is deterministic, 32 bytes, and apart from the ECDSA and Stellar derivations at the same salt', async () => {
+    const a = await pqSeedFromVault(vault, dealSalt('d1'));
+    expect(a).toEqual(await pqSeedFromVault(vault, dealSalt('d1')));
+    expect(a.length).toBe(32);
+    expect(a).not.toEqual(await pqSeedFromVault(vault, dealSalt('d2')));
+    expect(a).not.toEqual(await dealKeyFromVault(vault, dealSalt('d1')));
+    expect(a).not.toEqual(await stellarSeedFromVault(vault, dealSalt('d1')));
   });
 });

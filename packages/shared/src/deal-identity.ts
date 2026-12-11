@@ -54,6 +54,8 @@ export interface Secp256k1RegisteredKey {
   readonly publicKey: string;
   /** Ethereum address, checksummed. */
   readonly address: string;
+  /** The deal key's ML-DSA-65 public key, when the deal is hybrid. */
+  readonly pq?: PqRegisteredKey;
 }
 
 export interface Ed25519RegisteredKey {
@@ -88,9 +90,16 @@ export async function deriveDealIdentity(
   };
 }
 
-/** The registration payload for `POST /v1/signing-keys`. */
-export function toRegisteredKey(identity: DealIdentity): RegisteredKey {
-  return { crv: 'secp256k1', publicKey: identity.publicKey, address: identity.address };
+/** A deal key's ML-DSA-65 public key (hybrid deals), 0x + 1952 bytes of hex. */
+export interface PqRegisteredKey {
+  readonly scheme: 'ML-DSA-65';
+  readonly publicKey: string;
+}
+
+/** The registration payload for `POST /v1/signing-keys`; `pq` when this browser also holds the deal's post-quantum key. */
+export function toRegisteredKey(identity: DealIdentity, pq?: Uint8Array): RegisteredKey {
+  const key = { crv: 'secp256k1' as const, publicKey: identity.publicKey, address: identity.address };
+  return pq ? { ...key, pq: { scheme: 'ML-DSA-65', publicKey: ethers.hexlify(pq) } } : key;
 }
 
 /**
@@ -117,6 +126,7 @@ export function assertRegisteredKey(value: unknown): RegisteredKey {
   }
 
   if (k.crv === 'ed25519') {
+    if ((k as any).pq !== undefined) throw new Error('a post-quantum key goes with a SecureX (secp256k1) key, not a Stellar one');
     if (typeof k.publicKey !== 'string' || !/^[0-9a-fA-F]{64}$/.test(k.publicKey)) {
       throw new Error('an ed25519 signing key publicKey must be 32 bytes of hex');
     }
@@ -161,7 +171,14 @@ export function assertRegisteredKey(value: unknown): RegisteredKey {
       `signing key address ${k.address} is not the address of its public key (${derived})`,
     );
   }
-  return { crv: 'secp256k1', publicKey: k.publicKey, address: ethers.getAddress(k.address) };
+  const out = { crv: 'secp256k1' as const, publicKey: k.publicKey, address: ethers.getAddress(k.address) };
+  const pq = (k as any).pq;
+  if (pq === undefined) return out;
+  if (!pq || pq.scheme !== 'ML-DSA-65') throw new Error('a post-quantum deal key must be ML-DSA-65');
+  if (typeof pq.publicKey !== 'string' || !/^0x[0-9a-fA-F]{3904}$/.test(pq.publicKey)) {
+    throw new Error('an ML-DSA-65 public key is 1952 bytes of 0x-prefixed hex');
+  }
+  return { ...out, pq: { scheme: 'ML-DSA-65', publicKey: pq.publicKey.toLowerCase() } };
 }
 
 /** Deterministic JSON: the exact bytes both sides sign over. */
