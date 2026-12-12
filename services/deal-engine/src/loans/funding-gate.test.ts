@@ -6,7 +6,7 @@ import {
 import type { DealLoan } from './types';
 import { DealFundMismatchError, DealFundUnconfirmedError } from '../accounts/deal-fund';
 import {
-  FundingPermitStaleError, RiderMismatchError, RiderUnavailableError, SecurexSettlement, type SettlementDeal,
+  FundingPermitStaleError, PqBindingError, RiderMismatchError, RiderUnavailableError, SecurexSettlement, type SettlementDeal,
 } from '../securex/settlement';
 import { RiderPlanError } from '../b2b/rider';
 
@@ -14,6 +14,11 @@ describe('an error out of the funding at finalise/cosign', () => {
   it('asks the buyer to approve again for a stale funding permit (SIGNATURE_INVALID, which the app re-signs on)', () => {
     const e = new FundingPermitStaleError('the buyer\'s funding permit has expired: the buyer approves the funding again');
     expect(fundingErrorReply(e)).toEqual({ status: 409, body: { error: e.message, code: 'SIGNATURE_INVALID' } });
+  });
+
+  it('refuses a hybrid escrow whose post-quantum binding is not SettlX\'s with PQ_BINDING_MISMATCH', () => {
+    const e = new PqBindingError('not funded');
+    expect(fundingErrorReply(e)).toEqual({ status: 409, body: { error: 'not funded', code: 'PQ_BINDING_MISMATCH' } });
   });
 
   it('answers 502 while the account\'s transfer to the deal address is not confirmed', () => {
@@ -85,6 +90,8 @@ describe("a back-to-back sale's rider, before the relay activates its escrow", (
       sx: sx as any, riderPlan: o.plan ?? (async () => plan),
       env: async () => { throw new Error('unused'); }, dealKey: async () => null, signatures: async () => ({}),
       platform: () => { throw new Error('unused'); }, milestones: async () => [],
+      dealPq: async () => null, partyKey: async () => null, platformSign: async () => { throw new Error('unused'); },
+      platformPqPublicKey: () => new Uint8Array(1952), pqVerifier: () => null, pqBindingMismatch: async () => undefined,
     });
     const log = {
       warn: (d: unknown, m: string) => { logged.push(['warn', d, m]); },

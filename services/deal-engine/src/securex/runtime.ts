@@ -9,7 +9,7 @@ import { fundDealFromAccount } from '../accounts/deal-fund';
 import { disburseLoan, loanStillToPayIn } from '../loans/disburse';
 import { liveDisburseDeps } from '../loans/live';
 import { displayToBase, type SecurexEnv } from './actions';
-import { keyAddress, platformAddress, platformSigner, type PartyKey } from './seats';
+import { keyAddress, platformAddress, platformPqKey, platformSigner, platformSign, type PartyKey } from './seats';
 import { hybridSetting, securexPqOf, type DealPq } from './pq-deal';
 import { SecurexSettlement, type SettlementDeal, type SettlementDeps, type TopUpAccount } from './settlement';
 import { topUpRef } from './top-up';
@@ -135,6 +135,12 @@ export function securexSettlement(
     // transaction carries the supplier's amounts.
     riderSet: (deal, txHash) => repo.recordAudit(null, 'system', 'B2B_RIDER_SET', { saleDealId: deal.id, txHash }),
     riderMismatch: (deal, reason) => riderMismatchAlarm(repo)(deal.id, reason),
+    dealPq: async (deal) => dealPqLive(repo)((await repo.get(deal.id)) as any),
+    partyKey: dealPartyKey(repo),
+    platformSign,
+    platformPqPublicKey: () => platformPqKey().publicKey,
+    pqVerifier: () => hybridSetting()?.verifier ?? null,
+    pqBindingMismatch: (deal, reason) => repo.recordAudit(deal.id, 'system', 'SECUREX_PQ_BINDING_MISMATCH', { reason }),
     ...overrides,
   });
 }

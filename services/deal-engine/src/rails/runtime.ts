@@ -27,7 +27,8 @@ import { loansTick } from '../loans/tick';
 import { fiatTick } from '../fiat/runtime';
 import { chainDealId } from '../securex/actions';
 import { NONCE } from '../securex/nonces';
-import { platformSigner } from '../securex/seats';
+import { platformSign } from '../securex/seats';
+import { dealPqLive } from '../securex/runtime';
 import { runWithdrawals, type WithdrawalDeps, type WithdrawalRow, type WithdrawalStatus } from './withdrawals';
 import { stellarOriginId } from './fees';
 import {
@@ -257,7 +258,8 @@ export async function eraseTick(repo: DealRepository, sx: Sx, log: Log) {
     },
     platformAttestation: async (id) => {
       const p = await sx.destroyDigest(chainDealId(id), NONCE.destroy.SETTLX);
-      return { nonce: NONCE.destroy.SETTLX, signature: await platformSigner().signTypedData(p.domain, p.types as any, p.value) };
+      const hybrid = (await dealPqLive(repo)((await repo.get(id)) as any)) !== null;
+      return { nonce: NONCE.destroy.SETTLX, signature: await platformSign(p, hybrid) };
     },
     attest: async (id, nonce, sig) => { await sx.attestShareDestroyed(chainDealId(id), nonce, sig); },
     purge: async (id) => { await sx.purgeDeal(chainDealId(id)); },
