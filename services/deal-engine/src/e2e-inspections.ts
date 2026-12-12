@@ -2,7 +2,7 @@ import 'dotenv/config';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { ethers } from 'ethers';
 import type { EscrowOp } from '@settlx/securex';
-import { API, Session, dealWallet, operatorSession, registerKey, signStep } from './securex/e2e-helpers';
+import { API, Session, dealWallet, operatorSession, registerKey, signEscrow, signStep } from './securex/e2e-helpers';
 import { DealRepository } from './deal.repository';
 import { securex } from './securex.service';
 import { chainDealId } from './securex/actions';
@@ -256,8 +256,7 @@ async function acceptOffer(c: Ctx, id: string, oid: string, offerId: string): Pr
   const signPath = `/v1/deals/${id}/inspections/orders/${oid}/offers/${offerId}/sign`;
   const sign = await answer(c.buyer, 'GET', signPath);
   if (sign.status !== 200) return sign;
-  const w = await dealWallet(c.buyerVault, id);
-  const signature = await w.signTypedData(sign.body.payload.domain, sign.body.payload.types, sign.body.payload.value);
+  const signature = await signEscrow(c.buyer, c.buyerVault, id, sign.body.payload);
   return answer(c.buyer, 'POST', `/v1/deals/${id}/inspections/orders/${oid}/offers/${offerId}/accept`, { signature });
 }
 
@@ -289,8 +288,8 @@ async function sendOutside(fn: 'release' | 'chargeBuffer', id: string, to: strin
 /** The buyer's and the seller's deal keys sign `payload` with some of its values replaced. */
 async function bothSign(c: Ctx, id: string, payload: any, values: Record<string, unknown> = {}): Promise<string[]> {
   const value = { ...payload.value, ...values };
-  const [b, s] = [await dealWallet(c.buyerVault, id), await dealWallet(c.sellerVault, id)];
-  return [await b.signTypedData(payload.domain, payload.types, value), await s.signTypedData(payload.domain, payload.types, value)];
+  const signed = { ...payload, value };
+  return [await signEscrow(c.buyer, c.buyerVault, id, signed), await signEscrow(c.buyer, c.sellerVault, id, signed)];
 }
 
 /** Accept an offer and check the fund paid it: charge nonce used, bufferSpent up by the price. */
@@ -391,7 +390,7 @@ async function signTopUp(c: Ctx, id: string, amount: string) {
     body: {
       amount, seq: r.body.seq, permitDeadline: Number(r.body.permitDeadline),
       permitSignature: await w.signTypedData(r.body.permit.domain, r.body.permit.types, r.body.permit.value),
-      topUpSignature: await w.signTypedData(r.body.topUp.domain, r.body.topUp.types, r.body.topUp.value),
+      topUpSignature: await signEscrow(c.buyer, c.buyerVault, id, r.body.topUp),
     },
   };
 }

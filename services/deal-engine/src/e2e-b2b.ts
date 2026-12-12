@@ -3,7 +3,7 @@ import { randomBytes } from 'node:crypto';
 import { ethers } from 'ethers';
 import { and, eq } from 'drizzle-orm';
 import { ERC20_ABI, ESCROW_ABI, riderTableHash } from '@settlx/securex';
-import { API, Session, dealWallet, operatorSession, registerKey, signStep } from './securex/e2e-helpers';
+import { API, Session, dealWallet, operatorSession, registerKey, signEscrow, signStep } from './securex/e2e-helpers';
 import { DealRepository } from './deal.repository';
 import { securex } from './securex.service';
 import { amountsOf, chainDealId, trancheOf } from './securex/actions';
@@ -556,10 +556,10 @@ async function reserveHolds(p: Pick<Pair, 'buyer' | 'trader' | 'saleId'>, nonce:
   const free = on.total - on.released - rider.outstanding;
   const u = (v: bigint) => ethers.formatUnits(v, decimals);
   const escrow = new ethers.Contract(cfg.escrow, ESCROW_ABI, hotWallet()!.provider);
-  const keys = await Promise.all([dealWallet(p.buyer.vault, p.saleId), dealWallet(p.trader.vault, p.saleId)]);
+  const signers = [p.buyer, p.trader];
   const attempt = async (amount: bigint) => {
     const m = await cfg.sx.releaseDigest(id, on.seller, amount, nonce);
-    const sigs = await Promise.all(keys.map((k) => k.signTypedData(m.domain, m.types, m.value)));
+    const sigs = await Promise.all(signers.map((k) => signEscrow(k.s, k.vault, p.saleId, m)));
     try { await escrow.release.staticCall(id, on.seller, amount, nonce, sigs); return 'goes through'; }
     catch (e: any) { return String(e?.reason ?? e?.shortMessage ?? e?.message ?? e); }
   };
@@ -1194,13 +1194,12 @@ async function scenarioD(op: Session, delubac: Session, token: string) {
  */
 async function scenarioG(a: Pair) {
   console.log("\n== G: A's pair erased, the purchase first ==");
-  const w = await dealWallet(a.buyer.vault, a.saleId);
   const asked = await answer(a.buyer.s, 'GET', `/v1/deals/${a.saleId}/securex/erase`);
   // This script read SECUREX_ERASE from its own env; the service says whether it erases.
   if (asked.status === 409 && asked.body?.code === 'RAIL_UNAVAILABLE') throw new SkipScenario(`the service does not erase deals: ${asked.body?.error}`);
   const r = await must('the end buyer reads the share-destroyed message of the settled sale', Promise.resolve(asked));
   await must('and attests it', answer(a.buyer.s, 'POST', `/v1/deals/${a.saleId}/securex/erase`, {
-    signature: await w.signTypedData(r.payload.domain, r.payload.types, r.payload.value),
+    signature: await signEscrow(a.buyer.s, a.buyer.vault, a.saleId, r.payload),
   }));
   const gone = await waitFor(() => repo.get(a.purchaseId), (d) => !!d?.erasedAt, ERASE_WAIT_MS);
   check('the purchase is erased', !gone.timedOut, `${gone.value?.state}, erasedAt ${gone.value?.erasedAt}`);
