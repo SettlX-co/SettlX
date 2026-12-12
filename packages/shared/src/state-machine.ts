@@ -27,6 +27,8 @@ export interface DealContext {
   sellerAccepted: boolean;
   escrowFunded: boolean;
   allMilestonesReleased: boolean;
+  /** Hybrid (ML-DSA-65) or legacy, decided once per SecureX deal: services/deal-engine/src/securex/pq-deal.ts. */
+  securexPq?: { scheme: 2 } | null;
 }
 
 type Guard = (ctx: DealContext) => boolean;

@@ -4,7 +4,8 @@ import { DealRepository, FundingClaimRefused } from './deal.repository';
 import { returnStuckPayout } from './accounts/returns';
 import { isPublicPurpose, publicWalletReceives } from './rails/public-payouts';
 import { buyerStillFunding as stillFunding, dealDepositProgressRefusal, heldReasonOf, isWaitingForWallet, splitStuckAndHeld } from './rails/public-views';
-import { dealKeyLocked, dealKeyRegistrationRefusal } from './deal-key-registration';
+import { dealKeyLocked, dealKeyRegistrationRefusal, dealPqRegistrationRefusal } from './deal-key-registration';
+import { hybridSetting } from './securex/pq-deal';
 import { cancelActor, cancelRefusal, finaliseUnderWay } from './deal-cancel';
 import { recordMilestoneReleased, type MilestoneReleasedDeps } from './milestone-released';
 import {
@@ -14,7 +15,7 @@ import { hotWalletAgainstAccounts } from './accounts/hot-wallet-check';
 import { AccountShortError, balanceOf, credit, debit, entriesOf, hasEntry, totalBalances } from './accounts/ledger';
 import { ReleaseOrchestrator } from './release.orchestrator';
 import { verifyChain } from './audit';
-import { DealContext, isEvmNetwork } from '@settlx/shared';
+import { DealContext, isEvmNetwork, verifyPqProof } from '@settlx/shared';
 import { db, schema } from './db/client';
 import { eq } from 'drizzle-orm';
 import cors from '@fastify/cors';
@@ -26,7 +27,7 @@ import { securex } from './securex.service';
 import { activeChain, chainOf } from './chain-wallets';
 import { checkApprovalSignature, type Approver } from './securex/approvals';
 import { parseAction, payloadFor, displayToBase, chargeActionName, type SecurexAction } from './securex/actions';
-import { securexEnv, securexClient, dealToken, dealKeyLookup, securexSettlement, securexReader } from './securex/runtime';
+import { securexEnv, securexClient, dealToken, dealKeyLookup, securexSettlement, securexReader, dealPqLive } from './securex/runtime';
 import { ethers, keccak256, toUtf8Bytes } from 'ethers';
 import { amountsOf, chainDealId } from './securex/actions';
 import { NONCE } from './securex/nonces';
@@ -5305,7 +5306,7 @@ app.get('/v1/missions/:mid/photos/:photoId', { preHandler: requireAuth }, async 
 
 app.post('/v1/signing-keys', { preHandler: requireAuth }, async (req, reply) => {
   const u = (req as any).user;
-  const { publicKeyJwk, dealId, label } = (req.body as any) ?? {};
+  const { publicKeyJwk, dealId, label, pqProof } = (req.body as any) ?? {};
   // secp256k1, not Ed25519. The curve is not a preference: DealEscrow.sol
   // recovers a signer with `ECDSA.recover`, and an Ed25519 key can never be
   // recovered to an Ethereum address -- so a deal approved with one would be
@@ -5317,6 +5318,15 @@ app.post('/v1/signing-keys', { preHandler: requireAuth }, async (req, reply) => 
     key = assertRegisteredKey(publicKeyJwk);
   } catch (e) {
     return reply.code(400).send({ error: (e as Error).message });
+  }
+  // A post-quantum key is proven to be held, and is bound to one deal and to this address.
+  if (key.crv === 'secp256k1' && key.pq) {
+    if (dealId == null) {
+      return reply.code(400).send({ error: 'a post-quantum key is registered for one deal', code: 'PQ_PROOF_INVALID' });
+    }
+    if (!verifyPqProof(key.pq.publicKey, dealId, key.address, pqProof)) {
+      return reply.code(400).send({ error: 'the post-quantum key was not proven: reload the app and try again', code: 'PQ_PROOF_INVALID' });
+    }
   }
   const subjectId = u.userId;
   const subjectKind = u.kind ?? 'CUSTOMER';
@@ -5350,6 +5360,15 @@ app.post('/v1/signing-keys', { preHandler: requireAuth }, async (req, reply) => 
     // so it has no deal address (b2b/lifecycle.ts).
     const managed = dealAddressRefusal(deal, null, 'KEY');
     if (managed) return sendRefusal(reply, managed);
+    if (chainOf(deal!) === 'securex') {
+      const currentJwk = (await repo.dealSigningKey(subjectId, dealId))?.publicKeyJwk as any;
+      const pqRefusal = dealPqRegistrationRefusal({
+        hybrid: (await dealPqLive(repo)(deal!)) !== null,
+        key: key as any, current: currentJwk ?? null,
+        locked: dealKeyLocked(deal!, current ? await holdsMoney(current) : false, await wireExpected()),
+      });
+      if (pqRefusal) return reply.code(pqRefusal.status).send({ error: pqRefusal.error, code: pqRefusal.code });
+    }
   }
   const row = await repo.registerSigningKey({
     // The validated, checksummed record -- never the caller's object. Storing
@@ -7324,6 +7343,19 @@ app.post('/v1/rails/stellar/test-account', { preHandler: requireAuth }, async (_
     return reply.code(409).send({ error: 'test accounts are made on the devnet only', code: 'RAIL_UNAVAILABLE' });
   }
   return reply.code(201).send({ account: await devnetReceiver(rail) });
+});
+
+/**
+ * Whether this SecureX deal is hybrid (ML-DSA-65 as well as ECDSA), for the browser that signs on it: its signer
+ * signs every escrow message of a hybrid deal with both keys, and checks the escrow's binding before it does.
+ */
+app.get('/v1/deals/:id/securex/pq', { preHandler: requireAuth }, async (req, reply) => {
+  const { id } = req.params as any;
+  const deal = await loadDealForCaller(req, reply, id);
+  if (!deal) return;
+  if (chainOf(deal) !== 'securex') return reply.code(404).send({ error: 'this deal does not settle on SecureX' });
+  const pq = await dealPqLive(repo)(deal);
+  return reply.send({ scheme: pq?.scheme ?? null, verifier: pq ? hybridSetting()?.verifier ?? null : null });
 });
 
 app.get('/v1/deals/:id/securex/sign/:action', { preHandler: requireAuth }, async (req, reply) => {
