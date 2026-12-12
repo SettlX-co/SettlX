@@ -1,6 +1,8 @@
 import { createHmac, randomBytes } from 'node:crypto';
 import { ethers } from 'ethers';
-import { dealKeyFromVault, dealSalt, toHex, toRegisteredKey } from '@settlx/shared';
+import {
+  dealKeyFromVault, dealSalt, isEscrowPayload, mlDsa65FromSeed, pqSeedFromVault, signHybrid, signPqProof, toHex, toRegisteredKey,
+} from '@settlx/shared';
 import { db, schema } from '../db/client';
 import { eq } from 'drizzle-orm';
 
@@ -61,17 +63,30 @@ export async function dealWallet(vault: Uint8Array, dealId: string): Promise<eth
   return new ethers.Wallet(toHex(priv));
 }
 
-export async function signStep(s: Session, vault: Uint8Array, dealId: string, step: string) {
+/** A deal's ML-DSA-65 key, derived the way the browser does. */
+export async function dealPqKey(vault: Uint8Array, dealId: string) {
+  const seed = await pqSeedFromVault(vault, dealSalt(dealId));
+  try { return mlDsa65FromSeed(seed); } finally { seed.fill(0); }
+}
+
+/** Sign one escrow message the way the browser does: both halves on a hybrid deal (GET .../securex/pq). */
+export async function signEscrow(s: Session, vault: Uint8Array, dealId: string, payload: any): Promise<string> {
   const w = await dealWallet(vault, dealId);
+  const { scheme } = await s.call('GET', `/v1/deals/${dealId}/securex/pq`);
+  if (scheme === 2 && isEscrowPayload(payload)) return signHybrid(w, payload, await dealPqKey(vault, dealId));
+  return w.signTypedData(payload.domain, payload.types, payload.value);
+}
+
+export async function signStep(s: Session, vault: Uint8Array, dealId: string, step: string) {
   const { payload } = await s.call('GET', `/v1/deals/${dealId}/securex/sign/${step}`);
-  const signature = await w.signTypedData(payload.domain, payload.types, payload.value);
-  return { signature, deadline: Number(payload.value.deadline) };
+  return { signature: await signEscrow(s, vault, dealId, payload), deadline: Number(payload.value.deadline) };
 }
 
 export async function registerKey(s: Session, vault: Uint8Array, dealId: string) {
   const w = await dealWallet(vault, dealId);
-  const jwk = toRegisteredKey({ address: w.address, publicKey: w.signingKey.compressedPublicKey, salt: dealSalt(dealId) } as any);
-  await s.call('POST', '/v1/signing-keys', { dealId, publicKeyJwk: jwk });
+  const pq = await dealPqKey(vault, dealId);
+  const jwk = toRegisteredKey({ address: w.address, publicKey: w.signingKey.compressedPublicKey, salt: dealSalt(dealId) } as any, pq.publicKey);
+  await s.call('POST', '/v1/signing-keys', { dealId, publicKeyJwk: jwk, pqProof: signPqProof(pq, dealId, w.address) });
   return w.address;
 }
 

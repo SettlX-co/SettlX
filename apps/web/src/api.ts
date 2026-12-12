@@ -1171,9 +1171,12 @@ export const api = {
   kycDocument: (submissionId: string, side: 'front' | 'back' | 'selfie' = 'front'): Promise<Blob> =>
     fetchDocument(`/v1/kyc/${encodeURIComponent(submissionId)}/document${side === 'front' ? '' : `?side=${side}`}`),
   // ---- SecureX: the parties' own signatures (see securex-sign.ts)
-  /** Register the key this browser derived for one deal. */
-  registerDealKey: (dealId: string, publicKeyJwk: unknown) =>
-    req<{ id: string }>('POST', '/v1/signing-keys', { dealId, publicKeyJwk }),
+  /** Register the keys this browser derived for one deal; the post-quantum one with its proof of possession. */
+  registerDealKey: (dealId: string, publicKeyJwk: unknown, pqProof?: string) =>
+    req<{ id: string }>('POST', '/v1/signing-keys', { dealId, publicKeyJwk, ...(pqProof ? { pqProof } : {}) }),
+  /** Whether a SecureX deal is hybrid (ML-DSA-65 as well as ECDSA), and the verifier it should name. */
+  securexPq: (dealId: string) =>
+    req<{ scheme: 2 | null; verifier: string | null }>('GET', `/v1/deals/${dealId}/securex/pq`),
   /** The exact message to sign for one step of a SecureX deal. */
   securexSignPayload: (dealId: string, action: string) =>
     req<{

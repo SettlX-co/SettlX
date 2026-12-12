@@ -174,3 +174,22 @@ describe('Ed25519 registered keys', () => {
     expect(e).toMatch(/ed25519/);
   });
 });
+
+describe('a registration with a post-quantum key', () => {
+  const w = ethers.Wallet.createRandom();
+  const base = { crv: 'secp256k1', publicKey: w.signingKey.compressedPublicKey, address: w.address };
+  const pq = '0x' + 'ab'.repeat(1952);
+  it('keeps an ML-DSA-65 public key, lowercased', () => {
+    expect(assertRegisteredKey({ ...base, pq: { scheme: 'ML-DSA-65', publicKey: pq.toUpperCase().replace('0X', '0x') } }))
+      .toEqual({ ...base, pq: { scheme: 'ML-DSA-65', publicKey: pq } });
+  });
+  it('refuses another scheme, a key of the wrong size, and a post-quantum key on a Stellar key', () => {
+    expect(() => assertRegisteredKey({ ...base, pq: { scheme: 'SLH-DSA', publicKey: pq } })).toThrow(/ML-DSA-65/);
+    expect(() => assertRegisteredKey({ ...base, pq: { scheme: 'ML-DSA-65', publicKey: '0xabcd' } })).toThrow(/1952/);
+    expect(() => assertRegisteredKey({ crv: 'ed25519', publicKey: 'ab'.repeat(32), address: 'G', pq: { scheme: 'ML-DSA-65', publicKey: pq } }))
+      .toThrow();
+  });
+  it('carries no pq field when none was given', () => {
+    expect('pq' in assertRegisteredKey(base)).toBe(false);
+  });
+});

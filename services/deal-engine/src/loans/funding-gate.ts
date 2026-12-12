@@ -3,7 +3,7 @@ import {
   lenderShortfall, LendingDisabledError, LoanDisburseUnconfirmedError, LoanLenderShortError, LoanNotCoveredError, type DisburseDeps,
 } from './disburse';
 import { DealFundMismatchError, DealFundUnconfirmedError } from '../accounts/deal-fund';
-import { FundingPermitStaleError, RiderMismatchError, RiderUnavailableError } from '../securex/settlement';
+import { FundingPermitStaleError, PqBindingError, RiderMismatchError, RiderUnavailableError } from '../securex/settlement';
 import { RiderPlanError } from '../b2b/rider';
 
 /**
@@ -34,6 +34,7 @@ export function fundingErrorReply(e: unknown, approver?: string): Reply | null {
       : e.message;
     return { status: 409, body: { error, code: 'SIGNATURE_INVALID' } };
   }
+  if (e instanceof PqBindingError) return { status: 409, body: { error: e.message, code: 'PQ_BINDING_MISMATCH' } };
   if (e instanceof DealFundMismatchError) return { status: 409, body: { error: e.message, code: 'DEAL_FUND_MISMATCH' } };
   if (e instanceof DealFundUnconfirmedError) return { status: 502, body: { error: e.message } };
   if (e instanceof RiderPlanError || e instanceof RiderMismatchError) return { status: 409, body: { error: e.message } };

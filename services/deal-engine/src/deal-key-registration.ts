@@ -53,3 +53,31 @@ export function dealKeyLocked(
   if (currentHoldsMoney || wireExpected || !!deal.escrowContractId) return true;
   return deal.privacy === 'PUBLIC' && deal.state !== 'DRAFT' && deal.state !== 'PROPOSED';
 }
+
+/**
+ * The post-quantum half of a deal registration. On a hybrid deal (pq-deal.ts) the key must carry one: the escrow
+ * commits it at createHybrid and takes no signature without it. Once the key is locked (dealKeyLocked) the
+ * post-quantum key is held like the address: registered again as it is, never replaced; the escrow names it.
+ */
+export function dealPqRegistrationRefusal(input: {
+  hybrid: boolean;
+  key: { pq?: { publicKey: string } };
+  current: { pq?: { publicKey: string } } | null;
+  locked: boolean;
+}): { status: number; code: string; error: string } | null {
+  if (input.hybrid && !input.key.pq) {
+    return {
+      status: 409, code: 'PQ_KEY_REQUIRED',
+      error: 'this deal is signed with a post-quantum key as well: reload the app so it registers one, then try again',
+    };
+  }
+  const was = input.current?.pq?.publicKey?.toLowerCase();
+  const now = input.key.pq?.publicKey?.toLowerCase();
+  if (input.locked && was && now !== was) {
+    return {
+      status: 409, code: 'PQ_KEY_LOCKED',
+      error: 'this deal already has your post-quantum key and it can no longer be replaced: only registered again as it is',
+    };
+  }
+  return null;
+}

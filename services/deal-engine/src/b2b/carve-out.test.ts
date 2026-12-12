@@ -118,7 +118,10 @@ describe("the rider's acceptance gate", () => {
     totalAmount: '1000.00', feeBps: 200, milestones: [{ seq: 1, pct: 60 }, { seq: 2, pct: 40 }],
     buyerId: 'buyer-user', sellerId: 'seller-user',
   };
-  const deps: ApprovalDeps = { env: async () => env, dealKey: async (u) => (u === 'seller-user' ? sellerKey.address : null) };
+  const deps: ApprovalDeps = {
+    env: async () => env, dealKey: async (u) => (u === 'seller-user' ? sellerKey.address : null),
+    dealPq: async () => null, partyKey: async (u) => (u === 'seller-user' ? { address: sellerKey.address, pqPublicKey: null } : null),
+  };
   const verify = (rider: RiderTable, signature: string) =>
     checkApprovalSignature(deps, sale, 'SELLER', { kind: 'rider' }, { signature }, { rider });
   const signOver = async (rider: RiderTable) => {

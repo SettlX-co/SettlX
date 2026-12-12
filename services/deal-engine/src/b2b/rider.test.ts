@@ -1,4 +1,5 @@
 import { ethers } from 'ethers';
+import { mlDsa65FromSeed, signHybrid } from '@settlx/shared';
 import { payloadFor, type SecurexEnv } from '../securex/actions';
 import { RiderPlanError, riderMismatchAlarm, riderPlanOf, type RiderPlanDeps } from './rider';
 
@@ -23,6 +24,8 @@ function deps(over: Partial<RiderPlanDeps> = {}): RiderPlanDeps {
     dueRowDecimals: async () => 6,
     signature: async () => signed(),
     sellerAddress: async () => seller.address,
+    sellerPqKey: async () => null,
+    hybrid: async () => false,
     ...over,
   };
 }
@@ -79,6 +82,24 @@ describe("the rider a linked sale is funded with", () => {
 
 // An operator sees a sale stuck on a rider mismatch on the platform log (dealId null: the sale's own history is its
 // end buyer's), once per sale and reason however often the finalisation is retried, and with no amount or table hash.
+describe('the rider of a hybrid sale', () => {
+  const pq = mlDsa65FromSeed(new Uint8Array(32).fill(6));
+  const pub = ethers.hexlify(pq.publicKey);
+  const payloadOf = () => {
+    const table = { payee: ethers.getAddress(HOT), nonces: [101n, 102n], amounts: lines.map((l) => ethers.parseUnits(String(l.trancheAmount), 6)) };
+    return payloadFor(env, { id: sale.id, totalAmount: sale.totalAmount, feeBps: sale.feeBps, milestones: [], buyer: null, seller: seller.address }, { kind: 'rider' }, { rider: table });
+  };
+
+  it('takes the trader\'s hybrid signature, and refuses a bare ECDSA one', async () => {
+    const p = await payloadOf();
+    const hybridSig = await signHybrid(seller, p as any, pq);
+    const plan = await riderPlanOf(deps({ hybrid: async () => true, sellerPqKey: async () => pub, signature: async () => hybridSig }), sale);
+    expect(plan!.signature).toBe(hybridSig);
+    const bare = await seller.signTypedData(p.domain, p.types as any, p.value);
+    await expect(riderPlanOf(deps({ hybrid: async () => true, sellerPqKey: async () => pub, signature: async () => bare }), sale)).rejects.toThrow(RiderPlanError);
+  });
+});
+
 describe('the rider mismatch alarm', () => {
   function repo(already: boolean) {
     const written: unknown[] = [];

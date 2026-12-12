@@ -1,10 +1,11 @@
 import { webcrypto } from 'crypto';
 import {
   dealKeyFromVault, newPrfSalt, newVaultSecret, rewrapVault, toHex, unwrapVault,
-  stellarSeedFromVault, unwrapVaultWithPrf, wrapVault, wrapVaultWithPrf,
+  pqSeedFromVault, stellarSeedFromVault, unwrapVaultWithPrf, wrapVault, wrapVaultWithPrf,
   type WrappedVault,
 } from './vault';
 import { dealSalt } from './deal-key';
+import { mlDsa65FromSeed } from './pq';
 
 // Node exposes WebCrypto but not the browser globals this module uses.
 if (!globalThis.crypto) (globalThis as { crypto?: Crypto }).crypto = webcrypto as unknown as Crypto;
@@ -193,5 +194,32 @@ describe('stellarSeedFromVault', () => {
 
   it('rejects a wrong-sized vault', async () => {
     await expect(stellarSeedFromVault(new Uint8Array(16), 'x')).rejects.toThrow(/32 bytes/);
+  });
+});
+
+describe('pqSeedFromVault', () => {
+  const vault = new Uint8Array(32).fill(3);
+  it('is deterministic, 32 bytes, and apart from the ECDSA and Stellar derivations at the same salt', async () => {
+    const a = await pqSeedFromVault(vault, dealSalt('d1'));
+    expect(a).toEqual(await pqSeedFromVault(vault, dealSalt('d1')));
+    expect(a.length).toBe(32);
+    expect(a).not.toEqual(await pqSeedFromVault(vault, dealSalt('d2')));
+    expect(a).not.toEqual(await dealKeyFromVault(vault, dealSalt('d1')));
+    expect(a).not.toEqual(await stellarSeedFromVault(vault, dealSalt('d1')));
+  });
+
+  it('refuses a vault that is not 32 bytes', async () => {
+    await expect(pqSeedFromVault(new Uint8Array(16), 'x')).rejects.toThrow(/32 bytes/);
+  });
+
+  // The recovery contract, pinned: a recovered vault must re-derive the very post-quantum key every hybrid escrow
+  // committed to (pqKeyHash at createHybrid). Any drift in the salt, the HKDF info, the seed or ML-DSA keygen strands
+  // every hybrid deal; this vector is never updated to make a change pass.
+  it('derives a known answer: vault bytes 0..31, deal 6d9c2b0e-1c5e-4b8a-9f4e-2f7b5a1d3c90', async () => {
+    const { pqKeyHash } = require('@securex/core');
+    const v = Uint8Array.from({ length: 32 }, (_, i) => i);
+    const seed = await pqSeedFromVault(v, dealSalt('6d9c2b0e-1c5e-4b8a-9f4e-2f7b5a1d3c90'));
+    expect(toHex(seed)).toBe('0x6b801a5a2ac50e09f306cba1ed270f12dc52f8fefcf525138ce15f0b6b3eccd1');
+    expect(pqKeyHash(mlDsa65FromSeed(seed).publicKey)).toBe('0x48e0abff174544b8560697d908fa6badf7c3c669f0e1fb24d154e6222d4d6568');
   });
 });

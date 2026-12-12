@@ -188,6 +188,7 @@ export const PLATFORM_SECRETS: readonly string[] = [
   'DATA_ROOT_KEY',
   'COMPLIANCE_ROOT_KEY',
   'SECUREX_HOT_WALLET_KEY',
+  'SECUREX_PLATFORM_PQ_SEED',
   'DOC_ENCRYPTION_KEY',
   'JWT_SECRET',
   // mail
