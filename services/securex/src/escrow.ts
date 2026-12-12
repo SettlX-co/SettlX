@@ -217,9 +217,9 @@ export interface Securex {
   topUpBufferDigest(dealId: string, amount: bigint, nonce: bigint): Promise<TypedPayload>;
   /** Commit a deal's rider (registrar), on the seller's ApproveRider signature. */
   setRider(dealId: string, payee: string, nonces: bigint[], amounts: bigint[], nonce: bigint, sig: string): Promise<{ txHash: string }>;
-  /** The deal's rider: payee zero when none was set. */
   /** DealEscrow.pqBindingOf: the verifier (zero on a legacy deal) and the seat commitments. */
   pqBindingOf(dealId: string): Promise<{ verifier: string; commitments: [string, string, string] }>;
+  /** The deal's rider: payee zero when none was set. */
   riderOf(dealId: string): Promise<{ payee: string; outstanding: bigint; nonces: bigint[]; amounts: bigint[] }>;
   /** The carve-out committed under a release nonce (0 when none); still readable once paid, until the purge. */
   carveOut(dealId: string, nonce: bigint): Promise<bigint>;

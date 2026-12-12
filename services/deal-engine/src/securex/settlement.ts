@@ -161,13 +161,13 @@ export interface SettlementDeps {
 
 const DEFAULT_WINDOW_SECS = 60 * 24 * 3600;
 
-/** The buyer's deposit has not brought enough onto SecureX yet. */
 /** The escrow's post-quantum binding is not the one SettlX created: nothing is funded (a lost or wrong key strands money). */
 export class PqBindingError extends Error {
   readonly code = 'PQ_BINDING_MISMATCH';
   constructor(message: string) { super(message); this.name = 'PqBindingError'; }
 }
 
+/** The buyer's deposit has not brought enough onto SecureX yet. */
 export class DepositPendingError extends Error {
   readonly code = 'DEPOSIT_PENDING';
   constructor(readonly shortfall: bigint, decimals: number) {
