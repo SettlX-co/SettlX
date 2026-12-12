@@ -66,6 +66,14 @@ import { RPC_URL } from './securex-rpc';
  */
 let vault: Uint8Array | null = null;
 
+/**
+ * Bumped by lock() and useVault(). A derivation captures it (and the vault) before its first await and checks both
+ * after the last: one that started under another vault is thrown away, its secret zeroed and never cached, so a key
+ * of vault A can never land in vault B's session (registrationFor would register it with a valid proof under B's
+ * address).
+ */
+let epoch = 0;
+
 /** Derived wallets by salt, so a second action on a deal is instant. */
 const cache = new Map<string, { wallet: ethers.Wallet; identity: DealIdentity }>();
 
@@ -93,15 +101,24 @@ function clearPq(): void {
 }
 
 async function pqKeyFor(dealId: string): Promise<PqKeyPair> {
-  if (vault === null) throw new LockedError();
+  const v = vault;
+  if (v === null) throw new LockedError();
   const hit = pqKeys.get(dealId);
   if (hit) return hit;
-  const seed = await pqSeedFromVault(vault, dealSalt(dealId));
-  const { mlDsa65FromSeed } = await import('@settlx/shared/pq');
-  const key = mlDsa65FromSeed(seed);
-  seed.fill(0);
-  pqKeys.set(dealId, key);
-  return key;
+  const at = epoch;
+  const seed = await pqSeedFromVault(v, dealSalt(dealId));
+  try {
+    const { mlDsa65FromSeed } = await import('@settlx/shared/pq');
+    if (epoch !== at || vault !== v) throw new LockedError();
+    // A concurrent derivation for this deal, in this session, finished first: keep one key.
+    const again = pqKeys.get(dealId);
+    if (again) return again;
+    const key = mlDsa65FromSeed(seed);
+    pqKeys.set(dealId, key);
+    return key;
+  } finally {
+    seed.fill(0);
+  }
 }
 
 async function dealPq(dealId: string) {
@@ -159,6 +176,7 @@ export function useVault(secret: Uint8Array): void {
   if (secret.length !== 32) {
     throw new Error(`a vault secret is 32 bytes, got ${secret.length}`);
   }
+  epoch++;
   if (vault) vault.fill(0);
   cache.clear();
   clearPq();
@@ -167,6 +185,7 @@ export function useVault(secret: Uint8Array): void {
 
 /** Forget the vault and every key derived from it. */
 export function lock(): void {
+  epoch++;
   if (vault) vault.fill(0);
   vault = null;
   cache.clear();
@@ -178,16 +197,24 @@ export function isUnlocked(): boolean {
 }
 
 async function identityFor(salt: string) {
-  if (vault === null) throw new LockedError();
+  const v = vault;
+  if (v === null) throw new LockedError();
   const hit = cache.get(salt);
   if (hit) return hit;
+  const at = epoch;
 
   // HKDF, not PBKDF2: the vault secret is 32 random bytes and cannot be
   // guessed, so iterating over it buys nothing and costs a few hundred
   // milliseconds per deal. This is effectively instant.
-  const priv = await dealKeyFromVault(vault, salt);
-  const wallet = new ethers.Wallet(toHex(priv));
-  priv.fill(0);
+  const priv = await dealKeyFromVault(v, salt);
+  let wallet: ethers.Wallet;
+  try {
+    // Derived under a vault that has since been locked or replaced: never cached, never answered.
+    if (epoch !== at || vault !== v) throw new LockedError();
+    wallet = new ethers.Wallet(toHex(priv));
+  } finally {
+    priv.fill(0);
+  }
 
   const derived = {
     wallet,
@@ -239,10 +266,14 @@ export async function recoveryHolderKey(userId: string): Promise<{ publicKey: st
  * vault it already has to hold.
  */
 export async function stellarIdentity(dealId: string): Promise<Ed25519RegisteredKey> {
-  if (vault === null) throw new LockedError();
-  const seed = await stellarSeedFromVault(vault, dealSalt(dealId));
+  const v = vault;
+  if (v === null) throw new LockedError();
+  const at = epoch;
+  const seed = await stellarSeedFromVault(v, dealSalt(dealId));
   try {
     const raw = await ed25519PublicKeyFromSeed(seed);
+    // As identityFor: an address of a vault since locked or replaced is never answered.
+    if (epoch !== at || vault !== v) throw new LockedError();
     return {
       crv: 'ed25519',
       publicKey: toHex(raw).replace(/^0x/, ''),
