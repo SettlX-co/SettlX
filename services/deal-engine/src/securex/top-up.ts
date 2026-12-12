@@ -2,7 +2,7 @@ import { ethers } from 'ethers';
 import { topUpBufferPayload, type TypedPayload } from '@settlx/securex';
 import { chainDealId, type SecurexEnv } from './actions';
 import { MAX_TOP_UP_SEQ, NONCE } from './nonces';
-import { verifyPartySignature } from './seats';
+import { verifyEscrowSignature, verifyPartySignature, type PartyKey } from './seats';
 import { TopUpClaimLostError, TopUpRelayError, type TopUpHold, type TopUpResolution } from './settlement';
 
 /**
@@ -106,10 +106,13 @@ export function topUpSlot(rows: readonly TopUpRow[], askedSeq: number | null, am
   return { kind: 'new', seq };
 }
 
-/** Both messages signed by the buyer's deal key: a wrong one is refused now rather than reverting on chain later. */
-export function topUpSignedBy(p: TopUpPayloads, sigs: { permit: unknown; topUp: unknown }, buyer: string): boolean {
+/**
+ * Both messages signed by the buyer's deal keys: a wrong one is refused now rather than reverting on chain later.
+ * The permit is the token's message (ECDSA); TopUpBuffer is the escrow's, in both halves on a hybrid deal.
+ */
+export function topUpSignedBy(p: TopUpPayloads, sigs: { permit: unknown; topUp: unknown }, buyer: PartyKey, hybrid: boolean): boolean {
   return typeof sigs.permit === 'string' && typeof sigs.topUp === 'string'
-    && verifyPartySignature(p.permit, sigs.permit, buyer) && verifyPartySignature(p.topUp, sigs.topUp, buyer);
+    && verifyPartySignature(p.permit, sigs.permit, buyer.address) && verifyEscrowSignature(p.topUp, sigs.topUp, buyer, hybrid);
 }
 
 export type TopUpSource = 'DEAL_ADDRESS' | 'ACCOUNT' | 'TEST_MONEY' | 'ALREADY_LANDED';

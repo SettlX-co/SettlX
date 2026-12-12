@@ -2,7 +2,8 @@ import { chainOf } from '../chain-wallets';
 import {
   FUNDING_PERMIT_MARGIN_SECS, payloadFor, type DealForSigning, type RiderTable, type SecurexAction, type SecurexEnv,
 } from './actions';
-import { verifyPartySignature } from './seats';
+import { verifyEscrowSignature, verifyPartySignature, type PartyKey } from './seats';
+import type { DealPq } from './pq-deal';
 
 /**
  * Whether an approval may be recorded on a SecureX deal, and with what.
@@ -35,6 +36,10 @@ export interface ApprovalDeps {
   env: () => Promise<SecurexEnv>;
   /** The address of the key this user registered for this deal, or null. */
   dealKey: (userId: string, dealId: string) => Promise<string | null>;
+  /** Whether this deal's escrow was created in the hybrid scheme: its signatures then carry an ML-DSA half. */
+  dealPq: (deal: ApprovalDeal) => Promise<DealPq>;
+  /** The address and post-quantum key this user registered for this deal, or null. */
+  partyKey: (userId: string, dealId: string) => Promise<PartyKey | null>;
   now?: () => number;
 }
 
@@ -108,10 +113,25 @@ export async function checkApprovalSignature(
   } catch (e) {
     return { ok: false, status: 409, code: 'DEAL_KEY_REQUIRED', error: (e as Error).message };
   }
-  if (!verifyPartySignature(payload, signature, own)) {
+  // The funding permit is the token's message: ECDSA, whatever the deal. Every other step is the escrow's.
+  if (action.kind === 'permit') {
+    if (!verifyPartySignature(payload, signature, own)) {
+      return {
+        ok: false, status: 400, code: 'SIGNATURE_INVALID',
+        error: 'that signature is not from your key for this deal, or not for this step',
+      };
+    }
+    return { ok: true, party, signature, meta };
+  }
+  const hybrid = (await deps.dealPq(deal)) !== null;
+  const key = hybrid && userId ? await deps.partyKey(userId, deal.id) : { address: own, pqPublicKey: null };
+  if (hybrid && !key?.pqPublicKey) {
+    return { ok: false, status: 409, code: 'DEAL_KEY_REQUIRED', error: 'register your post-quantum key for this deal first' };
+  }
+  if (!verifyEscrowSignature(payload, signature, key!, hybrid)) {
     return {
       ok: false, status: 400, code: 'SIGNATURE_INVALID',
-      error: 'that signature is not from your key for this deal, or not for this step',
+      error: 'that signature is not from your keys for this deal, or not for this step',
     };
   }
   return { ok: true, party, signature, meta };

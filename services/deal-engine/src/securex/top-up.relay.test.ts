@@ -131,9 +131,9 @@ describe('a top-up on the wire', () => {
       permit: await stranger.signTypedData(p.permit.domain, p.permit.types as any, p.permit.value),
       topUp: await stranger.signTypedData(p.topUp.domain, p.topUp.types as any, p.topUp.value),
     };
-    expect(topUpSignedBy(p, { permit: own.permitSignature, topUp: own.topUpSignature }, buyer.address)).toBe(true);
-    expect(topUpSignedBy(p, { permit: theirs.permit, topUp: own.topUpSignature }, buyer.address)).toBe(false);
-    expect(topUpSignedBy(p, { permit: own.permitSignature, topUp: theirs.topUp }, buyer.address)).toBe(false);
+    expect(topUpSignedBy(p, { permit: own.permitSignature, topUp: own.topUpSignature }, { address: buyer.address, pqPublicKey: null }, false)).toBe(true);
+    expect(topUpSignedBy(p, { permit: theirs.permit, topUp: own.topUpSignature }, { address: buyer.address, pqPublicKey: null }, false)).toBe(false);
+    expect(topUpSignedBy(p, { permit: own.permitSignature, topUp: theirs.topUp }, { address: buyer.address, pqPublicKey: null }, false)).toBe(false);
   });
 
   it("sends nothing when the deal's key is not the buyer the escrow has on record", async () => {

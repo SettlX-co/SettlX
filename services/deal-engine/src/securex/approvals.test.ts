@@ -1,5 +1,6 @@
 import { ethers } from 'ethers';
 import { APPROVAL_PERMIT_MIN_SECS, checkApprovalSignature, type ApprovalDeal, type ApprovalDeps } from './approvals';
+import { mlDsa65FromSeed, signHybrid } from '@settlx/shared';
 import { FUNDING_PERMIT_MARGIN_SECS, payloadFor, type SecurexEnv } from './actions';
 
 const buyerKey = ethers.Wallet.createRandom();
@@ -29,6 +30,8 @@ const keys: Record<string, string | null> = { 'buyer-user': buyerKey.address, 's
 const deps: ApprovalDeps = {
   env: async () => env,
   dealKey: async (userId) => keys[userId] ?? null,
+  dealPq: async () => null,
+  partyKey: async (u) => (keys[u] ? { address: keys[u]!, pqPublicKey: null } : null),
   now: () => NOW,
 };
 
@@ -129,5 +132,40 @@ describe('approvals on a Stellar deal', () => {
   it('are untouched: no signature asked for', async () => {
     const v = await checkApprovalSignature(deps, { ...deal, settlementChain: 'stellar' }, 'BUYER', { kind: 'activate' }, {});
     expect(v).toEqual({ ok: true });
+  });
+});
+
+describe('approvals on a hybrid SecureX deal', () => {
+  const buyerPq = mlDsa65FromSeed(new Uint8Array(32).fill(1));
+  const hdeps: ApprovalDeps = {
+    ...deps,
+    dealPq: async () => ({ scheme: 2 }),
+    partyKey: async (u) => (u === 'buyer-user' ? { address: buyerKey.address, pqPublicKey: ethers.hexlify(buyerPq.publicKey) } : null),
+  };
+  const payload = () => payloadFor(env, { ...deal, buyer: buyerKey.address, seller: sellerKey.address }, { kind: 'activate' });
+
+  it('accept the buyer\'s hybrid signature over the step', async () => {
+    const signature = await signHybrid(buyerKey, await payload() as any, buyerPq);
+    expect(await checkApprovalSignature(hdeps, deal, 'BUYER', { kind: 'activate' }, { signature })).toMatchObject({ ok: true, signature });
+  });
+
+  it('refuse a bare ECDSA signature, and a hybrid one under another post-quantum key', async () => {
+    const p = await payload();
+    const bare = await buyerKey.signTypedData(p.domain, p.types as any, p.value);
+    expect(await checkApprovalSignature(hdeps, deal, 'BUYER', { kind: 'activate' }, { signature: bare })).toMatchObject({ ok: false, code: 'SIGNATURE_INVALID' });
+    const wrong = await signHybrid(buyerKey, p as any, mlDsa65FromSeed(new Uint8Array(32).fill(9)));
+    expect(await checkApprovalSignature(hdeps, deal, 'BUYER', { kind: 'activate' }, { signature: wrong })).toMatchObject({ ok: false, code: 'SIGNATURE_INVALID' });
+  });
+
+  it('ask a party with no post-quantum key on a hybrid deal to register again', async () => {
+    const signature = await signHybrid(sellerKey, await payload() as any, buyerPq);
+    expect(await checkApprovalSignature(hdeps, deal, 'SELLER', { kind: 'activate' }, { signature })).toMatchObject({ ok: false, code: 'DEAL_KEY_REQUIRED' });
+  });
+
+  it('keep the funding permit on ECDSA: it is the token\'s message, not the escrow\'s', async () => {
+    const deadline = BigInt(Math.floor(NOW / 1000) + APPROVAL_PERMIT_MIN_SECS + 60);
+    const p = await payloadFor(env, { ...deal, buyer: buyerKey.address, seller: sellerKey.address }, { kind: 'permit' }, { permitDeadline: deadline });
+    const signature = await buyerKey.signTypedData(p.domain, p.types as any, p.value);
+    expect(await checkApprovalSignature(hdeps, deal, 'BUYER', { kind: 'permit' }, { signature, permitDeadline: Number(deadline) })).toMatchObject({ ok: true });
   });
 });

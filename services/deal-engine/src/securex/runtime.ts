@@ -128,6 +128,8 @@ export function securexSettlement(
       dueRowDecimals: () => securexClient().tokenDecimals(),
       signature: async (id) => (await repo.partySignatures(id, 'rider')).SELLER?.signature ?? null,
       sellerAddress: async () => (deal.sellerId ? dealKeyLookup(repo)(deal.sellerId, deal.id) : null),
+      sellerPqKey: async () => (deal.sellerId ? (await dealPartyKey(repo)(deal.sellerId, deal.id))?.pqPublicKey ?? null : null),
+      hybrid: async () => (await dealPqLive(repo)(await repo.get(deal.id) as any)) !== null,
     }, deal),
     // On the platform log (dealId null): the sale's own history is its end buyer's to read, and the rider's
     // transaction carries the supplier's amounts.

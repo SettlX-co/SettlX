@@ -27,12 +27,12 @@ import { securex } from './securex.service';
 import { activeChain, chainOf } from './chain-wallets';
 import { checkApprovalSignature, type Approver } from './securex/approvals';
 import { parseAction, payloadFor, displayToBase, chargeActionName, type SecurexAction } from './securex/actions';
-import { securexEnv, securexClient, dealToken, dealKeyLookup, securexSettlement, securexReader, dealPqLive } from './securex/runtime';
+import { securexEnv, securexClient, dealToken, dealKeyLookup, securexSettlement, securexReader, dealPqLive, dealPartyKey } from './securex/runtime';
 import { ethers, keccak256, toUtf8Bytes } from 'ethers';
 import { amountsOf, chainDealId } from './securex/actions';
 import { NONCE } from './securex/nonces';
 import { activateNonceRefusal, expectedRelease, releaseMismatch, releaseNonceSeq } from './securex/relay';
-import { keyAddress, verifyPartySignature } from './securex/seats';
+import { keyAddress, verifyEscrowSignature, verifyPartySignature } from './securex/seats';
 import { stellarRail, depositKeypair, openDepositAccount, devnetPay, devnetReceiver, trustsAsset, receivesAsset, findByMemo } from './rails/stellar';
 import { dealFeeFor, FEE_BPS_MAX, FEE_BPS_MIN, FEE_KEYS, relayFeeBps, validFeeBps, type FeeKey } from './settings';
 import { DEPOSIT_FEE_BPS, WITHDRAW_FEE_BPS, depositGrossOn, depositNetOn, withdrawNet } from './rails/fees';
@@ -550,7 +550,7 @@ async function gateSecurexApproval(
     }
   }
   const verdict = await checkApprovalSignature(
-    { env: () => securexEnv(token), dealKey: dealKeyAddress },
+    { env: () => securexEnv(token), dealKey: dealKeyAddress, dealPq: () => dealPqLive(repo)(deal), partyKey: dealPartyKey(repo) },
     await approvalDeal(deal), approver as Approver, action, body, { chargeAmount },
   );
   if (!verdict.ok) {
@@ -2535,7 +2535,7 @@ function riderGateDeps(req: any, deal: any) {
     verify: async (rider: RiderTable, signature: string) => {
       const token = await dealToken(repo, deal);
       return checkApprovalSignature(
-        { env: () => securexEnv(token), dealKey: dealKeyAddress }, await approvalDeal(deal), 'SELLER', { kind: 'rider' }, { signature }, { rider },
+        { env: () => securexEnv(token), dealKey: dealKeyAddress, dealPq: () => dealPqLive(repo)(deal), partyKey: dealPartyKey(repo) }, await approvalDeal(deal), 'SELLER', { kind: 'rider' }, { signature }, { rider },
       );
     },
     warn: (detail: Record<string, unknown>, message: string) => req.log.warn({ dealId: deal.id, ...detail }, message),
@@ -6769,7 +6769,9 @@ app.post('/v1/deals/:id/securex/erase', { preHandler: requireAuth }, async (req,
   const payload = await destroyPayloadFor(id, party);
   const signature = (req.body as any)?.signature;
   if (!payload || !holder) return reply.code(409).send({ error: 'the deal is not closed yet' });
-  if (typeof signature !== 'string' || !verifyPartySignature(payload as any, signature, holder)) {
+  const holderKey = await dealPartyKey(repo)(u.userId, id);
+  if (typeof signature !== 'string' || !holderKey
+    || !verifyEscrowSignature(payload as any, signature, holderKey, (await dealPqLive(repo)(deal)) !== null)) {
     return reply.code(400).send({ error: 'the signature does not match your key for this deal', code: 'SIGNATURE_INVALID' });
   }
   await repo.savePartySignature({ dealId: id, action: 'destroy', party, signature });
@@ -7065,7 +7067,9 @@ app.post('/v1/deals/:id/securex/withdrawals', { preHandler: requireAuth }, async
   }
   if (typeof b.destroySignature === 'string') {
     const destroy = await destroyPayloadFor(t.deal.id, t.party);
-    if (!destroy || !verifyPartySignature(destroy as any, b.destroySignature, t.holder)) {
+    const holderKey = await dealPartyKey(repo)(t.u.userId, t.deal.id);
+    if (!destroy || !holderKey
+      || !verifyEscrowSignature(destroy as any, b.destroySignature, holderKey, (await dealPqLive(repo)(t.deal)) !== null)) {
       return reply.code(400).send({ error: 'the erase attestation does not match your key for this deal', code: 'SIGNATURE_INVALID' });
     }
     await repo.savePartySignature({ dealId: t.deal.id, action: 'destroy', party: t.party, signature: b.destroySignature });
@@ -7554,7 +7558,9 @@ app.post('/v1/deals/:id/securex/top-ups', { preHandler: requireAuth }, async (re
     return reply.code(400).send({ error: 'the top-up permit has expired or runs too long; sign it again', code: 'SIGNATURE_INVALID' });
   }
   const payloads = await topUpPayloads(env, deal.id, own, amount.value, seq, BigInt(sigs.permitDeadline));
-  if (!topUpSignedBy(payloads, { permit: sigs.permitSignature, topUp: sigs.topUpSignature }, own)) {
+  const buyerKey = await dealPartyKey(repo)(deal.buyerId, deal.id);
+  if (!buyerKey) return reply.code(409).send({ error: 'register your key for this deal first', code: 'DEAL_KEY_REQUIRED' });
+  if (!topUpSignedBy(payloads, { permit: sigs.permitSignature, topUp: sigs.topUpSignature }, buyerKey, (await dealPqLive(repo)(deal)) !== null)) {
     if (stored) {
       // The permit kept from the earlier attempt was signed against the token's nonce of then; an attempt
       // that got its permit on chain used that nonce up, so it can no longer be checked, let alone relayed.
