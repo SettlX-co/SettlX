@@ -1,5 +1,7 @@
 import { ethers } from 'ethers';
 import type { TypedPayload } from '@settlx/securex';
+import { mlDsa65FromSeed, signHybrid, verifyHybrid, type PqKeyPair } from '@settlx/shared';
+import { secretOrUndefined } from '../secrets';
 
 /**
  * The three seats on a SecureX deal, from this service's side.
@@ -62,4 +64,43 @@ export function verifyPartySignature(payload: TypedPayload, signature: string, e
   } catch {
     return false;
   }
+}
+
+/**
+ * The SettlX seat's ML-DSA-65 key (hybrid deals): long-lived like SECUREX_PLATFORM_KEY, from the secret
+ * SECUREX_PLATFORM_PQ_SEED (32 bytes, 0x hex) through the secret provider, never straight from process.env. It signs
+ * escrow EIP-712 digests and nothing else (key-use discipline: the verifier takes no ML-DSA context).
+ */
+let pqCache: { seed: string; key: PqKeyPair } | undefined;
+export function platformPqKey(): PqKeyPair {
+  const hex = secretOrUndefined('SECUREX_PLATFORM_PQ_SEED');
+  if (!hex) throw new Error('SECUREX_PLATFORM_PQ_SEED is not set: the SettlX seat has no post-quantum key for hybrid deals');
+  if (pqCache?.seed === hex) return pqCache.key;
+  const seed = ethers.getBytes(hex);
+  if (seed.length !== 32) throw new Error(`SECUREX_PLATFORM_PQ_SEED must be 32 bytes, got ${seed.length}`);
+  const key = mlDsa65FromSeed(seed);
+  seed.fill(0);
+  pqCache = { seed: hex, key };
+  return key;
+}
+
+/** The SettlX seat's signature over an escrow message: both halves on a hybrid deal, ECDSA alone on a legacy one. */
+export async function platformSign(payload: TypedPayload, hybrid: boolean): Promise<string> {
+  const w = platformSigner();
+  return hybrid
+    ? signHybrid(w, payload as any, platformPqKey())
+    : w.signTypedData(payload.domain, payload.types as any, payload.value);
+}
+
+/** A party's registered keys on one deal: its deal address, and its ML-DSA-65 public key when it registered one. */
+export interface PartyKey { address: string; pqPublicKey: string | null }
+
+/**
+ * Whether `signature` over an escrow message is `party`'s, as the escrow will check it: on a hybrid deal both halves,
+ * from the keys registered (the post-quantum one is the one committed at createHybrid); on a legacy deal ECDSA alone.
+ * Token permits are not escrow messages: they stay on verifyPartySignature.
+ */
+export function verifyEscrowSignature(payload: TypedPayload, signature: string, party: PartyKey, hybrid: boolean): boolean {
+  if (!hybrid) return verifyPartySignature(payload, signature, party.address);
+  return !!party.pqPublicKey && verifyHybrid(payload as any, signature, party.address, party.pqPublicKey);
 }
