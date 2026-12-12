@@ -140,6 +140,17 @@ describe('the hybrid settings, checked at startup', () => {
     }
   });
 
+  it('refuses a malformed retired seed whatever the switch, and lets a valid list through', () => {
+    const msg = 'SECUREX_PLATFORM_PQ_SEEDS_RETIRED entry 2 must be 32 bytes of 0x-prefixed hex';
+    expect(() => checkHybridSettings(okKey, badKey(msg))).toThrow(msg);
+    process.env.SECUREX_HYBRID = 'ml-dsa-65';
+    process.env.SECUREX_PQ_VERIFIER = VERIFIER;
+    expect(() => checkHybridSettings(okKey, badKey(msg))).toThrow(msg);
+    const listed = jest.fn(() => []);
+    expect(() => checkHybridSettings(okKey, listed)).not.toThrow();
+    expect(listed).toHaveBeenCalledTimes(1);
+  });
+
   it('passes with the switch on, a valid verifier and a seat key that derives', () => {
     process.env.SECUREX_HYBRID = 'ml-dsa-65';
     process.env.SECUREX_PQ_VERIFIER = VERIFIER.toLowerCase();

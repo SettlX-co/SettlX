@@ -91,7 +91,7 @@ describe("a back-to-back sale's rider, before the relay activates its escrow", (
       env: async () => { throw new Error('unused'); }, dealKey: async () => null, signatures: async () => ({}),
       platform: () => { throw new Error('unused'); }, milestones: async () => [],
       dealPq: async () => null, partyKey: async () => null, platformSign: async () => { throw new Error('unused'); },
-      platformPqPublicKey: () => new Uint8Array(1952), pqVerifier: () => null, pqBindingMismatch: async () => undefined,
+      platformPqPublicKey: () => new Uint8Array(1952), platformPqCommitments: () => [], pqVerifier: () => null, pqBindingMismatch: async () => undefined,
     });
     const log = {
       warn: (d: unknown, m: string) => { logged.push(['warn', d, m]); },

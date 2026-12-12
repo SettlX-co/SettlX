@@ -259,7 +259,9 @@ export async function eraseTick(repo: DealRepository, sx: Sx, log: Log) {
     platformAttestation: async (id) => {
       const p = await sx.destroyDigest(chainDealId(id), NONCE.destroy.SETTLX);
       const hybrid = (await dealPqLive(repo)((await repo.get(id)) as any)) !== null;
-      return { nonce: NONCE.destroy.SETTLX, signature: await platformSign(p, hybrid) };
+      // A hybrid deal is signed with the key its escrow recorded for SettlX's seat (seats.ts, current and retired seeds).
+      const seat = hybrid ? (await sx.pqBindingOf(chainDealId(id))).commitments[2] : null;
+      return { nonce: NONCE.destroy.SETTLX, signature: await platformSign(p, seat) };
     },
     attest: async (id, nonce, sig) => { await sx.attestShareDestroyed(chainDealId(id), nonce, sig); },
     purge: async (id) => { await sx.purgeDeal(chainDealId(id)); },
