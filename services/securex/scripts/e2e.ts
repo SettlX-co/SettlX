@@ -348,6 +348,12 @@ async function main() {
   if (!pqVerifier) {
     console.log('  skip hybrid deal: set SECUREX_PQ_VERIFIER');
   } else {
+    // A client of its own: the rails checks above sent from the registrar through a second client, whose nonce
+    // counter this script's first client never saw, so that one would send with a nonce the chain already used.
+    const hx = connect({
+      rpcUrl: RPC, provider, escrow: process.env.SECUREX_ESCROW ?? manifest.contracts.escrow,
+      token: manifest.contracts.token, registrarKey, chainId: manifest.chainId,
+    });
     const { mlDsa65FromSeed, signHybrid } = await import('@settlx/shared');
     const core = require('@securex/core');
     const pqOf = () => mlDsa65FromSeed(ethers.randomBytes(32));
@@ -361,26 +367,26 @@ async function main() {
     const hBuffer = (hTotal * 1000n) / 10_000n;
     const hFee = (hTotal * 200n) / 10_000n;
     await (await dispenser.drip(hb.address, { gasPrice: 0, gasLimit: 250_000 })).wait();
-    await sx.createDeal({
+    await hx.createDeal({
       dealId: hId, buyer: hb.address, seller: hs.address, platform: hp.address, total: hTotal, buffer: hBuffer, fee: hFee,
       deadline: BigInt(Math.floor(Date.now() / 1000) + 3600), contentHash: ethers.keccak256('0x'),
       commitments: [ethers.ZeroHash, ethers.ZeroHash, ethers.ZeroHash], content: new Uint8Array(),
       pq: { scheme: 2, commitments: [core.pqKeyHash(bPq.publicKey), core.pqKeyHash(sPq.publicKey), core.pqKeyHash(pPq.publicKey)] },
     });
-    const binding = await sx.pqBindingOf(hId);
+    const binding = await hx.pqBindingOf(hId);
     check('the hybrid deal names the published verifier', binding.verifier.toLowerCase() === pqVerifier.toLowerCase());
     // The permit stays ECDSA: it is the token's message, not the escrow's.
     const hPd = BigInt(Math.floor(Date.now() / 1000) + 3600);
-    const hPermit = await sx.permitDigest(hb.address, hTotal + hBuffer, hPd);
-    await sx.permitAndFund(hId, hb.address, hPd, await hb.signTypedData(hPermit.domain, hPermit.types, hPermit.value));
-    const act = await sx.activateDigest(hId, 1n);
-    const actTx = await sx.activateDeal(hId, 1n, [await signHybrid(hb, act as any, bPq), await signHybrid(hs, act as any, sPq)]);
-    const rel = await sx.releaseDigest(hId, hs.address, hTotal, 2n);
+    const hPermit = await hx.permitDigest(hb.address, hTotal + hBuffer, hPd);
+    await hx.permitAndFund(hId, hb.address, hPd, await hb.signTypedData(hPermit.domain, hPermit.types, hPermit.value));
+    const act = await hx.activateDigest(hId, 1n);
+    const actTx = await hx.activateDeal(hId, 1n, [await signHybrid(hb, act as any, bPq), await signHybrid(hs, act as any, sPq)]);
+    const rel = await hx.releaseDigest(hId, hs.address, hTotal, 2n);
     // Bare ECDSA from the same two seats, on the same release, while the deal is Active: nothing else is wrong with
     // it, so the refusal must be the signature check's ("hybrid signature required", DealEscrow._signer), not a
     // state or nonce one. Asked with eth_call; nothing is sent.
     const hEscrow = new ethers.Contract(
-      sx.escrowAddress,
+      hx.escrowAddress,
       ['function release(bytes32 dealId, address to, uint256 amount, uint256 nonce, bytes[] sigs)'],
       provider,
     );
@@ -394,8 +400,8 @@ async function main() {
       bareReason = String(e?.reason ?? e?.shortMessage ?? e?.message ?? e);
     }
     check('a bare ECDSA quorum is refused on a hybrid deal, by the signature check', /hybrid signature required/.test(bareReason), bareReason);
-    const relTx = await sx.releaseTo(hId, hs.address, hTotal, 2n, [await signHybrid(hp, rel as any, pPq), await signHybrid(hs, rel as any, sPq)]);
-    check('the hybrid deal settles on hybrid signatures', (await sx.readDeal(hId)).state === 'Settled');
+    const relTx = await hx.releaseTo(hId, hs.address, hTotal, 2n, [await signHybrid(hp, rel as any, pPq), await signHybrid(hs, rel as any, sPq)]);
+    check('the hybrid deal settles on hybrid signatures', (await hx.readDeal(hId)).state === 'Settled');
     for (const [what, h] of [['activate', actTx.txHash], ['release', relTx.txHash]] as const) {
       const rc = await provider.getTransactionReceipt(h);
       console.log(`  gas  hybrid ${what}: ${rc?.gasUsed}`);
