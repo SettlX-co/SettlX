@@ -29,7 +29,12 @@ export function platformSigner(): ethers.Wallet {
   if (relay && relay.trim().toLowerCase() === key.trim().toLowerCase()) {
     throw new Error('SECUREX_PLATFORM_KEY must not be the relay key (SECUREX_REGISTRAR_KEY)');
   }
-  return new ethers.Wallet(key);
+  try {
+    return new ethers.Wallet(key);
+  } catch {
+    // Never echo the value or the library's message (it embeds the key), and no cause that would carry it.
+    throw new Error('SECUREX_PLATFORM_KEY must be a 32-byte 0x-prefixed hex private key');
+  }
 }
 
 export function platformAddress(): string {

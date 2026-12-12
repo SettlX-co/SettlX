@@ -39,6 +39,20 @@ describe('the SettlX seat', () => {
     process.env.SECUREX_REGISTRAR_KEY = k;
     expect(() => platformSigner()).toThrow(/must not be the relay/);
   });
+
+  it('refuses a malformed key without echoing it', () => {
+    process.env.SECUREX_REGISTRAR_KEY = ethers.Wallet.createRandom().privateKey;
+    for (const bad of ['0x' + 'zz'.repeat(32), '0x' + 'ab'.repeat(31), 'ab'.repeat(32) + 'cd']) {
+      process.env.SECUREX_PLATFORM_KEY = bad;
+      let e: any;
+      try { platformSigner(); } catch (x) { e = x; }
+      expect(e).toBeInstanceOf(Error);
+      expect(e.message).toBe('SECUREX_PLATFORM_KEY must be a 32-byte 0x-prefixed hex private key');
+      expect(e.cause).toBeUndefined();
+      expect(e.message).not.toContain(bad);
+      expect(JSON.stringify(e, Object.getOwnPropertyNames(e))).not.toContain(bad.replace(/^0x/, '').slice(0, 16));
+    }
+  });
 });
 
 describe('a party signature', () => {
