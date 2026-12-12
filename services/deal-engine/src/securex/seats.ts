@@ -76,7 +76,13 @@ export function platformPqKey(): PqKeyPair {
   const hex = secretOrUndefined('SECUREX_PLATFORM_PQ_SEED');
   if (!hex) throw new Error('SECUREX_PLATFORM_PQ_SEED is not set: the SettlX seat has no post-quantum key for hybrid deals');
   if (pqCache?.seed === hex) return pqCache.key;
-  const seed = ethers.getBytes(hex);
+  let seed: Uint8Array;
+  try {
+    seed = ethers.getBytes(hex);
+  } catch {
+    // Never echo the value or the library's message: both embed the seed.
+    throw new Error('SECUREX_PLATFORM_PQ_SEED must be 32 bytes of 0x-prefixed hex');
+  }
   if (seed.length !== 32) throw new Error(`SECUREX_PLATFORM_PQ_SEED must be 32 bytes, got ${seed.length}`);
   const key = mlDsa65FromSeed(seed);
   seed.fill(0);

@@ -96,6 +96,16 @@ describe('the SettlX seat and escrow signatures on a hybrid deal', () => {
     expect(() => platformPqKey()).toThrow(/SECUREX_PLATFORM_PQ_SEED/);
   });
 
+  it('refuse a malformed seed without echoing it', () => {
+    const bad = '0x' + 'zz'.repeat(32);
+    process.env.SECUREX_PLATFORM_PQ_SEED = bad;
+    let msg = '';
+    try { platformPqKey(); } catch (e: any) { msg = String(e.message); }
+    expect(msg).toMatch(/SECUREX_PLATFORM_PQ_SEED/);
+    expect(msg).not.toContain(bad);
+    expect(msg).not.toContain('zzzz');
+  });
+
   it('sign hybrid on a hybrid deal and plain ECDSA on a legacy one', async () => {
     const h = await platformSign(escrowPayload as any, true);
     expect(ethers.dataLength(h)).toBeGreaterThan(65);
