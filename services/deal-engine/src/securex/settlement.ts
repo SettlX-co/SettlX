@@ -316,10 +316,20 @@ export class SecurexSettlement {
 
   /**
    * The escrow's binding is exactly what SettlX created: the published verifier and the registered keys in their
-   * seats. Asked before any money moves on a hybrid deal; the contract proves neither (DealEscrow PqBinding).
+   * seats. Asked before any money moves on a hybrid deal; the contract proves neither (DealEscrow PqBinding). A deal
+   * recorded legacy is asked too: its escrow must name no verifier.
    */
   private async assertPqBinding(deal: SettlementDeal): Promise<void> {
-    if (!(await this.d.dealPq(deal))) return;
+    if (!(await this.d.dealPq(deal))) {
+      // Recorded legacy: the escrow must be legacy too. One created hybrid would need post-quantum halves the engine
+      // will not sign with, so funding it would strand the money.
+      const b = await this.d.sx.pqBindingOf(deal.escrowContractId!);
+      if (BigInt(b.verifier) !== 0n) {
+        await Promise.resolve(this.d.pqBindingMismatch(deal, 'VERIFIER')).catch(() => undefined);
+        throw new PqBindingError('the escrow is a post-quantum deal but this deal is recorded as legacy: not funded');
+      }
+      return;
+    }
     const [b, bk, sk] = await Promise.all([
       this.d.sx.pqBindingOf(deal.escrowContractId!),
       this.d.partyKey(deal.buyerId!, deal.id), this.d.partyKey(deal.sellerId!, deal.id),

@@ -198,12 +198,17 @@ export function dealPartyKey(repo: DealRepository) {
   };
 }
 
-/** The live per-deal decision (pq-deal.ts), stored in the deal's context. */
+/**
+ * The live per-deal decision (pq-deal.ts), stored in the deal's context first-writer-wins
+ * (repo.setSecurexPqOnce); a deal whose escrow exists and holds no decision is decided from the escrow's binding.
+ */
 export function dealPqLive(repo: DealRepository) {
   return (deal: { id: string; buyerId: string | null; sellerId: string | null; escrowContractId?: string | null; context?: any }): Promise<DealPq> =>
     securexPqOf({
       hybridOn: () => hybridSetting() !== null,
       keyOf: async (userId, dealId) => ((await repo.dealSigningKey(userId, dealId))?.publicKeyJwk as any) ?? null,
-      save: async (dealId, pq) => { await repo.updateContext(dealId, { securexPq: pq }); },
+      // The binding is the escrow's, whatever the deal's token: the default client reads it.
+      chainBinding: (escrowContractId) => securexClient().pqBindingOf(escrowContractId),
+      save: (dealId, pq) => repo.setSecurexPqOnce(dealId, pq),
     }, deal);
 }

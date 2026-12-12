@@ -42,7 +42,7 @@
 - **Spec item 8 (Web Worker for SLH-DSA)** does not apply: SettlX signs with ML-DSA-65 only.
 - **Legacy and scope.**
   - Legacy deals keep working unchanged.
-  - A deal's hybrid decision is made once and never changes.
+  - A deal's hybrid decision is made once and never changes. It is stored first-writer-wins; once the deal's escrow exists and no decision is stored, the escrow's own binding decides it (a non-zero `pqBindingOf` verifier is hybrid).
   - The raw relay route `POST /v1/securex/deals` and the devnet demo page (`SecurexSettlement.tsx`) stay legacy.
   - Party rotation is not used by SettlX and is out of scope.
 - **Engine tests.**
@@ -840,9 +840,10 @@ git commit -m "Engine: the SettlX seat's ML-DSA-65 key from the secret SECUREX_P
   - `POST /v1/signing-keys` accepts `pqProof`.
 - The decision rule, stored as `context.securexPq`:
   1. A stored decision stands.
-  2. A deal whose escrow already exists is legacy.
+  2. A deal whose escrow already exists is decided from the escrow's own binding: a non-zero `pqBindingOf(escrowContractId).verifier` is hybrid (`{ scheme: 2 }`), a zero one legacy (`null`). (Final-review fix F1: it was "legacy", which made a hybrid escrow legacy whenever its stored decision was lost.)
   3. Otherwise the deal is hybrid when `SECUREX_HYBRID=ml-dsa-65` and no party has registered a key without a post-quantum key.
-- The decision is written at the first call and never changes.
+- The decision is written at the first call, first-writer-wins (`repo.setSecurexPqOnce`, which writes only when the context has no `securexPq` key and answers the stored value), and never changes. `updateContext` merges its patch atomically (`context || patch`), so no other context writer can drop it.
+- Funding a deal recorded legacy still reads the escrow's binding: a non-zero verifier is refused (`PqBindingError`, alarm `VERIFIER`).
 
 - [ ] **Step 1: Write the failing tests**
 

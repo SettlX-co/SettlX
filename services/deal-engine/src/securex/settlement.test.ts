@@ -849,9 +849,18 @@ describe('a hybrid deal in settlement', () => {
     await expect(s.fund(fundedDeal)).rejects.toThrow(/funding permit/);
   });
 
-  it('a legacy deal is not asked for its binding', async () => {
+  it('a legacy deal on a legacy escrow (zero verifier) is funded as before (the funding goes on to the permit)', async () => {
     const { s } = harness();
     await expect(s.fund(fundedDeal)).rejects.toThrow(/funding permit/);
+  });
+
+  it('fund nothing when the deal is recorded legacy but its escrow names a verifier, and raise the alarm', async () => {
+    const { s, calls, mismatches } = withBinding(good, { dealPq: async () => null });
+    const e = await s.fund(fundedDeal).then(() => null, (x) => x);
+    expect(e).toBeInstanceOf(PqBindingError);
+    expect(e.message).toBe('the escrow is a post-quantum deal but this deal is recorded as legacy: not funded');
+    expect(calls).toEqual([]);
+    expect(mismatches).toEqual(['VERIFIER']);
   });
 
   it("sign the SettlX seat's part of a quorum through platformSign, hybrid", async () => {
