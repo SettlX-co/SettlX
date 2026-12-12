@@ -40,14 +40,15 @@ export function hybridSetting(): { verifier: string } | null {
  * The hybrid settings, checked once at startup (server.ts start, after the secrets are loaded) so a misconfiguration
  * stops the engine rather than a funding: a switch value other than ml-dsa-65; the switch on without a valid
  * SECUREX_PQ_VERIFIER, or without a SettlX seat post-quantum key that derives (`platformPqKey`, seats.ts); and a
- * SECUREX_PQ_VERIFIER set but not an address, whatever the switch; and a malformed entry in SECUREX_PLATFORM_PQ_SEEDS_RETIRED,
- * whatever the switch. With none set nothing is required. No message carries a secret's value.
+ * SECUREX_PQ_VERIFIER set but not an address, whatever the switch; and a malformed seed that is set, the current one or an
+ * entry of SECUREX_PLATFORM_PQ_SEEDS_RETIRED, whatever the switch. With none set nothing is required. No message carries a secret's value.
  */
-export function checkHybridSettings(platformPqKey: () => unknown, retiredPqKeys: () => unknown = () => undefined): void {
+export function checkHybridSettings(platformPqKey: () => unknown, configuredPqKeys: () => unknown = () => undefined): void {
   pqVerifierSetting();
-  // Retired seeds sign for the deals created with them whatever the switch says: a malformed one stops the engine now,
-  // not the first settlement that needs it. Its own message names the entry's position only.
-  retiredPqKeys();
+  // Every configured seed, current or retired, signs for the deals created with it whatever the switch says: a malformed
+  // one stops the engine now, not the first settlement that needs it. Its message names the setting (and a retired
+  // entry's position) only.
+  configuredPqKeys();
   if (!hybridSetting()) return;
   try {
     platformPqKey();

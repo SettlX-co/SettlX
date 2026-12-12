@@ -177,6 +177,18 @@ describe('the SettlX seat and escrow signatures on a hybrid deal', () => {
       expect(msg).toBe('SECUREX_PLATFORM_PQ_SEEDS_RETIRED entry 2 must be 32 bytes of 0x-prefixed hex');
       process.env.SECUREX_PLATFORM_PQ_SEEDS_RETIRED = '0x1234';
       expect(() => retiredPlatformPqKeys()).toThrow('SECUREX_PLATFORM_PQ_SEEDS_RETIRED entry 1 must be 32 bytes, got 2');
+      // Empty fields count: the third field is the bad one, and the message says so.
+      process.env.SECUREX_PLATFORM_PQ_SEEDS_RETIRED = `${seedOf(7)},,${bad}`;
+      expect(() => retiredPlatformPqKeys()).toThrow('SECUREX_PLATFORM_PQ_SEEDS_RETIRED entry 3 must be 32 bytes of 0x-prefixed hex');
+    });
+
+    it('check every configured seed through platformPqCommitments: a malformed current seed throws, a blank one counts as unset', () => {
+      process.env.SECUREX_PLATFORM_PQ_SEEDS_RETIRED = seedOf(7);
+      process.env.SECUREX_PLATFORM_PQ_SEED = '0x1234';
+      expect(() => platformPqCommitments()).toThrow('SECUREX_PLATFORM_PQ_SEED must be 32 bytes, got 2');
+      process.env.SECUREX_PLATFORM_PQ_SEED = '   ';
+      expect(platformPqCommitments()).toEqual([hashOf(7).toLowerCase()]);
+      expect(() => platformPqKey()).toThrow(/is not set/);
     });
   });
 

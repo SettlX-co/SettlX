@@ -111,25 +111,30 @@ function keyOfSeed(hex: string, where: string): PqKeyPair {
 
 /** The current seed's key: the one new hybrid deals are created with. Throws when the seed is missing or malformed. */
 export function platformPqKey(): PqKeyPair {
-  const hex = secretOrUndefined('SECUREX_PLATFORM_PQ_SEED');
+  const hex = secretOrUndefined('SECUREX_PLATFORM_PQ_SEED')?.trim();
   if (!hex) throw new Error('SECUREX_PLATFORM_PQ_SEED is not set: the SettlX seat has no post-quantum key for hybrid deals');
-  return keyOfSeed(hex.trim(), 'SECUREX_PLATFORM_PQ_SEED');
+  return keyOfSeed(hex, 'SECUREX_PLATFORM_PQ_SEED');
 }
 
 /** The retired seeds' keys, in the order listed; none when unset. Throws on a malformed entry, naming its position only. */
 export function retiredPlatformPqKeys(): PqKeyPair[] {
   const list = secretOrUndefined(RETIRED);
   if (!list?.trim()) return [];
-  return list.split(',').map((h) => h.trim()).filter(Boolean).map((h, i) => keyOfSeed(h, `${RETIRED} entry ${i + 1}`));
+  // Positions count every comma-separated field, empty ones included, so the one named is the one in the setting.
+  return list.split(',').map((h, i) => ({ h: h.trim(), at: i + 1 })).filter(({ h }) => h)
+    .map(({ h, at }) => keyOfSeed(h, `${RETIRED} entry ${at}`));
 }
 
-/** Every configured key, the current one first (when set). */
+/** Every configured key, the current one first (when set). Throws on any malformed seed, current or retired. */
 function configuredPqKeys(): PqKeyPair[] {
-  const current = secretOrUndefined('SECUREX_PLATFORM_PQ_SEED') ? [platformPqKey()] : [];
+  const current = secretOrUndefined('SECUREX_PLATFORM_PQ_SEED')?.trim() ? [platformPqKey()] : [];
   return [...current, ...retiredPlatformPqKeys()];
 }
 
-/** The key hashes SettlX can sign for (pqKeyHash, as the escrow records them), lower-case, the current one first. */
+/**
+ * The key hashes SettlX can sign for (pqKeyHash, as the escrow records them), lower-case, the current one first. Also
+ * the startup check of every configured seed (server.ts, checkHybridSettings): it throws on any malformed one.
+ */
 export function platformPqCommitments(): string[] {
   return configuredPqKeys().map((k) => pqKeyHash(k.publicKey).toLowerCase());
 }
