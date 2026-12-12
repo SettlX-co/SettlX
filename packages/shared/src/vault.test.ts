@@ -206,4 +206,8 @@ describe('pqSeedFromVault', () => {
     expect(a).not.toEqual(await dealKeyFromVault(vault, dealSalt('d1')));
     expect(a).not.toEqual(await stellarSeedFromVault(vault, dealSalt('d1')));
   });
+
+  it('refuses a vault that is not 32 bytes', async () => {
+    await expect(pqSeedFromVault(new Uint8Array(16), 'x')).rejects.toThrow(/32 bytes/);
+  });
 });

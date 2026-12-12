@@ -269,6 +269,28 @@ export async function rewrapVault(
 }
 
 /**
+ * The one HKDF-SHA256 derivation every vault-derived key goes through: empty salt, 32 bytes out, `info` the only
+ * thing that differs between a deal's ECDSA, Stellar and ML-DSA keys. One copy, so the three cannot drift apart.
+ */
+async function hkdf32(vault: Uint8Array, info: string): Promise<Uint8Array> {
+  if (vault.length !== VAULT_BYTES) {
+    throw new Error(`vault secret must be ${VAULT_BYTES} bytes, got ${vault.length}`);
+  }
+  const base = await subtle().importKey('raw', vault as BufferSource, 'HKDF', false, ['deriveBits']);
+  const bits = await subtle().deriveBits(
+    {
+      name: 'HKDF',
+      hash: 'SHA-256',
+      salt: new Uint8Array(0) as BufferSource,
+      info: new TextEncoder().encode(info) as BufferSource,
+    },
+    base,
+    256,
+  );
+  return new Uint8Array(bits);
+}
+
+/**
  * A deal's private key, from the vault secret.
  *
  * HKDF rather than PBKDF2 here, and that is not an oversight. PBKDF2's cost is
@@ -283,23 +305,8 @@ export async function rewrapVault(
  * deal, with nothing to reproduce.
  */
 export async function dealKeyFromVault(vault: Uint8Array, salt: string): Promise<Uint8Array> {
-  if (vault.length !== VAULT_BYTES) {
-    throw new Error(`vault secret must be ${VAULT_BYTES} bytes, got ${vault.length}`);
-  }
-  const base = await subtle().importKey('raw', vault as BufferSource, 'HKDF', false, ['deriveBits']);
   for (let counter = 0; counter < 256; counter++) {
-    const info = counter === 0 ? salt : `${salt}:${counter}`;
-    const bits = await subtle().deriveBits(
-      {
-        name: 'HKDF',
-        hash: 'SHA-256',
-        salt: new Uint8Array(0) as BufferSource,
-        info: new TextEncoder().encode(info) as BufferSource,
-      },
-      base,
-      256,
-    );
-    const candidate = new Uint8Array(bits);
+    const candidate = await hkdf32(vault, counter === 0 ? salt : `${salt}:${counter}`);
     if (isValidScalar(candidate)) return candidate;
   }
   throw new Error('no valid secp256k1 scalar after 256 HKDF derivations');
@@ -319,21 +326,7 @@ export async function dealKeyFromVault(vault: Uint8Array, salt: string): Promise
  * key on the other — the opposite of what per-deal derivation exists for.
  */
 export async function stellarSeedFromVault(vault: Uint8Array, salt: string): Promise<Uint8Array> {
-  if (vault.length !== VAULT_BYTES) {
-    throw new Error(`vault secret must be ${VAULT_BYTES} bytes, got ${vault.length}`);
-  }
-  const base = await subtle().importKey('raw', vault as BufferSource, 'HKDF', false, ['deriveBits']);
-  const bits = await subtle().deriveBits(
-    {
-      name: 'HKDF',
-      hash: 'SHA-256',
-      salt: new Uint8Array(0) as BufferSource,
-      info: new TextEncoder().encode(`stellar:${salt}`) as BufferSource,
-    },
-    base,
-    256,
-  );
-  return new Uint8Array(bits);
+  return hkdf32(vault, `stellar:${salt}`);
 }
 
 /**
@@ -344,21 +337,7 @@ export async function stellarSeedFromVault(vault: Uint8Array, salt: string): Pro
  * ML-DSA seed (keygen expands it), so there is no validity loop.
  */
 export async function pqSeedFromVault(vault: Uint8Array, salt: string): Promise<Uint8Array> {
-  if (vault.length !== VAULT_BYTES) {
-    throw new Error(`vault secret must be ${VAULT_BYTES} bytes, got ${vault.length}`);
-  }
-  const base = await subtle().importKey('raw', vault as BufferSource, 'HKDF', false, ['deriveBits']);
-  const bits = await subtle().deriveBits(
-    {
-      name: 'HKDF',
-      hash: 'SHA-256',
-      salt: new Uint8Array(0) as BufferSource,
-      info: new TextEncoder().encode(`ml-dsa-65:${salt}`) as BufferSource,
-    },
-    base,
-    256,
-  );
-  return new Uint8Array(bits);
+  return hkdf32(vault, `ml-dsa-65:${salt}`);
 }
 
 /**
