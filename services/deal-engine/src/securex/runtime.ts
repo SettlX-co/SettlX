@@ -9,7 +9,7 @@ import { fundDealFromAccount } from '../accounts/deal-fund';
 import { disburseLoan, loanStillToPayIn } from '../loans/disburse';
 import { liveDisburseDeps } from '../loans/live';
 import { displayToBase, type SecurexEnv } from './actions';
-import { keyAddress, platformAddress, platformPqKey, platformSigner, platformSign, type PartyKey } from './seats';
+import { keyAddress, platformAddress, platformPqCommitments, platformPqKey, platformSigner, platformSign, type PartyKey } from './seats';
 import { hybridSetting, pqVerifierSetting, securexPqOf, type DealPq } from './pq-deal';
 import { SecurexSettlement, type SettlementDeal, type SettlementDeps, type TopUpAccount } from './settlement';
 import { topUpRef } from './top-up';
@@ -139,6 +139,7 @@ export function securexSettlement(
     partyKey: dealPartyKey(repo),
     platformSign,
     platformPqPublicKey: () => platformPqKey().publicKey,
+    platformPqCommitments,
     // Whatever the switch: a deal already hybrid is still checked and funded with SECUREX_HYBRID unset.
     pqVerifier: pqVerifierSetting,
     pqBindingMismatch: (deal, reason) => repo.recordAudit(deal.id, 'system', 'SECUREX_PQ_BINDING_MISMATCH', { reason }),

@@ -233,9 +233,9 @@ describe('the settlement, as the fund port hands it the checked signature', () =
       // What securex_signatures holds by the time the settlement reads it: a racing acceptance's signature.
       signatures: async () => ({ BUYER: overwritten }),
       platform: () => ethers.Wallet.createRandom(),
-      dealPq: async () => null, partyKey: async () => null, platformPqPublicKey: () => new Uint8Array(1952), pqVerifier: () => null,
+      dealPq: async () => null, partyKey: async () => null, platformPqPublicKey: () => new Uint8Array(1952), platformPqCommitments: () => [], pqVerifier: () => null,
       pqBindingMismatch: async () => undefined,
-      platformSign: async (p, _h) => ethers.Wallet.createRandom().signTypedData(p.domain, p.types as any, p.value),
+      platformSign: async (p, _seat) => ethers.Wallet.createRandom().signTypedData(p.domain, p.types as any, p.value),
       milestones: async () => [{ id: 'm2', seq: 2, pct: 100 }],
     };
     const deal = { id: '00000000-0000-4000-8000-000000000001', totalAmount: '1000', feeBps: 50, buyerId: 'b', sellerId: 's', escrowContractId: ESCROW_ID };

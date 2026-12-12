@@ -97,7 +97,7 @@ function settlement() {
     sx: client(), env: async () => env, dealKey: async (u) => (u === 'b' ? buyer.address : null),
     signatures: async () => ({}), platform: () => ethers.Wallet.createRandom(), milestones: async () => [],
     dealPq: async () => null, partyKey: async () => null, platformSign: async () => { throw new Error('unused'); },
-    platformPqPublicKey: () => new Uint8Array(1952), pqVerifier: () => null, pqBindingMismatch: async () => undefined,
+    platformPqPublicKey: () => new Uint8Array(1952), platformPqCommitments: () => [], pqVerifier: () => null, pqBindingMismatch: async () => undefined,
   });
 }
 

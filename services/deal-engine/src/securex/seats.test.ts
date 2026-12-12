@@ -1,11 +1,15 @@
 import { ethers } from 'ethers';
-import { mlDsa65FromSeed, signHybrid } from '@settlx/shared';
-import { platformSigner, platformAddress, verifyPartySignature, keyAddress, platformPqKey, platformSign, verifyEscrowSignature } from './seats';
+import { mlDsa65FromSeed, signHybrid, verifyHybrid } from '@settlx/shared';
+import { pqKeyHash } from '@securex/core';
+import {
+  platformSigner, platformAddress, verifyPartySignature, keyAddress, platformPqKey, platformSign, verifyEscrowSignature,
+  retiredPlatformPqKeys, platformPqKeyFor, platformPqCommitments,
+} from './seats';
 import type { TypedPayload } from '@settlx/securex';
 
 const saved = { ...process.env };
 afterEach(() => {
-  for (const k of ['SECUREX_PLATFORM_KEY', 'SECUREX_REGISTRAR_KEY', 'SECUREX_PLATFORM_PQ_SEED'] as const) {
+  for (const k of ['SECUREX_PLATFORM_KEY', 'SECUREX_REGISTRAR_KEY', 'SECUREX_PLATFORM_PQ_SEED', 'SECUREX_PLATFORM_PQ_SEEDS_RETIRED'] as const) {
     if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k];
   }
 });
@@ -121,9 +125,59 @@ describe('the SettlX seat and escrow signatures on a hybrid deal', () => {
   });
 
   it('sign hybrid on a hybrid deal and plain ECDSA on a legacy one', async () => {
-    const h = await platformSign(escrowPayload as any, true);
+    const h = await platformSign(escrowPayload as any, pqKeyHash(platformPqKey().publicKey));
     expect(ethers.dataLength(h)).toBeGreaterThan(65);
-    expect(ethers.dataLength(await platformSign(escrowPayload as any, false))).toBe(65);
+    expect(ethers.dataLength(await platformSign(escrowPayload as any, null))).toBe(65);
+  });
+
+  describe('current and retired seeds', () => {
+    const seedOf = (b: number) => '0x' + b.toString(16).padStart(2, '0').repeat(32);
+    const keyOf = (b: number) => mlDsa65FromSeed(new Uint8Array(32).fill(b));
+    const hashOf = (b: number) => pqKeyHash(keyOf(b).publicKey);
+
+    it('read no retired seed when unset, and each listed one in order', () => {
+      expect(retiredPlatformPqKeys()).toEqual([]);
+      process.env.SECUREX_PLATFORM_PQ_SEEDS_RETIRED = ` ${seedOf(7)}, ${seedOf(8)} ,`;
+      expect(retiredPlatformPqKeys().map((k) => k.publicKey)).toEqual([keyOf(7).publicKey, keyOf(8).publicKey]);
+    });
+
+    it('answer the key hashes SettlX can sign for, the current one first', () => {
+      process.env.SECUREX_PLATFORM_PQ_SEEDS_RETIRED = seedOf(7);
+      expect(platformPqCommitments()).toEqual([hashOf(0x42).toLowerCase(), hashOf(7).toLowerCase()]);
+    });
+
+    it("sign a deal created with a retired seed with that seed's key, and the others with the current one", async () => {
+      process.env.SECUREX_PLATFORM_PQ_SEEDS_RETIRED = `${seedOf(7)},${seedOf(8)}`;
+      const w = platformSigner();
+      for (const b of [0x42, 7, 8]) {
+        const h = await platformSign(escrowPayload as any, hashOf(b).toUpperCase().replace('0X', '0x'));
+        expect(verifyHybrid(escrowPayload as any, h, w.address, ethers.hexlify(keyOf(b).publicKey))).toBe(true);
+      }
+      expect(platformPqKeyFor(hashOf(8))?.publicKey).toEqual(keyOf(8).publicKey);
+    });
+
+    it('still sign for retired seeds when no current seed is set', async () => {
+      delete process.env.SECUREX_PLATFORM_PQ_SEED;
+      process.env.SECUREX_PLATFORM_PQ_SEEDS_RETIRED = seedOf(7);
+      expect(platformPqCommitments()).toEqual([hashOf(7).toLowerCase()]);
+      expect(platformPqKeyFor(hashOf(7))?.publicKey).toEqual(keyOf(7).publicKey);
+    });
+
+    it('refuse to sign for a key hash no configured seed has, naming where to put it back', async () => {
+      process.env.SECUREX_PLATFORM_PQ_SEEDS_RETIRED = seedOf(7);
+      expect(platformPqKeyFor(hashOf(9))).toBeNull();
+      await expect(platformSign(escrowPayload as any, hashOf(9))).rejects.toThrow(/SECUREX_PLATFORM_PQ_SEEDS_RETIRED/);
+    });
+
+    it('refuse a malformed retired seed by its position, never echoing it', () => {
+      const bad = '0x' + 'zz'.repeat(32);
+      process.env.SECUREX_PLATFORM_PQ_SEEDS_RETIRED = `${seedOf(7)},${bad}`;
+      let msg = '';
+      try { retiredPlatformPqKeys(); } catch (e: any) { msg = String(e.message); }
+      expect(msg).toBe('SECUREX_PLATFORM_PQ_SEEDS_RETIRED entry 2 must be 32 bytes of 0x-prefixed hex');
+      process.env.SECUREX_PLATFORM_PQ_SEEDS_RETIRED = '0x1234';
+      expect(() => retiredPlatformPqKeys()).toThrow('SECUREX_PLATFORM_PQ_SEEDS_RETIRED entry 1 must be 32 bytes, got 2');
+    });
   });
 
   it('accept both halves from the registered keys on a hybrid deal, and a bare ECDSA signature only on a legacy one', async () => {

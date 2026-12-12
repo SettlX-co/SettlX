@@ -32,7 +32,7 @@ import { ethers, keccak256, toUtf8Bytes } from 'ethers';
 import { amountsOf, chainDealId } from './securex/actions';
 import { NONCE } from './securex/nonces';
 import { activateNonceRefusal, expectedRelease, releaseMismatch, releaseNonceSeq } from './securex/relay';
-import { keyAddress, platformPqKey, verifyEscrowSignature, verifyPartySignature } from './securex/seats';
+import { keyAddress, platformPqKey, retiredPlatformPqKeys, verifyEscrowSignature, verifyPartySignature } from './securex/seats';
 import { stellarRail, depositKeypair, openDepositAccount, devnetPay, devnetReceiver, trustsAsset, receivesAsset, findByMemo } from './rails/stellar';
 import { dealFeeFor, FEE_BPS_MAX, FEE_BPS_MIN, FEE_KEYS, relayFeeBps, validFeeBps, type FeeKey } from './settings';
 import { DEPOSIT_FEE_BPS, WITHDRAW_FEE_BPS, depositGrossOn, depositNetOn, withdrawNet } from './rails/fees';
@@ -8352,7 +8352,7 @@ async function start() {
     warnIfSignerKeysAreNotIndependent();
     // The hybrid switch, the published verifier and the SettlX seat's post-quantum seed: refused here, before anything
     // is served, rather than at a funding (securex/pq-deal.ts). The messages never carry a secret's value.
-    checkHybridSettings(platformPqKey);
+    checkHybridSettings(platformPqKey, retiredPlatformPqKeys);
     // A rail whose token has fewer than 6 decimals cannot carry mirror amounts, and the EVM rails' conversions
     // assume a 6-decimal mirror token: either refused here, before anything is served.
     const startLog = {
