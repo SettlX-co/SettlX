@@ -152,7 +152,7 @@ export interface SettlementDeps {
   /** The SettlX seat's signature over a payload: ECDSA, or ECDSA plus ML-DSA-65 when hybrid. */
   platformSign: (payload: TypedPayload, hybrid: boolean) => Promise<string>;
   platformPqPublicKey: () => Uint8Array;
-  /** The ML-DSA-65 verifier address SettlX publishes (SECUREX_PQ_VERIFIER); null when hybrid is off. */
+  /** The ML-DSA-65 verifier address SettlX publishes (SECUREX_PQ_VERIFIER), whatever SECUREX_HYBRID says; null when unset. */
   pqVerifier: () => string | null;
   /** The escrow's post-quantum binding is not what SettlX created: the platform alarm (best effort). */
   pqBindingMismatch: (deal: SettlementDeal, reason: 'VERIFIER' | 'KEYS') => Promise<unknown>;

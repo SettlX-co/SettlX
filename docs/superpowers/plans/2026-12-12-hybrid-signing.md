@@ -33,8 +33,10 @@
 - **Sizes.** ML-DSA-65 public key 1,952 bytes; signature 3,309 bytes.
 - **Platform key secret.** The SettlX seat's post-quantum key is the secret `SECUREX_PLATFORM_PQ_SEED` (32 bytes, `0x` hex), listed in `PLATFORM_SECRETS` and read through the secret provider (`secretOrUndefined` in `services/deal-engine/src/secrets.ts`). Never read it from `process.env` directly.
 - **Engine switches.**
-  - `SECUREX_HYBRID=ml-dsa-65` turns hybrid deals on; unset means legacy only.
+  - `SECUREX_HYBRID=ml-dsa-65` turns hybrid deals on for NEW deals; unset means new deals are legacy.
   - When it is on, `SECUREX_PQ_VERIFIER` (the ML-DSA-65 adapter address) is required.
+  - `SECUREX_PQ_VERIFIER` is read whenever it is set, independent of the switch (`pqVerifierSetting`): the funding check and `GET /v1/deals/:id/securex/pq` of a deal already hybrid keep working with the switch off.
+  - The engine refuses to start (`checkHybridSettings`, after the secrets load) on a switch value other than `ml-dsa-65`; on the switch on without a valid `SECUREX_PQ_VERIFIER` or a `SECUREX_PLATFORM_PQ_SEED` that derives; and on a `SECUREX_PQ_VERIFIER` set but not an address. No message carries a secret's value.
   - The web build pins the same address in `VITE_SECUREX_PQ_VERIFIER`.
   - Devnet values: adapter `0x9D1685Acb4e6d61b3804872dda48060DE5DBE7AA`, escrow `0xc82595b42B2fF826615cC614c8877aa81669d283`.
 - **Gas.** `GAS_HYBRID = { gasPrice: 0, gasLimit: 12_000_000 }` for every call carrying a hybrid signature. `GAS_CREATE_HYBRID = { gasPrice: 0, gasLimit: 1_200_000 }`. A hybrid `setRider` gets `gasForRider(n).gasLimit + 5_000_000`. `GAS_CALL` (250,000) stays for legacy calls.
@@ -1769,7 +1771,8 @@ Do not start this task without the user's explicit go in the conversation. It ch
   - Add `SECUREX_HYBRID=ml-dsa-65` and `SECUREX_PQ_VERIFIER=0x9D1685Acb4e6d61b3804872dda48060DE5DBE7AA`.
   - Generate `SECUREX_PLATFORM_PQ_SEED` on the host: `node -e "console.log('0x'+require('crypto').randomBytes(32).toString('hex'))"`, written straight into the secret store the engine's provider reads (the `env` provider means `.env`). Never print it in a transcript.
   - Restart `settlx-deal-engine`.
-  - Check the log for `secrets resolved` with the same missing list as before, minus nothing new.
+  - Check the log for `secrets resolved` with the same missing list as before, minus nothing new. A bad hybrid setting stops the engine at startup with a message naming the setting (never its value).
+  - **Rollback.** Unsetting `SECUREX_HYBRID` (and restarting) stops new hybrid deals only. Deals already hybrid stay hybrid, and they keep working only while `SECUREX_PQ_VERIFIER` and `SECUREX_PLATFORM_PQ_SEED` stay configured: without the verifier their funding is refused, and without the seed the SettlX seat cannot sign in their quorums. Never remove either while a hybrid deal is open.
 
 - [ ] **Step 5: Verify**
   1. Run SettlX `services/securex/scripts/e2e.ts` with `SECUREX_PQ_VERIFIER` set, the way the 2026-12-11 legacy run was made: locally through an SSH tunnel to the node, `tsx` from the pnpm store, the manifest copied from `/var/www/settlx-devnet/devnet.json`. Both the legacy and the hybrid sections must pass. Record the hybrid gas figures.

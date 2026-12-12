@@ -5,7 +5,7 @@ import { returnStuckPayout } from './accounts/returns';
 import { isPublicPurpose, publicWalletReceives } from './rails/public-payouts';
 import { buyerStillFunding as stillFunding, dealDepositProgressRefusal, heldReasonOf, isWaitingForWallet, splitStuckAndHeld } from './rails/public-views';
 import { dealKeyLocked, dealKeyRegistrationRefusal, dealPqRegistrationRefusal } from './deal-key-registration';
-import { hybridSetting } from './securex/pq-deal';
+import { checkHybridSettings, pqVerifierSetting } from './securex/pq-deal';
 import { cancelActor, cancelRefusal, finaliseUnderWay } from './deal-cancel';
 import { recordMilestoneReleased, type MilestoneReleasedDeps } from './milestone-released';
 import {
@@ -32,7 +32,7 @@ import { ethers, keccak256, toUtf8Bytes } from 'ethers';
 import { amountsOf, chainDealId } from './securex/actions';
 import { NONCE } from './securex/nonces';
 import { activateNonceRefusal, expectedRelease, releaseMismatch, releaseNonceSeq } from './securex/relay';
-import { keyAddress, verifyEscrowSignature, verifyPartySignature } from './securex/seats';
+import { keyAddress, platformPqKey, verifyEscrowSignature, verifyPartySignature } from './securex/seats';
 import { stellarRail, depositKeypair, openDepositAccount, devnetPay, devnetReceiver, trustsAsset, receivesAsset, findByMemo } from './rails/stellar';
 import { dealFeeFor, FEE_BPS_MAX, FEE_BPS_MIN, FEE_KEYS, relayFeeBps, validFeeBps, type FeeKey } from './settings';
 import { DEPOSIT_FEE_BPS, WITHDRAW_FEE_BPS, depositGrossOn, depositNetOn, withdrawNet } from './rails/fees';
@@ -7359,7 +7359,8 @@ app.get('/v1/deals/:id/securex/pq', { preHandler: requireAuth }, async (req, rep
   if (!deal) return;
   if (chainOf(deal) !== 'securex') return reply.code(404).send({ error: 'this deal does not settle on SecureX' });
   const pq = await dealPqLive(repo)(deal);
-  return reply.send({ scheme: pq?.scheme ?? null, verifier: pq ? hybridSetting()?.verifier ?? null : null });
+  // The verifier SettlX publishes whatever the switch: a hybrid deal stays hybrid with SECUREX_HYBRID unset.
+  return reply.send({ scheme: pq?.scheme ?? null, verifier: pq ? pqVerifierSetting() : null });
 });
 
 app.get('/v1/deals/:id/securex/sign/:action', { preHandler: requireAuth }, async (req, reply) => {
@@ -8349,6 +8350,9 @@ async function start() {
     );
 
     warnIfSignerKeysAreNotIndependent();
+    // The hybrid switch, the published verifier and the SettlX seat's post-quantum seed: refused here, before anything
+    // is served, rather than at a funding (securex/pq-deal.ts). The messages never carry a secret's value.
+    checkHybridSettings(platformPqKey);
     // A rail whose token has fewer than 6 decimals cannot carry mirror amounts, and the EVM rails' conversions
     // assume a 6-decimal mirror token: either refused here, before anything is served.
     const startLog = {

@@ -8,16 +8,49 @@ import { ethers } from 'ethers';
  */
 export type DealPq = { scheme: 2 } | null;
 
-/** SECUREX_HYBRID=ml-dsa-65 turns hybrid deals on; it needs SECUREX_PQ_VERIFIER, the ML-DSA-65 adapter's address. */
+/**
+ * SECUREX_PQ_VERIFIER, the ML-DSA-65 verifier address SettlX publishes (checksummed), whenever it is set: read
+ * independently of SECUREX_HYBRID, so turning the switch off stops new hybrid deals without blocking the funding and
+ * checks of those already hybrid. Null when unset; throws when it is set but not an address.
+ */
+export function pqVerifierSetting(): string | null {
+  const v = process.env.SECUREX_PQ_VERIFIER?.trim();
+  if (!v) return null;
+  if (!ethers.isAddress(v)) throw new Error('SECUREX_PQ_VERIFIER must be an address: the ML-DSA-65 verifier registered on the escrow');
+  return ethers.getAddress(v);
+}
+
+/**
+ * SECUREX_HYBRID=ml-dsa-65 makes NEW deals hybrid; it needs SECUREX_PQ_VERIFIER, the ML-DSA-65 adapter's address.
+ * It decides new deals only: a deal already hybrid stays hybrid with the switch off (pqVerifierSetting).
+ */
 export function hybridSetting(): { verifier: string } | null {
   const v = process.env.SECUREX_HYBRID?.trim();
   if (!v) return null;
   if (v !== 'ml-dsa-65') throw new Error(`SECUREX_HYBRID must be ml-dsa-65 or unset, not ${v}`);
-  const verifier = process.env.SECUREX_PQ_VERIFIER?.trim();
-  if (!verifier || !ethers.isAddress(verifier)) {
+  let verifier: string | null = null;
+  try { verifier = pqVerifierSetting(); } catch { /* refused below */ }
+  if (!verifier) {
     throw new Error('SECUREX_HYBRID=ml-dsa-65 needs SECUREX_PQ_VERIFIER, the ML-DSA-65 verifier address registered on the escrow');
   }
-  return { verifier: ethers.getAddress(verifier) };
+  return { verifier };
+}
+
+/**
+ * The hybrid settings, checked once at startup (server.ts start, after the secrets are loaded) so a misconfiguration
+ * stops the engine rather than a funding: a switch value other than ml-dsa-65; the switch on without a valid
+ * SECUREX_PQ_VERIFIER, or without a SettlX seat post-quantum key that derives (`platformPqKey`, seats.ts); and a
+ * SECUREX_PQ_VERIFIER set but not an address, whatever the switch. With neither set nothing is required. No message
+ * carries a secret's value.
+ */
+export function checkHybridSettings(platformPqKey: () => unknown): void {
+  pqVerifierSetting();
+  if (!hybridSetting()) return;
+  try {
+    platformPqKey();
+  } catch {
+    throw new Error('SECUREX_HYBRID=ml-dsa-65 needs SECUREX_PLATFORM_PQ_SEED, the SettlX seat\'s post-quantum seed: it is missing or is not 32 bytes of 0x-prefixed hex');
+  }
 }
 
 export interface PqDealDeps {

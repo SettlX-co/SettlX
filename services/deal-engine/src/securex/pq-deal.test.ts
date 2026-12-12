@@ -1,4 +1,4 @@
-import { hybridSetting, securexPqOf, type DealPq, type PqDealDeps } from './pq-deal';
+import { checkHybridSettings, hybridSetting, pqVerifierSetting, securexPqOf, type DealPq, type PqDealDeps } from './pq-deal';
 
 const VERIFIER = '0x9D1685Acb4e6d61b3804872dda48060DE5DBE7AA';
 const pqKey = { crv: 'secp256k1', address: '0x' + '11'.repeat(20), publicKey: '0x02' + '22'.repeat(32), pq: { scheme: 'ML-DSA-65', publicKey: '0x' + 'ab'.repeat(1952) } };
@@ -83,5 +83,68 @@ describe('the deployment switch', () => {
     expect(hybridSetting()).toEqual({ verifier: VERIFIER });
     process.env.SECUREX_HYBRID = 'slh-dsa';
     expect(() => hybridSetting()).toThrow(/ml-dsa-65/);
+  });
+});
+
+describe('the published verifier', () => {
+  afterEach(() => { delete process.env.SECUREX_HYBRID; delete process.env.SECUREX_PQ_VERIFIER; });
+  it('is read whenever it is set, switch or not, checksummed; an in-flight hybrid deal is funded after the switch is off', () => {
+    expect(pqVerifierSetting()).toBeNull();
+    process.env.SECUREX_PQ_VERIFIER = VERIFIER.toLowerCase();
+    expect(hybridSetting()).toBeNull();
+    expect(pqVerifierSetting()).toBe(VERIFIER);
+    process.env.SECUREX_PQ_VERIFIER = '0x1234';
+    expect(() => pqVerifierSetting()).toThrow(/SECUREX_PQ_VERIFIER/);
+  });
+});
+
+describe('the hybrid settings, checked at startup', () => {
+  const SEED_ERROR = 'SECUREX_PLATFORM_PQ_SEED must be 32 bytes of 0x-prefixed hex';
+  const okKey = () => ({ publicKey: new Uint8Array(1952) });
+  const badKey = (msg: string) => () => { throw new Error(msg); };
+  afterEach(() => { delete process.env.SECUREX_HYBRID; delete process.env.SECUREX_PQ_VERIFIER; });
+
+  it('requires nothing new with the switch unset, and does not ask for the seat key', () => {
+    const asked = jest.fn(badKey('not set'));
+    expect(() => checkHybridSettings(asked)).not.toThrow();
+    expect(asked).not.toHaveBeenCalled();
+  });
+
+  it('refuses a switch value other than ml-dsa-65', () => {
+    process.env.SECUREX_HYBRID = 'slh-dsa';
+    process.env.SECUREX_PQ_VERIFIER = VERIFIER;
+    expect(() => checkHybridSettings(okKey)).toThrow(/SECUREX_HYBRID must be ml-dsa-65/);
+  });
+
+  it('refuses the switch on without a valid verifier', () => {
+    process.env.SECUREX_HYBRID = 'ml-dsa-65';
+    expect(() => checkHybridSettings(okKey)).toThrow(/SECUREX_PQ_VERIFIER/);
+    process.env.SECUREX_PQ_VERIFIER = '0x' + '12'.repeat(19);
+    expect(() => checkHybridSettings(okKey)).toThrow(/SECUREX_PQ_VERIFIER/);
+  });
+
+  it('refuses a verifier that is set but not an address, switch or not', () => {
+    process.env.SECUREX_PQ_VERIFIER = 'not-an-address';
+    expect(() => checkHybridSettings(okKey)).toThrow(/SECUREX_PQ_VERIFIER/);
+  });
+
+  it("refuses the switch on without the SettlX seat's post-quantum seed, or with a malformed one, never echoing it", () => {
+    process.env.SECUREX_HYBRID = 'ml-dsa-65';
+    process.env.SECUREX_PQ_VERIFIER = VERIFIER;
+    const secret = '0x' + 'zz'.repeat(32);
+    for (const thrown of ['SECUREX_PLATFORM_PQ_SEED is not set', `${SEED_ERROR} ${secret}`]) {
+      let msg = '';
+      try { checkHybridSettings(badKey(thrown)); } catch (e: any) { msg = e.message; expect(e.cause).toBeUndefined(); }
+      expect(msg).toMatch(/SECUREX_PLATFORM_PQ_SEED/);
+      expect(msg).not.toContain('zz');
+    }
+  });
+
+  it('passes with the switch on, a valid verifier and a seat key that derives', () => {
+    process.env.SECUREX_HYBRID = 'ml-dsa-65';
+    process.env.SECUREX_PQ_VERIFIER = VERIFIER.toLowerCase();
+    const asked = jest.fn(okKey);
+    expect(() => checkHybridSettings(asked)).not.toThrow();
+    expect(asked).toHaveBeenCalledTimes(1);
   });
 });
