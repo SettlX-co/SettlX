@@ -1749,7 +1749,7 @@ Do not start this task without the user's explicit go in the conversation. It ch
 
 - [ ] **Step 1: Confirm with the user**, naming:
   - the engine restart;
-  - the new secret `SECUREX_PLATFORM_PQ_SEED`, generated on the host and never copied off it;
+  - the new secret `SECUREX_PLATFORM_PQ_SEED`, generated on the host and never copied off it, and its backup and escrow policy: the same as `SECUREX_PLATFORM_KEY`'s, decided before the seed is generated (losing it takes the SettlX seat out of every hybrid quorum; see Residual risks);
   - the web rebuild;
   - that devnet deals created after the switch are hybrid and use the unaudited verifier.
 
@@ -1797,3 +1797,10 @@ Each of these is stated so it is a decision, not a surprise:
 - **The own-seat check trusts the RPC proxy.** The browser reads the chain through the engine's RPC proxy, so the check catches wrong registrations and bugs, not an engine that lies about chain state.
 - **A lost vault secret still strands funds after the deadline.** Recovering the per-deal post-quantum key relies on vault recovery, exactly like the ECDSA deal key: both come from the same vault secret. A lost vault secret loses both. Spec item 5's warning stands as written.
 - **The verifiers are unaudited.** That holds until the audit in section 10, step 5 of the spike report. Devnet only.
+- **Losing the SettlX seat's post-quantum seed.**
+  - If `SECUREX_PLATFORM_PQ_SEED` is lost, the SettlX seat leaves every hybrid quorum, including the "platform + counterparty refund before the deadline" path.
+  - It needs the same backup and escrow policy as `SECUREX_PLATFORM_KEY`.
+  - Task 9 must not generate it without that policy decided.
+- **Downgrade.**
+  - The browser cannot tell that a deal should have been hybrid. A compromised engine could decide legacy and call `create`.
+  - Later mitigations: close legacy creation on the escrow once SettlX is fully hybrid, or a "hybrid required" build flag after cutover.
