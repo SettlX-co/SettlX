@@ -44,14 +44,16 @@
  */
 
 import { ethers } from 'ethers';
-import { ESCROW_ABI, makeProvider } from '@settlx/securex';
 import {
-  isEscrowPayload, mlDsa65FromSeed, pqBindingProblem, pqSeedFromVault, signHybrid, signPqProof, type PqKeyPair,
+  pqSeedFromVault,
   accountSalt, dealKeyFromVault, dealSalt, signPayload as signWith, toHex,
   toRegisteredKey, stellarSeedFromVault, ed25519PublicKeyFromSeed,
   encodeEd25519PublicKey,
   type DealIdentity, type Ed25519RegisteredKey, type RegisteredKey,
 } from '@settlx/shared';
+// The post-quantum code (ML-DSA, the escrow client) is loaded on demand, only for a hybrid deal: it is large and
+// would otherwise sit in the first-load bundle.
+import type { PqKeyPair } from '@settlx/shared/pq';
 import { api } from './api';
 import { RPC_URL } from './securex-rpc';
 
@@ -95,6 +97,7 @@ async function pqKeyFor(dealId: string): Promise<PqKeyPair> {
   const hit = pqKeys.get(dealId);
   if (hit) return hit;
   const seed = await pqSeedFromVault(vault, dealSalt(dealId));
+  const { mlDsa65FromSeed } = await import('@settlx/shared/pq');
   const key = mlDsa65FromSeed(seed);
   seed.fill(0);
   pqKeys.set(dealId, key);
@@ -115,6 +118,15 @@ async function dealPq(dealId: string) {
  * The on-chain id is keccak256 of the row's uuid, as the engine's chainDealId derives it.
  */
 async function checkOwnSeat(dealId: string, domain: ethers.TypedDataDomain, myAddress: string, key: PqKeyPair) {
+  // The build's pin, not the server's `verifier` field, is authoritative. No valid pin: this build cannot check, so it
+  // does not sign (fail closed; a missing pin must not mean "accept any verifier").
+  const pin = import.meta.env.VITE_SECUREX_PQ_VERIFIER as string | undefined;
+  if (!pin || !ethers.isAddress(pin)) {
+    throw new PqBindingError('this app build cannot check post-quantum deals; contact SettlX');
+  }
+  const [{ ESCROW_ABI, makeProvider }, { pqBindingProblem }] = await Promise.all([
+    import('@settlx/securex'), import('@settlx/shared/pq'),
+  ]);
   const provider = makeProvider(RPC_URL, Number(domain.chainId));
   try {
     const escrow = new ethers.Contract(String(domain.verifyingContract), ESCROW_ABI as unknown as string[], provider);
@@ -128,7 +140,7 @@ async function checkOwnSeat(dealId: string, domain: ethers.TypedDataDomain, myAd
     const problem = pqBindingProblem({
       binding: { verifier, commitments: [...commitments] as [string, string, string] }, seat,
       ownPqPublicKey: key.publicKey,
-      expectedVerifier: import.meta.env.VITE_SECUREX_PQ_VERIFIER as string | undefined,
+      expectedVerifier: pin,
     });
     if (problem) throw new PqBindingError(problem);
   } finally {
@@ -245,6 +257,7 @@ export async function stellarIdentity(dealId: string): Promise<Ed25519Registered
 export async function registrationFor(dealId: string): Promise<{ publicKeyJwk: RegisteredKey; pqProof: string }> {
   const identity = await dealIdentity(dealId);
   const key = await pqKeyFor(dealId);
+  const { signPqProof } = await import('@settlx/shared/pq');
   return { publicKeyJwk: toRegisteredKey(identity, key.publicKey), pqProof: signPqProof(key, dealId, identity.address) };
 }
 
@@ -287,12 +300,30 @@ export async function signTypedDataForDeal(
 ): Promise<string> {
   const { wallet } = await identityFor(dealSalt(dealId));
   const payload = { domain, types, value };
-  // A hybrid deal's escrow messages carry both halves; permits and everything else stay ECDSA.
-  if (isEscrowPayload(payload) && (await dealPq(dealId)).scheme === 2) {
+  // A hybrid deal's escrow messages carry both halves; permits and everything else stay ECDSA. (Same test as
+  // isEscrowPayload in shared/pq, inlined so the check does not load the post-quantum code.) A failed pq lookup
+  // throws: there is no "legacy on 404" here.
+  if (domain.name === 'DealEscrow' && (await dealPq(dealId)).scheme === 2) {
     const key = await pqKeyFor(dealId);
     await checkOwnSeat(dealId, domain, wallet.address, key);
-    return signHybrid(wallet, payload, key);
+    const { signHybrid } = await import('@settlx/shared/pq');
+    return signHybrid(wallet, payload as any, key);
   }
+  return wallet.signTypedData(domain, types, value);
+}
+
+/**
+ * ECDSA-only EIP-712 signing, never hybrid, with the same key derivation as `signTypedDataForDeal`.
+ * For the devnet demo page (SecurexSettlement.tsx) ONLY, whose synthetic deal ids are not engine deals. It must not
+ * be used for application deals: those go through `signTypedDataForDeal`.
+ */
+export async function signTypedDataLegacyForDeal(
+  dealId: string,
+  domain: ethers.TypedDataDomain,
+  types: Record<string, Array<{ name: string; type: string }>>,
+  value: Record<string, unknown>,
+): Promise<string> {
+  const { wallet } = await identityFor(dealSalt(dealId));
   return wallet.signTypedData(domain, types, value);
 }
 

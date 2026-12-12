@@ -18,5 +18,16 @@
     "@noble/post-quantum": "0.7.1",
     "ethers": "^6.17.0",
     "@securex/core": "link:../../../private blockchain/packages/core"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./pq": {
+      "types": "./dist/pq.d.ts",
+      "default": "./dist/pq.js"
+    },
+    "./package.json": "./package.json"
   }
 }

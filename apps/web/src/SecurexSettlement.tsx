@@ -9,7 +9,7 @@ import { EscrowLookup } from './EscrowLookup';
 import { relayRefusal } from './relay-refusal';
 import { useSession } from './session';
 import { RPC_URL } from './securex-rpc';
-import { dealIdentity, dealWallet, isUnlocked, signTypedDataForDeal } from './signing';
+import { dealIdentity, dealWallet, isUnlocked, signTypedDataLegacyForDeal } from './signing';
 
 /**
  * A settlement on SecureX, shown from all three sides at once.
@@ -258,11 +258,11 @@ function Walkthrough() {
       const ACTIVATE = { Activate: [{ name: 'dealId', type: 'bytes32' }, { name: 'nonce', type: 'uint256' }] };
 
       setPhase('awaiting-buyer');
-      const buyerSig = await signTypedDataForDeal(`${session}:buyer`, domain, ACTIVATE, { dealId: id, nonce: 1n });
+      const buyerSig = await signTypedDataLegacyForDeal(`${session}:buyer`, domain, ACTIVATE, { dealId: id, nonce: 1n });
       note('buyer', 'Approved', 'A typed-data signature, sent to the platform. No transaction, no fee, no wallet prompt.');
 
       setPhase('awaiting-seller');
-      const sellerSig = await signTypedDataForDeal(`${session}:seller`, domain, ACTIVATE, { dealId: id, nonce: 1n });
+      const sellerSig = await signTypedDataLegacyForDeal(`${session}:seller`, domain, ACTIVATE, { dealId: id, nonce: 1n });
       note('seller', 'Approved', 'The same, from the seller\u2019s own key.');
 
       setPhase('activating');
@@ -291,7 +291,7 @@ function Walkthrough() {
         { name: 'amount', type: 'uint256' }, { name: 'nonce', type: 'uint256' },
       ] };
       const relValue = { dealId: id, to: sellerId.address, amount: total, nonce: RELEASE_NONCE };
-      const sellerRelease = await signTypedDataForDeal(`${session}:seller`, domain, RELEASE, relValue);
+      const sellerRelease = await signTypedDataLegacyForDeal(`${session}:seller`, domain, RELEASE, relValue);
       const platformRelease = await platform.signTypedData(domain, RELEASE, relValue);
 
       // One signature refused, on this deal, with this signature, a moment
