@@ -376,6 +376,24 @@ async function main() {
     const act = await sx.activateDigest(hId, 1n);
     const actTx = await sx.activateDeal(hId, 1n, [await signHybrid(hb, act as any, bPq), await signHybrid(hs, act as any, sPq)]);
     const rel = await sx.releaseDigest(hId, hs.address, hTotal, 2n);
+    // Bare ECDSA from the same two seats, on the same release, while the deal is Active: nothing else is wrong with
+    // it, so the refusal must be the signature check's ("hybrid signature required", DealEscrow._signer), not a
+    // state or nonce one. Asked with eth_call; nothing is sent.
+    const hEscrow = new ethers.Contract(
+      sx.escrowAddress,
+      ['function release(bytes32 dealId, address to, uint256 amount, uint256 nonce, bytes[] sigs)'],
+      provider,
+    );
+    let bareReason = 'the escrow accepted it';
+    try {
+      await hEscrow.release.staticCall(hId, hs.address, hTotal, 2n, [
+        await hp.signTypedData(rel.domain, rel.types as any, rel.value),
+        await hs.signTypedData(rel.domain, rel.types as any, rel.value),
+      ]);
+    } catch (e: any) {
+      bareReason = String(e?.reason ?? e?.shortMessage ?? e?.message ?? e);
+    }
+    check('a bare ECDSA quorum is refused on a hybrid deal, by the signature check', /hybrid signature required/.test(bareReason), bareReason);
     const relTx = await sx.releaseTo(hId, hs.address, hTotal, 2n, [await signHybrid(hp, rel as any, pPq), await signHybrid(hs, rel as any, sPq)]);
     check('the hybrid deal settles on hybrid signatures', (await sx.readDeal(hId)).state === 'Settled');
     for (const [what, h] of [['activate', actTx.txHash], ['release', relTx.txHash]] as const) {
@@ -383,10 +401,6 @@ async function main() {
       console.log(`  gas  hybrid ${what}: ${rc?.gasUsed}`);
       check(`hybrid ${what} fits the 12M class`, !!rc && rc.gasUsed < 12_000_000n);
     }
-    let bareRefused = false;
-    try { await sx.refundDeal(hId, 900n, [await hb.signTypedData(act.domain, act.types as any, act.value), await hs.signTypedData(act.domain, act.types as any, act.value)]); }
-    catch { bareRefused = true; }
-    check('a bare ECDSA quorum is refused on a hybrid deal', bareRefused);
   }
 
   provider.destroy();
