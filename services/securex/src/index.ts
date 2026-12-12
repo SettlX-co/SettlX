@@ -30,7 +30,7 @@
 
 export { connect, type Securex, type SecurexConfig } from './escrow';
 export type { CreateArgs, DealState, DealStateName } from './escrow';
-export { makeProvider, awaitReceipt, ZERO_GAS, GAS_PURGE, gasForRider, GAS_HYBRID, GAS_CREATE_HYBRID, isHybridSignature } from './provider';
+export { makeProvider, awaitReceipt, ZERO_GAS, GAS_PURGE, gasForRider, GAS_HYBRID, GAS_CREATE_HYBRID, gasForSignatures, isHybridSignature } from './provider';
 // What a guaranty-fund charge took, read from its transaction: the escrow's events carry no amounts.
 export { findCharge, type FoundCharge, type ChargeReader } from './charges';
 export { ESCROW_ABI, ERC20_ABI, ISSUER_ABI } from './abi';

@@ -1,7 +1,7 @@
 import 'dotenv/config';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { ethers } from 'ethers';
-import type { EscrowOp } from '@settlx/securex';
+import { gasForSignatures, type EscrowOp } from '@settlx/securex';
 import { API, Session, dealWallet, operatorSession, registerKey, signEscrow, signStep } from './securex/e2e-helpers';
 import { DealRepository } from './deal.repository';
 import { securex } from './securex.service';
@@ -279,7 +279,8 @@ async function sendOutside(fn: 'release' | 'chargeBuffer', id: string, to: strin
   const provider = new ethers.JsonRpcProvider(process.env.SECUREX_RPC);
   const carrier = ethers.Wallet.createRandom().connect(provider);
   const escrow = new ethers.Contract(securex()!.escrow, PARTY_SENDS, carrier);
-  const tx = await escrow[fn](chainDealId(id), to, amount, nonce, sigs, { gasPrice: 0, gasLimit: 250_000 });
+  // A hybrid deal's signatures each carry an ML-DSA-65 half, verified on chain: far more gas than 250k.
+  const tx = await escrow[fn](chainDealId(id), to, amount, nonce, sigs, gasForSignatures({ gasPrice: 0, gasLimit: 250_000 }, sigs));
   const receipt = await tx.wait();
   if (receipt?.status !== 1) throw new Error(`${fn} was not mined OK: ${tx.hash}`);
   return tx.hash;
