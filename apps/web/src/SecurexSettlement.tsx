@@ -8,6 +8,7 @@ import { useTranslation } from 'react-i18next';
 import { EscrowLookup } from './EscrowLookup';
 import { relayRefusal } from './relay-refusal';
 import { useSession } from './session';
+import { RPC_URL } from './securex-rpc';
 import { dealIdentity, dealWallet, isUnlocked, signTypedDataForDeal } from './signing';
 
 /**
@@ -47,21 +48,6 @@ import { dealIdentity, dealWallet, isUnlocked, signTypedDataForDeal } from './si
  */
 
 const MANIFEST_URL = import.meta.env.VITE_SECUREX_MANIFEST ?? '/devnet.json';
-
-/**
- * Absolute, because ethers will not take a path.
- *
- * `fetch('/rpc')` is fine and `new JsonRpcProvider('/rpc')` is not: ethers
- * parses the string for a scheme and rejects it with "unsupported protocol
- * /rpc" -- which arrives at the first chain call, long after the page has
- * loaded and looked healthy. Resolving against the page's own origin keeps
- * the deployment untouched (still same-origin, still behind the same proxy)
- * and gives ethers the URL it needs.
- */
-const RPC_URL = new URL(
-  import.meta.env.VITE_SECUREX_RPC ?? `${import.meta.env.VITE_API_BASE ?? 'http://localhost:3000'}/v1/securex/rpc`,
-  window.location.origin,
-).toString();
 
 interface Manifest {
   chainId: number;

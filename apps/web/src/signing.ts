@@ -44,12 +44,16 @@
  */
 
 import { ethers } from 'ethers';
+import { ESCROW_ABI, makeProvider } from '@settlx/securex';
 import {
+  isEscrowPayload, mlDsa65FromSeed, pqBindingProblem, pqSeedFromVault, signHybrid, signPqProof, type PqKeyPair,
   accountSalt, dealKeyFromVault, dealSalt, signPayload as signWith, toHex,
   toRegisteredKey, stellarSeedFromVault, ed25519PublicKeyFromSeed,
   encodeEd25519PublicKey,
   type DealIdentity, type Ed25519RegisteredKey, type RegisteredKey,
 } from '@settlx/shared';
+import { api } from './api';
+import { RPC_URL } from './securex-rpc';
 
 /**
  * The vault secret, for as long as the tab is unlocked.
@@ -70,6 +74,68 @@ export class LockedError extends Error {
   }
 }
 
+/** The escrow holds another post-quantum key or verifier for this deal than this browser's: nothing is signed. */
+export class PqBindingError extends Error {
+  constructor(message: string) { super(message); this.name = 'PqBindingError'; }
+}
+
+/** Post-quantum keys by deal, zeroed on lock() like the vault. */
+const pqKeys = new Map<string, PqKeyPair>();
+/** Whether each deal is hybrid, as the server said this session. */
+const pqOfDeal = new Map<string, { scheme: 2 | null; verifier: string | null }>();
+
+function clearPq(): void {
+  for (const k of pqKeys.values()) k.secretKey.fill(0);
+  pqKeys.clear();
+  pqOfDeal.clear();
+}
+
+async function pqKeyFor(dealId: string): Promise<PqKeyPair> {
+  if (vault === null) throw new LockedError();
+  const hit = pqKeys.get(dealId);
+  if (hit) return hit;
+  const seed = await pqSeedFromVault(vault, dealSalt(dealId));
+  const key = mlDsa65FromSeed(seed);
+  seed.fill(0);
+  pqKeys.set(dealId, key);
+  return key;
+}
+
+async function dealPq(dealId: string) {
+  let pq = pqOfDeal.get(dealId);
+  if (!pq) { pq = await api.securexPq(dealId); pqOfDeal.set(dealId, pq); }
+  return pq;
+}
+
+/**
+ * The own-seat check (spec item 5): before signing on a deal that exists on chain, the escrow must name the verifier
+ * this build publishes and hold this browser's post-quantum key in its own seat. Skipped while the deal is not on
+ * chain yet (the activation signed before the escrow exists): the engine checks the binding before funding then.
+ * Read through the deployment's RPC proxy, so it catches a wrong registration or a bug, not a lying engine.
+ * The on-chain id is keccak256 of the row's uuid, as the engine's chainDealId derives it.
+ */
+async function checkOwnSeat(dealId: string, domain: ethers.TypedDataDomain, myAddress: string, key: PqKeyPair) {
+  const provider = makeProvider(RPC_URL, Number(domain.chainId));
+  try {
+    const escrow = new ethers.Contract(String(domain.verifyingContract), ESCROW_ABI as unknown as string[], provider);
+    const id = ethers.keccak256(ethers.toUtf8Bytes(dealId));
+    const d = await escrow.getDeal(id);
+    if (Number(d.state) === 0) return;
+    const seat = d.buyer.toLowerCase() === myAddress.toLowerCase() ? 'BUYER'
+      : d.seller.toLowerCase() === myAddress.toLowerCase() ? 'SELLER' : null;
+    if (!seat) throw new PqBindingError('this deal on the escrow does not name your deal address');
+    const [verifier, commitments] = await escrow.pqBindingOf(id);
+    const problem = pqBindingProblem({
+      binding: { verifier, commitments: [...commitments] as [string, string, string] }, seat,
+      ownPqPublicKey: key.publicKey,
+      expectedVerifier: import.meta.env.VITE_SECUREX_PQ_VERIFIER as string | undefined,
+    });
+    if (problem) throw new PqBindingError(problem);
+  } finally {
+    provider.destroy();
+  }
+}
+
 /**
  * Hold an opened vault secret for this tab.
  *
@@ -83,6 +149,7 @@ export function useVault(secret: Uint8Array): void {
   }
   if (vault) vault.fill(0);
   cache.clear();
+  clearPq();
   vault = Uint8Array.from(secret);
 }
 
@@ -91,6 +158,7 @@ export function lock(): void {
   if (vault) vault.fill(0);
   vault = null;
   cache.clear();
+  clearPq();
 }
 
 export function isUnlocked(): boolean {
@@ -173,9 +241,11 @@ export async function stellarIdentity(dealId: string): Promise<Ed25519Registered
   }
 }
 
-/** The body for `POST /v1/signing-keys`. */
-export async function registrationFor(dealId: string): Promise<RegisteredKey> {
-  return toRegisteredKey(await dealIdentity(dealId));
+/** The body for `POST /v1/signing-keys`: both keys, and the proof that this browser holds the post-quantum one. */
+export async function registrationFor(dealId: string): Promise<{ publicKeyJwk: RegisteredKey; pqProof: string }> {
+  const identity = await dealIdentity(dealId);
+  const key = await pqKeyFor(dealId);
+  return { publicKeyJwk: toRegisteredKey(identity, key.publicKey), pqProof: signPqProof(key, dealId, identity.address) };
 }
 
 /**
@@ -216,6 +286,13 @@ export async function signTypedDataForDeal(
   value: Record<string, unknown>,
 ): Promise<string> {
   const { wallet } = await identityFor(dealSalt(dealId));
+  const payload = { domain, types, value };
+  // A hybrid deal's escrow messages carry both halves; permits and everything else stay ECDSA.
+  if (isEscrowPayload(payload) && (await dealPq(dealId)).scheme === 2) {
+    const key = await pqKeyFor(dealId);
+    await checkOwnSeat(dealId, domain, wallet.address, key);
+    return signHybrid(wallet, payload, key);
+  }
   return wallet.signTypedData(domain, types, value);
 }
 
