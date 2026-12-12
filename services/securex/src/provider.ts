@@ -73,6 +73,24 @@ export const gasForRider = (entries: number) => {
   return { ...ZERO_GAS, gasLimit: 200_000 + 60_000 * entries };
 };
 
+/**
+ * A call carrying a hybrid signature (ECDSA + ML-DSA-65) verifies a post-quantum signature on chain: 4.72M gas
+ * worst case each (the chain repo's measurement), about 7.4M for a typical two-signer call. One class for all of them.
+ */
+export const GAS_HYBRID = { ...ZERO_GAS, gasLimit: 12_000_000 };
+/** createHybrid: create plus the verifier snapshot and three seat commitments. */
+export const GAS_CREATE_HYBRID = { ...ZERO_GAS, gasLimit: 1_200_000 };
+
+/** Longer than a bare 65-byte ECDSA signature: a hybrid one. */
+export const isHybridSignature = (sig: string) => ethers.dataLength(sig) > 65;
+
+/** `base` for ECDSA-only signatures, GAS_HYBRID as soon as one of them is hybrid. */
+export const gasForSignatures = (base: { gasPrice: 0; gasLimit: number }, sigs: string[]) =>
+  (sigs.some(isHybridSignature) ? GAS_HYBRID : base);
+
+/** A hybrid setRider: the rider's own gas plus one post-quantum verify (the seller's ApproveRider). */
+export const gasForHybridRider = (entries: number) => ({ ...ZERO_GAS, gasLimit: gasForRider(entries).gasLimit + 5_000_000 });
+
 
 /**
  * Wait for a receipt by ASKING for it, not by waiting to be told.

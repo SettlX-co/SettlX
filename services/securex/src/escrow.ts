@@ -1,7 +1,7 @@
 import { ethers } from 'ethers';
 import { ERC20_ABI, ESCROW_ABI } from './abi';
 import { findCharge, type FoundCharge } from './charges';
-import { GAS_CALL, GAS_CREATE, GAS_PURGE, gasForRider, makeProvider, awaitReceipt as sharedAwaitReceipt } from './provider';
+import { GAS_CALL, GAS_CREATE, GAS_CREATE_HYBRID, GAS_PURGE, gasForHybridRider, gasForRider, gasForSignatures, isHybridSignature, makeProvider, awaitReceipt as sharedAwaitReceipt } from './provider';
 import {
   activatePayload, releasePayload, refundPayload, chargeBufferPayload, permitPayload, destroyPayload, topUpBufferPayload, riderPayload, assertRiderTable, ESCROW_OP, type EscrowOp,
   type TypedPayload,
@@ -87,6 +87,11 @@ export interface CreateArgs {
   contentHash: string;
   commitments: [string, string, string];
   content: Uint8Array;
+  /**
+   * A hybrid deal (DealEscrow.createHybrid): ML-DSA-65 (scheme 2) and keccak256 of each seat's post-quantum public
+   * key, [buyer, seller, platform]. Absent for a legacy deal.
+   */
+  pq?: { scheme: 2; commitments: [string, string, string] };
 }
 
 export interface SecurexConfig {
@@ -213,6 +218,8 @@ export interface Securex {
   /** Commit a deal's rider (registrar), on the seller's ApproveRider signature. */
   setRider(dealId: string, payee: string, nonces: bigint[], amounts: bigint[], nonce: bigint, sig: string): Promise<{ txHash: string }>;
   /** The deal's rider: payee zero when none was set. */
+  /** DealEscrow.pqBindingOf: the verifier (zero on a legacy deal) and the seat commitments. */
+  pqBindingOf(dealId: string): Promise<{ verifier: string; commitments: [string, string, string] }>;
   riderOf(dealId: string): Promise<{ payee: string; outstanding: bigint; nonces: bigint[]; amounts: bigint[] }>;
   /** The carve-out committed under a release nonce (0 when none); still readable once paid, until the purge. */
   carveOut(dealId: string, nonce: bigint): Promise<bigint>;
@@ -417,13 +424,17 @@ function bind(cfg: SecurexConfig, provider: ethers.JsonRpcProvider, registrar: e
     withToken: (t) => bind({ ...cfg, token: t }, provider, registrar),
 
     createDeal: (a) =>
-      send(() =>
-        escrow.create(
+      send(() => (a.pq
+        ? escrow.createHybrid(
+          a.dealId, a.buyer, a.seller, a.platform, cfg.token,
+          a.total, a.buffer, a.fee, a.deadline, a.contentHash, a.commitments, a.content,
+          a.pq.scheme, a.pq.commitments, GAS_CREATE_HYBRID,
+        )
+        : escrow.create(
           a.dealId, a.buyer, a.seller, a.platform, cfg.token,
           a.total, a.buffer, a.fee, a.deadline, a.contentHash, a.commitments, a.content,
           GAS_CREATE,
-        ) as Promise<ethers.ContractTransactionResponse>,
-      ),
+        )) as Promise<ethers.ContractTransactionResponse>),
 
     /**
      * `fund` moves the buyer's tokens, so it must be sent by whoever holds
@@ -489,7 +500,7 @@ function bind(cfg: SecurexConfig, provider: ethers.JsonRpcProvider, registrar: e
 
     chargeBuffer: (dealId, to, amount, nonce, sigs) =>
       send(() =>
-        escrow.chargeBuffer(dealId, to, amount, nonce, sigs, GAS_CALL) as Promise<ethers.ContractTransactionResponse>,
+        escrow.chargeBuffer(dealId, to, amount, nonce, sigs, gasForSignatures(GAS_CALL, sigs)) as Promise<ethers.ContractTransactionResponse>,
       ),
 
     permitAndTopUp: async (dealId, owner, amount, permitDeadline, permitSignature, nonce, topUpSignature) => {
@@ -506,18 +517,18 @@ function bind(cfg: SecurexConfig, provider: ethers.JsonRpcProvider, registrar: e
         ) as Promise<ethers.ContractTransactionResponse>,
       );
       return send(() =>
-        escrow.topUpBuffer(dealId, amount, nonce, topUpSignature, GAS_CALL) as Promise<ethers.ContractTransactionResponse>,
+        escrow.topUpBuffer(dealId, amount, nonce, topUpSignature, gasForSignatures(GAS_CALL, [topUpSignature])) as Promise<ethers.ContractTransactionResponse>,
       );
     },
 
     refundDeal: (dealId, nonce, sigs) =>
-      send(() => escrow.refund(dealId, nonce, sigs, GAS_CALL) as Promise<ethers.ContractTransactionResponse>),
+      send(() => escrow.refund(dealId, nonce, sigs, gasForSignatures(GAS_CALL, sigs)) as Promise<ethers.ContractTransactionResponse>),
 
     cancelDeal: (dealId) =>
       send(() => escrow.cancel(dealId, GAS_CALL) as Promise<ethers.ContractTransactionResponse>),
 
     attestShareDestroyed: (dealId, nonce, signature) =>
-      send(() => escrow.attestShareDestroyed(dealId, nonce, signature, GAS_CALL) as Promise<ethers.ContractTransactionResponse>),
+      send(() => escrow.attestShareDestroyed(dealId, nonce, signature, gasForSignatures(GAS_CALL, [signature])) as Promise<ethers.ContractTransactionResponse>),
 
     purgeDeal: (dealId) =>
       send(() => escrow.purge(dealId, GAS_PURGE) as Promise<ethers.ContractTransactionResponse>),
@@ -561,11 +572,11 @@ function bind(cfg: SecurexConfig, provider: ethers.JsonRpcProvider, registrar: e
     backing: async (origin) => (await issuerContract().backing(cfg.token, origin)) as bigint,
 
     activateDeal: (dealId, nonce, sigs) =>
-      send(() => escrow.activate(dealId, nonce, sigs, GAS_CALL) as Promise<ethers.ContractTransactionResponse>),
+      send(() => escrow.activate(dealId, nonce, sigs, gasForSignatures(GAS_CALL, sigs)) as Promise<ethers.ContractTransactionResponse>),
 
     releaseTo: (dealId, to, amount, nonce, sigs) =>
       send(() =>
-        escrow.release(dealId, to, amount, nonce, sigs, GAS_CALL) as Promise<ethers.ContractTransactionResponse>,
+        escrow.release(dealId, to, amount, nonce, sigs, gasForSignatures(GAS_CALL, sigs)) as Promise<ethers.ContractTransactionResponse>,
       ),
 
     readDeal: (dealId) => readDealVia(escrow, dealId),
@@ -597,7 +608,12 @@ function bind(cfg: SecurexConfig, provider: ethers.JsonRpcProvider, registrar: e
     // The escrow refuses these tables too; refused here, one never costs a transaction.
     setRider: async (dealId, payee, nonces, amounts, nonce, sig) => {
       assertRiderTable(payee, nonces, amounts);
-      return send(() => escrow.setRider(dealId, payee, nonces, amounts, nonce, sig, gasForRider(nonces.length)) as Promise<ethers.ContractTransactionResponse>);
+      return send(() => escrow.setRider(dealId, payee, nonces, amounts, nonce, sig, isHybridSignature(sig) ? gasForHybridRider(nonces.length) : gasForRider(nonces.length)) as Promise<ethers.ContractTransactionResponse>);
+    },
+
+    pqBindingOf: async (dealId) => {
+      const r = await escrow.pqBindingOf(dealId);
+      return { verifier: r[0] as string, commitments: [...r[1]].map(String) as [string, string, string] };
     },
 
     riderOf: async (dealId) => {
