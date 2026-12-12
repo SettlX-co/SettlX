@@ -133,7 +133,7 @@ describe("a deal's post-quantum decision", () => {
     expect(c.sql).toBe(`jsonb_set(COALESCE("deals"."context", '{}'::jsonb), '{securexPq}', $1::jsonb)`);
     expect(c.params).toEqual([JSON.stringify({ scheme: 2 })]);
     expect(text(writes[0].where)).toEqual({
-      sql: `("deals"."id" = $1 and NOT (COALESCE("deals"."context", '{}'::jsonb) ? 'securexPq'))`, params: ['d1'],
+      sql: `("deals"."id" = $1 and "deals"."erased_at" is null and NOT (COALESCE("deals"."context", '{}'::jsonb) ? 'securexPq'))`, params: ['d1'],
     });
   });
 
@@ -148,6 +148,12 @@ describe("a deal's post-quantum decision", () => {
     expect(await repo.setSecurexPqOnce('d1', { scheme: 2 })).toBeNull();
     selectResults.push([{ context: { securexPq: { scheme: 2 } } }]);
     expect(await repo.setSecurexPqOnce('d1', null)).toEqual({ scheme: 2 });
+  });
+
+  it('never stores a decision in an erased deal and answers legacy for it', async () => {
+    selectResults.push([{ context: {}, erasedAt: new Date() }]);
+    expect(await repo.setSecurexPqOnce('d1', { scheme: 2 })).toBeNull();
+    expect(text(writes[0].where).sql).toContain('"deals"."erased_at" is null');
   });
 
   it('throws when the deal is gone or holds no decision after the write', async () => {

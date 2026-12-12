@@ -329,6 +329,10 @@ export async function signTypedDataForDeal(
   types: Record<string, Array<{ name: string; type: string }>>,
   value: Record<string, unknown>,
 ): Promise<string> {
+  // Both halves of a hybrid signature come from one vault: a vault switched or locked between the ECDSA key and the
+  // post-quantum key would otherwise pair two vaults' keys in one signature.
+  const v = vault;
+  const at = epoch;
   const { wallet } = await identityFor(dealSalt(dealId));
   const payload = { domain, types, value };
   // A hybrid deal's escrow messages carry both halves; permits and everything else stay ECDSA. (Same test as
@@ -338,6 +342,7 @@ export async function signTypedDataForDeal(
     const key = await pqKeyFor(dealId);
     await checkOwnSeat(dealId, domain, wallet.address, key);
     const { signHybrid } = await import('@settlx/shared/pq');
+    if (epoch !== at || vault !== v) throw new LockedError();
     return signHybrid(wallet, payload as any, key);
   }
   return wallet.signTypedData(domain, types, value);
