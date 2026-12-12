@@ -459,15 +459,18 @@ export class DealRepository {
   /**
    * Store a deal's post-quantum decision (securex/pq-deal.ts) unless one is stored already: the first writer wins, and
    * what is answered is the decision stored, which may be another writer's. Legacy is stored as JSON null, a key that
-   * exists, so it is never decided twice.
+   * exists, so it is never decided twice. An erased deal (eraseDeal) is never written: it has no parties, no escrow and
+   * nothing left to sign, so it stores nothing and answers legacy.
    */
   async setSecurexPqOnce(id: string, pq: { scheme: 2 } | null): Promise<{ scheme: 2 } | null> {
     const context = sql`COALESCE(${schema.deals.context}, '{}'::jsonb)`;
     await db.update(schema.deals)
       .set({ context: sql`jsonb_set(${context}, '{securexPq}', ${JSON.stringify(pq)}::jsonb)`, updatedAt: new Date() })
-      .where(and(eq(schema.deals.id, id), sql`NOT (${context} ? 'securexPq')`));
-    const [row] = await db.select({ context: schema.deals.context }).from(schema.deals).where(eq(schema.deals.id, id));
+      .where(and(eq(schema.deals.id, id), isNull(schema.deals.erasedAt), sql`NOT (${context} ? 'securexPq')`));
+    const [row] = await db.select({ context: schema.deals.context, erasedAt: schema.deals.erasedAt }).from(schema.deals)
+      .where(eq(schema.deals.id, id));
     if (!row) throw new Error(`Deal ${id} not found`);
+    if (row.erasedAt) return null;
     const stored = (row.context ?? {}) as Record<string, unknown>;
     if (!('securexPq' in stored)) throw new Error(`Deal ${id} holds no post-quantum decision after storing one`);
     return stored.securexPq as { scheme: 2 } | null;

@@ -33,7 +33,7 @@ export function platformSigner(): ethers.Wallet {
     return new ethers.Wallet(key);
   } catch {
     // Never echo the value or the library's message (it embeds the key), and no cause that would carry it.
-    throw new Error('SECUREX_PLATFORM_KEY must be a 32-byte 0x-prefixed hex private key');
+    throw new Error('SECUREX_PLATFORM_KEY must be a 32-byte hex private key');
   }
 }
 

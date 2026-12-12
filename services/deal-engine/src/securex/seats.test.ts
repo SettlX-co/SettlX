@@ -47,7 +47,7 @@ describe('the SettlX seat', () => {
       let e: any;
       try { platformSigner(); } catch (x) { e = x; }
       expect(e).toBeInstanceOf(Error);
-      expect(e.message).toBe('SECUREX_PLATFORM_KEY must be a 32-byte 0x-prefixed hex private key');
+      expect(e.message).toBe('SECUREX_PLATFORM_KEY must be a 32-byte hex private key');
       expect(e.cause).toBeUndefined();
       expect(e.message).not.toContain(bad);
       expect(JSON.stringify(e, Object.getOwnPropertyNames(e))).not.toContain(bad.replace(/^0x/, '').slice(0, 16));
