@@ -131,24 +131,23 @@ describe('reads before and after resolution', () => {
 });
 
 describe('a platform secret read without initSecrets (command-line tools, e2e scripts)', () => {
-  // Counts the provider's runs in a file: the command appends one byte per run, then prints or fails.
+  // Counts the provider's runs in a file: the command appends one byte per run, then prints or fails. The file's path
+  // is written into the command, not passed in the environment: Jest's process.env is a copy children do not inherit.
   let dir: string;
   let count: string;
   const savedRoot = process.env.DATA_ROOT_KEY;
   const runs = () => { try { return require('node:fs').readFileSync(count, 'utf8').length; } catch { return 0; } };
   const command = (then: string) =>
-    `${process.execPath} -e require("fs").appendFileSync(process.env.SECRETS_TEST_COUNT,"x");${then}`;
+    `${process.execPath} -e require("fs").appendFileSync(${JSON.stringify(count)},"x");${then}`;
 
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), 'secrets-lazy-'));
     count = join(dir, 'runs');
-    process.env.SECRETS_TEST_COUNT = count;
     process.env.SECRET_PROVIDER = 'command';
     delete process.env.DATA_ROOT_KEY;
   });
   afterEach(() => {
     rmSync(dir, { recursive: true, force: true });
-    delete process.env.SECRETS_TEST_COUNT;
     if (savedRoot === undefined) delete process.env.DATA_ROOT_KEY; else process.env.DATA_ROOT_KEY = savedRoot;
   });
 
