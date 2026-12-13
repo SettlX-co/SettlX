@@ -152,6 +152,11 @@ fi
 
 # --- restart and prove it came back ------------------------------------------
 if [ "$RESTART" = 1 ]; then
+  # The engine reads its secrets at boot. With OpenBao locked (after a reboot: no share sits on the host) it would
+  # start without them and stop, so refuse here instead. No OpenBao on the host: nothing to check.
+  ssh "$HOST" 'st=$(curl -s --max-time 3 http://127.0.0.1:8200/v1/sys/seal-status) || exit 0
+    case "$st" in *'"'"'"sealed":true'"'"'*) echo "OpenBao is locked: unlock it first (ops/openbao/remote unseal), then rerun"; exit 1;; esac' \
+    || { echo "  not restarted: the new code is on the host, the old process still runs"; exit 1; }
   say "restarting $UNIT"
   ssh "$HOST" "sudo systemctl restart $UNIT"
   sleep 4

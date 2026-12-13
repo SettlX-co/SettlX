@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# ops/openbao/remote: run from the operator's machine, where the unlock shares are kept. No share sits on the server.
+#
+#   remote take-shares HOST DIR       copy /home/apps/openbao/unseal/share-{1,2,3} into DIR, check each copy against
+#                                     the host's by hash, then shred the host's copies (once, after setup-devnet.sh)
+#   remote unseal HOST SHARE SHARE    unlock OpenBao, then start the engine if it is not running (it stops at boot
+#                                     while OpenBao is locked)
+#   remote root-token HOST SHARE SHARE
+#                                     a one-time root token into /home/apps/openbao/root-token on the host (mode 600,
+#                                     never printed); revoke it after use (docs/runbooks/key-custody.md)
+#
+# Shares travel on ssh's stdin, one per line: never in a command line, never written on the host.
+set -euo pipefail
+D=/home/apps/openbao
+UNIT=settlx-deal-engine
+cmd="${1:?usage: remote take-shares|unseal|root-token HOST ...}"; host="${2:?HOST}"; shift 2
+shares() { for f in "$@"; do [ -s "$f" ] || { echo "no share in $f" >&2; exit 1; }; tr -d '\r\n' < "$f"; echo; done; }
+case "$cmd" in
+  take-shares)
+    dir="${1:?DIR}"; mkdir -p "$dir"
+    for i in 1 2 3; do
+      [ ! -e "$dir/share-$i" ] || { echo "$dir/share-$i exists: not overwriting it" >&2; exit 1; }
+      scp -q "$host:$D/unseal/share-$i" "$dir/share-$i"
+      here=$(tr -d '\r\n' < "$dir/share-$i" | sha256sum | cut -d' ' -f1)
+      there=$(ssh "$host" "tr -d '\r\n' < $D/unseal/share-$i | sha256sum | cut -d' ' -f1")
+      [ "$here" = "$there" ] || { echo "share-$i: copy differs from the host's, nothing removed" >&2; exit 1; }
+      echo "share-$i: copied and checked"
+    done
+    ssh "$host" "shred -u $D/unseal/share-1 $D/unseal/share-2 $D/unseal/share-3 && rmdir $D/unseal \
+      && (crontab -l 2>/dev/null | grep -v 'openbao/bin/unseal.sh' || true) | crontab - && echo 'host copies shredded, auto-unlock removed'"
+    ;;
+  unseal)
+    shares "$@" | ssh "$host" "$D/bin/unseal.sh"
+    ssh "$host" "systemctl is-active --quiet $UNIT || { sudo -n systemctl restart $UNIT && echo 'engine restarted'; }"
+    ;;
+  root-token)
+    shares "$@" | ssh "$host" "bash $D/bin/root-token.sh $D/root-token"
+    ;;
+  *) echo "unknown command $cmd" >&2; exit 2 ;;
+esac
