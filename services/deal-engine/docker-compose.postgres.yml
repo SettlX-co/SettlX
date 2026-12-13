@@ -9,7 +9,8 @@
 #   postgres://settlx:<strong password>@127.0.0.1:<POSTGRES_PORT>/settlx
 #
 # Where DATABASE_URL lives in OpenBao (docs/runbooks/key-custody.md), run compose through
-# ops/openbao/postgres-compose instead: it takes the password and port from DATABASE_URL, so no file holds them.
+# ops/openbao/postgres-compose instead: it takes the port from DATABASE_URL, and the password too but only when the
+# data volume does not exist yet, so neither a file nor the container's configuration holds it.
 #
 # POSTGRES_PORT defaults to 5433 and exists because 5433 is itself not safe to
 # assume. This file already moved off 5432 to dodge other infra on a shared
@@ -22,9 +23,16 @@ services:
     image: postgres:16
     container_name: settlx-deal-engine-postgres
     restart: unless-stopped
+    # Capped like every container on the shared host; it runs at about 90 MB on the devnet.
+    mem_limit: 1g
+    cpus: 1.0
+    pids_limit: 256
     environment:
       POSTGRES_USER: settlx
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD before running}
+      # Read by the image only to create the database, on an empty volume. Left empty otherwise, so the password is
+      # not kept in the container's configuration (docker inspect); an empty volume with no password makes the image
+      # refuse to start rather than create a database without one. ops/openbao/postgres-compose sets it only then.
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
       POSTGRES_DB: settlx
     ports:
       - "127.0.0.1:${POSTGRES_PORT:-5433}:5432"
