@@ -2,6 +2,7 @@ import 'dotenv/config';
 import postgres from 'postgres';
 import { keys, blindIndex, tokenDigest, encryptField, encryptJson, isEncrypted, ENCRYPTED_COLUMNS, BLIND_INDEXED , resolveScope} from './crypto';
 import type { KeyScope } from './crypto';
+import { secretOrUndefined } from './secrets';
 
 /**
  * Encrypt existing rows in place, then enforce encryption at the schema level.
@@ -26,7 +27,7 @@ import type { KeyScope } from './crypto';
 const snake = (s: string) => s.replace(/[A-Z]/g, (c) => '_' + c.toLowerCase());
 
 async function main() {
-  const url = process.env.DATABASE_URL;
+  const url = secretOrUndefined('DATABASE_URL');
   if (!url) throw new Error('DATABASE_URL is not set');
   const k = keys(); // throws early if DATA_ROOT_KEY is unset
   const sql = postgres(url, { max: 1, onnotice: () => {} });

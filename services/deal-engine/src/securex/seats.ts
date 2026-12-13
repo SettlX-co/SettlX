@@ -22,11 +22,11 @@ import { secretOrUndefined } from '../secrets';
  */
 
 export function platformSigner(): ethers.Wallet {
-  const key = process.env.SECUREX_PLATFORM_KEY;
+  const key = secretOrUndefined('SECUREX_PLATFORM_KEY');
   if (!key) {
     throw new Error('SECUREX_PLATFORM_KEY is not set: the SettlX seat on SecureX deals has no key to sign with');
   }
-  const relay = process.env.SECUREX_REGISTRAR_KEY;
+  const relay = secretOrUndefined('SECUREX_REGISTRAR_KEY');
   if (relay && relay.trim().toLowerCase() === key.trim().toLowerCase()) {
     throw new Error('SECUREX_PLATFORM_KEY must not be the relay key (SECUREX_REGISTRAR_KEY)');
   }

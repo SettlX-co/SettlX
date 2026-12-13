@@ -26,7 +26,9 @@ Code this runbook describes:
 
 **Honest limits on the devnet.** The unlock shares and the engine's login sit on the same host as OpenBao, so anyone who controls the host can read every secret, just as with `.env` before. What the devnet gains is a single audited place for the secrets, secrets kept out of the engine's environment (`/proc/<pid>/environ`, children, core dumps), and the production setup rehearsed end to end.
 
-**Still in `.env`:** only secrets that are not platform secrets yet: `SECUREX_PLATFORM_KEY`, `SECUREX_REGISTRAR_KEY`, `DATABASE_URL`, and the rest outside `PLATFORM_SECRETS`. Every platform secret, `JWT_SECRET` and `S3_SECRET_ACCESS_KEY` included, is read through `secretOrUndefined` and lives in OpenBao only.
+**Nothing secret stays in `.env`.** Every secret the engine and its tools use is listed in `PLATFORM_SECRETS` and read through `secretOrUndefined`, and lives in OpenBao only. That covers the SecureX keys (SettlX seat, relay, lender, token admin), `DATABASE_URL` (it carries the password), `JWT_SECRET` and the vault holder key. `.env` keeps plain configuration: addresses, RPC URLs, switches. `drizzle-kit` reads `DATABASE_URL` through the same provider (`drizzle.config.ts`), so migrations work too.
+
+The SecureX package's own e2e (`services/securex/scripts/e2e.ts`) has no secret provider. Hand it the relay key for that one run, read through the engine's login: `SECUREX_REGISTRAR_KEY="$(/home/apps/openbao/bin/settlx-secret SECUREX_REGISTRAR_KEY)" corepack pnpm --filter @settlx/securex e2e`.
 
 ### Operations
 
@@ -35,7 +37,7 @@ All commands run on the host as `apps`. `B=http://127.0.0.1:8200`.
 - **Status:** `curl -s $B/v1/sys/seal-status | jq '{initialized, sealed, version}'`.
 - **Unlock after a reboot:** the crontab does it within two minutes. By hand: `/home/apps/openbao/bin/unseal.sh /home/apps/openbao/unseal/share-1 /home/apps/openbao/unseal/share-2`. While OpenBao is locked, the engine finds no platform secret and stops at boot (hybrid check), so start or restart it after unlocking.
 - **What the engine loaded:** after a restart, the `provider` line in `journalctl -u settlx-deal-engine` shows `"provider":"command"` and the number loaded.
-- **Add or change a secret.** The root token was revoked after set-up, so first make a one-time root token from two unlock shares (`bao operator generate-root`, inside the container: `docker exec -it settlx-openbao bao operator generate-root -init`, then once per share). Write the secret with the value read from a file, never typed on the command line:
+- **Add or change a secret.** The root token was revoked after set-up, so first make a one-time root token from two unlock shares: `ops/openbao/root-token.sh /home/apps/openbao/root-token /home/apps/openbao/unseal/share-1 /home/apps/openbao/unseal/share-2` (OpenBao's generate-root; the token goes into the file, never to the screen). Write the secret with the value read from a file, never typed on the command line:
   `jq -n --rawfile v FILE '{data:{value:($v|rtrimstr("\n"))}}' | curl -s -X POST -H "X-Vault-Token: $(cat ROOT_TOKEN_FILE)" $B/v1/secret/data/settlx/NAME --data-binary @-`.
   Then restart the engine and revoke that token (`curl -s -X POST -H "X-Vault-Token: …" $B/v1/auth/token/revoke-self`).
 - **Back up:** a Raft snapshot (`GET $B/v1/sys/storage/raft/snapshot` with a root token) is the whole store, encrypted with OpenBao's own keys. It is useless without two unlock shares, so it may be stored off the host.

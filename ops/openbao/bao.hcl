@@ -16,6 +16,9 @@ storage "raft" {
 listener "tcp" {
   address     = "0.0.0.0:8200"
   tls_disable = true
+  # A root token is made only from two unlock shares (root-token.sh), so these endpoints need no token: OpenBao turns
+  # them off by default, which would leave a revoked root token unrecoverable.
+  disable_unauthed_generate_root_endpoints = false
 }
 
 # Every request, with secret values HMAC'd (never in clear), in the data volume.

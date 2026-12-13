@@ -243,6 +243,15 @@ export const PLATFORM_SECRETS: readonly string[] = [
   'DATA_ROOT_KEY',
   'COMPLIANCE_ROOT_KEY',
   'SECUREX_HOT_WALLET_KEY',
+  // SecureX: the SettlX seat, the relay, the lender wallet, the token admin (cold; devnet falls back to the relay)
+  'SECUREX_PLATFORM_KEY',
+  'SECUREX_REGISTRAR_KEY',
+  'SECUREX_LENDER_KEY',
+  'SECUREX_TOKEN_ADMIN_KEY',
+  // vault recovery: the platform's holder key (vault-recover.ts)
+  'VAULT_HOLDER_PLATFORM_PRIVKEY',
+  // the database connection string carries its password
+  'DATABASE_URL',
   'SECUREX_PLATFORM_PQ_SEED',
   'SECUREX_PLATFORM_PQ_SEEDS_RETIRED',
   'DOC_ENCRYPTION_KEY',

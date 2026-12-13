@@ -2,6 +2,7 @@ import 'dotenv/config';
 import postgres from 'postgres';
 import { rpc, xdr, Address, Contract } from '@stellar/stellar-sdk';
 import { keys, decryptField } from './crypto';
+import { secretOrUndefined } from './secrets';
 
 /**
  * Which WASM is each live escrow instance actually running?
@@ -51,7 +52,7 @@ async function wasmHashOf(server: rpc.Server, contractId: string): Promise<strin
 }
 
 async function main() {
-  const url = process.env.DATABASE_URL;
+  const url = secretOrUndefined('DATABASE_URL');
   const rpcUrl = process.env.SOROBAN_RPC_URL;
   if (!url) throw new Error('DATABASE_URL is not set');
   if (!rpcUrl) throw new Error('SOROBAN_RPC_URL is not set');

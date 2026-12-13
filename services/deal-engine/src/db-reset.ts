@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import postgres from 'postgres';
+import { secretOrUndefined } from './secrets';
 
 /**
  * DESTRUCTIVE. Drops the `public` and `drizzle` schemas so the database can be
@@ -17,7 +18,7 @@ import postgres from 'postgres';
  * placeholder content.
  */
 async function main() {
-  const url = process.env.DATABASE_URL;
+  const url = secretOrUndefined('DATABASE_URL');
   if (!url) throw new Error('DATABASE_URL is not set');
 
   if (process.env.NODE_ENV === 'production') {
