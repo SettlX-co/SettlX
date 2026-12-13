@@ -7,7 +7,7 @@ Decided 2026-12-13:
 - **Seed backup (option A):** the seed is split into three SLIP-39 shares, any two of which rebuild it. One is held by the CEO, one by a second director in another city, and one by a Swiss notary or law firm.
 
 Code this runbook describes:
-- `ops/openbao/`: the server config (`bao.hcl`), the engine's read script (`settlx-secret`), the unlock script (`unseal.sh`), the devnet set-up (`setup-devnet.sh`), and the migration out of `.env` (`migrate-env.mjs`, `switch-env.sh`).
+- `ops/openbao/`: the server config (`bao.hcl`), the engine's read script (`settlx-secret`), the unlock script (`unseal.sh`), the operator-side `remote` (take the shares off the host, unlock, root token), the devnet set-up (`setup-devnet.sh`), and the migration out of `.env` (`migrate-env.mjs`, `switch-env.sh`).
 - `services/deal-engine/src/secrets.ts`: the secret providers. A platform secret not loaded at boot is asked of the provider on first read, which is how the command-line tools and e2e scripts find their secrets.
 - `services/deal-engine/src/securex/seats.ts`: the SettlX seat's current and retired post-quantum seeds.
 - `services/deal-engine/src/securex/pq-seed-hash.ts` (`corepack pnpm pq:seed-hash`): a seed's key hash, for the ceremony and the restore test.
@@ -18,28 +18,28 @@ Code this runbook describes:
 |---|---|
 | Container | `settlx-openbao`, image `openbao/openbao:2.7.3`, 256 MB, 0.5 CPU, 256 processes, restart `unless-stopped`, published on `127.0.0.1:8200` only (plain HTTP on loopback) |
 | Data, audit log | `/home/apps/openbao/data` (Raft storage; `audit.log` records every request, with secret values HMAC'd) |
-| Unlock shares | `/home/apps/openbao/unseal/share-{1,2,3}`, mode 600. Three shares, two unlock it |
+| Unlock shares | Not on the host. Three shares, two unlock it, kept on the operator's machine (taken off with `ops/openbao/remote take-shares`, each copy checked by hash before the host's were shredded) |
 | Engine login | AppRole `settlx-deal-engine`: read-only on `secret/settlx/*`, tokens of 60 s, usable from the host only. Credentials in `/home/apps/openbao/approle/{role-id,secret-id}`, mode 600 |
 | Engine config | `services/deal-engine/.env`: `SECRET_PROVIDER=command`, `SECRET_COMMAND="/home/apps/openbao/bin/settlx-secret {name}"` |
 | Secrets | `secret/settlx/<NAME>`, field `value`: every platform secret the host holds (`PLATFORM_SECRETS` in `secrets.ts`) |
-| Auto-unlock | `apps` crontab, every 2 minutes: `unseal.sh` with shares 1 and 2 (devnet only, see below) |
+| Auto-unlock | None. After a reboot or a container restart OpenBao stays locked until an operator unlocks it (below) |
 
-**Honest limits on the devnet.** The unlock shares and the engine's login sit on the same host as OpenBao, so anyone who controls the host can read every secret, just as with `.env` before. What the devnet gains is a single audited place for the secrets, secrets kept out of the engine's environment (`/proc/<pid>/environ`, children, core dumps), and the production setup rehearsed end to end.
+**Honest limits on the devnet.** The engine's login sits on the same host as OpenBao and OpenBao runs unlocked, so anyone who controls the running host can read every secret, just as with `.env` before. What leaving the shares off the host buys: a copy of the disk or a backup of the host gives OpenBao's data, still encrypted, and no way to unlock it. What the devnet gains is a single audited place for the secrets, secrets kept out of the engine's environment (`/proc/<pid>/environ`, children, core dumps), and the production setup rehearsed end to end.
 
 **Nothing secret stays in `.env`.** Every secret the engine and its tools use is listed in `PLATFORM_SECRETS` and read through `secretOrUndefined`, and lives in OpenBao only. That covers the SecureX keys (SettlX seat, relay, lender, token admin), `DATABASE_URL` (it carries the password), `JWT_SECRET` and the vault holder key. `.env` keeps plain configuration: addresses, RPC URLs, switches. `drizzle-kit` reads `DATABASE_URL` through the same provider (`drizzle.config.ts`), so migrations work too.
 
-The engine's database container (`docker-compose.postgres.yml`) needs its password only when it is created or recreated, and it is the one inside `DATABASE_URL`. `.env.pg` is gone; run compose through `/home/apps/openbao/bin/postgres-compose` (for example `postgres-compose up -d`), which takes the password and port from `DATABASE_URL` in OpenBao. For a `psql` session: `psql "$(/home/apps/openbao/bin/settlx-secret DATABASE_URL)"`. Docker still keeps the password in the running container's configuration (`docker inspect`), readable by anyone in the `docker` group, until the container is recreated without it.
+The engine's database container (`docker-compose.postgres.yml`) needs its password only when it is created or recreated, and it is the one inside `DATABASE_URL`. `.env.pg` is gone; run compose through `/home/apps/openbao/bin/postgres-compose` (for example `postgres-compose up -d`), which takes the password and port from `DATABASE_URL` in OpenBao. For a `psql` session: `psql "$(/home/apps/openbao/bin/settlx-secret DATABASE_URL)"`. `postgres-compose` passes the password only when the data volume does not exist yet, so the running container's configuration (`docker inspect`) holds none.
 
 The SecureX package's own e2e (`services/securex/scripts/e2e.ts`) has no secret provider. Hand it the relay key for that one run, read through the engine's login: `SECUREX_REGISTRAR_KEY="$(/home/apps/openbao/bin/settlx-secret SECUREX_REGISTRAR_KEY)" corepack pnpm --filter @settlx/securex e2e`.
 
 ### Operations
 
-All commands run on the host as `apps`. `B=http://127.0.0.1:8200`.
+Commands run on the host as `apps` (`B=http://127.0.0.1:8200`), except `ops/openbao/remote`, which runs on the operator's machine, where the shares are, and sends them over ssh on stdin: never in a command line, never written on the host.
 
 - **Status:** `curl -s $B/v1/sys/seal-status | jq '{initialized, sealed, version}'`.
-- **Unlock after a reboot:** the crontab does it within two minutes. By hand: `/home/apps/openbao/bin/unseal.sh /home/apps/openbao/unseal/share-1 /home/apps/openbao/unseal/share-2`. While OpenBao is locked, the engine finds no platform secret and stops at boot (hybrid check), so start or restart it after unlocking.
+- **Unlock after a reboot or a container restart:** from the operator's machine, `ops/openbao/remote unseal usecert-vps SHARE_FILE SHARE_FILE`. It also starts the engine if it is not running: while OpenBao is locked the engine finds no platform secret and stops at boot (hybrid check). A running engine keeps the secrets it loaded, but command-line tools that read a secret fail until OpenBao is unlocked, and `ops/deploy-deal-engine.sh` refuses to restart the engine.
 - **What the engine loaded:** after a restart, the `provider` line in `journalctl -u settlx-deal-engine` shows `"provider":"command"` and the number loaded.
-- **Add or change a secret.** The root token was revoked after set-up, so first make a one-time root token from two unlock shares: `ops/openbao/root-token.sh /home/apps/openbao/root-token /home/apps/openbao/unseal/share-1 /home/apps/openbao/unseal/share-2` (OpenBao's generate-root; the token goes into the file, never to the screen). Write the secret with the value read from a file, never typed on the command line:
+- **Add or change a secret.** The root token was revoked after set-up, so first make a one-time root token from two unlock shares, from the operator's machine: `ops/openbao/remote root-token usecert-vps SHARE_FILE SHARE_FILE` (OpenBao's generate-root; the token goes into `/home/apps/openbao/root-token` on the host, never to the screen). Write the secret with the value read from a file, never typed on the command line:
   `jq -n --rawfile v FILE '{data:{value:($v|rtrimstr("\n"))}}' | curl -s -X POST -H "X-Vault-Token: $(cat ROOT_TOKEN_FILE)" $B/v1/secret/data/settlx/NAME --data-binary @-`.
   Then restart the engine and revoke that token (`curl -s -X POST -H "X-Vault-Token: …" $B/v1/auth/token/revoke-self`).
 - **Back up:** a Raft snapshot (`GET $B/v1/sys/storage/raft/snapshot` with a root token) is the whole store, encrypted with OpenBao's own keys. It is useless without two unlock shares, so it may be stored off the host.

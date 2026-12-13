@@ -18,8 +18,8 @@ here=$(cd "$(dirname "$0")" && pwd)
 [ ! -e "$D/data/raft" ] || { echo "OpenBao already holds data in $D/data: not set up again"; exit 1; }
 mkdir -p "$D"/{config,data,unseal,approle,bin}
 cp "$here/bao.hcl" "$D/config/bao.hcl"
-cp "$here/settlx-secret" "$here/unseal.sh" "$here/postgres-compose" "$D/bin/"
-chmod 700 "$D/bin/settlx-secret" "$D/bin/unseal.sh" "$D/bin/postgres-compose"
+cp "$here/settlx-secret" "$here/unseal.sh" "$here/root-token.sh" "$here/postgres-compose" "$D/bin/"
+chmod 700 "$D/bin/settlx-secret" "$D/bin/unseal.sh" "$D/bin/root-token.sh" "$D/bin/postgres-compose"
 
 docker run -d --name settlx-openbao --restart unless-stopped \
   --user "$(id -u):$(id -g)" --memory 256m --cpus 0.5 --pids-limit 256 \
@@ -53,9 +53,11 @@ api POST auth/approle/role/settlx-deal-engine "$(jq -nc '{
 api GET auth/approle/role/settlx-deal-engine/role-id | jq -r '.data.role_id' > "$D/approle/role-id"
 api POST auth/approle/role/settlx-deal-engine/secret-id | jq -r '.data.secret_id' > "$D/approle/secret-id"
 
-# Devnet only: unlock again after a reboot or a container restart, with two shares that sit on this host.
-( crontab -l 2>/dev/null | grep -v 'openbao/bin/unseal.sh' || true
-  echo "*/2 * * * * $D/bin/unseal.sh $D/unseal/share-1 $D/unseal/share-2 >/dev/null 2>&1" ) | crontab -
+# No auto-unlock: the shares leave this host right after set-up (below), so after a reboot or a container restart
+# OpenBao stays locked until an operator unlocks it from their own machine (ops/openbao/remote unseal).
 
 curl -s "$addr/v1/sys/seal-status" | jq -c '{initialized, sealed, version, storage_type}'
 ls -l "$D/unseal" "$D/approle" "$D/root-token" | awk '{print $1, $NF}'
+echo "Next, from your own machine: ops/openbao/remote take-shares <host> <private dir>. It copies the three unlock"
+echo "shares off this host, checks each copy, then shreds them here. Revoke the root token once the secrets are in."
+
