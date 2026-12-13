@@ -5,6 +5,7 @@ import {
 } from '@settlx/shared';
 import { db, schema } from '../db/client';
 import { eq } from 'drizzle-orm';
+import { secretOrUndefined } from '../secrets';
 
 /**
  * What the end-to-end scripts share: customers registered through the real
@@ -99,7 +100,10 @@ export async function operatorSession(institution: 'SETTLX' | 'DELUBAC' = 'SETTL
   const body = `${b64({ alg: 'HS256', typ: 'JWT' })}.${b64({
     sub: op.id, role: 'OPERATOR', institution, amr: ['pwd', 'webauthn'], iat: now, exp: now + 900,
   })}`;
-  const sig = createHmac('sha256', process.env.JWT_SECRET!).update(body).digest('base64url');
+  // Through the secret provider, as the service reads it: under SECRET_PROVIDER=command it is not in the environment.
+  const secret = secretOrUndefined('JWT_SECRET');
+  if (!secret) throw new Error('JWT_SECRET is not available: no operator session can be made');
+  const sig = createHmac('sha256', secret).update(body).digest('base64url');
   return new Session(`${body}.${sig}`);
 }
 
