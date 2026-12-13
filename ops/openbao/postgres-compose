@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# postgres-compose COMPOSE_ARGS...
+#
+# docker compose for the engine's database (services/deal-engine/docker-compose.postgres.yml), with
+# POSTGRES_PASSWORD and POSTGRES_PORT taken from DATABASE_URL in OpenBao, through the engine's own login: no .env.pg
+# holds the password. Values reach compose through the environment only, never the command line or a file.
+#   postgres-compose up -d
+#   postgres-compose ps
+# Installed on the devnet as /home/apps/openbao/bin/postgres-compose.
+set -euo pipefail
+dir="$(cd "$(dirname "$0")/.." && pwd)"
+compose="${SETTLX_PG_COMPOSE:-/home/apps/settlx/services/deal-engine/docker-compose.postgres.yml}"
+[ -f "$compose" ] || { echo "no compose file at $compose (set SETTLX_PG_COMPOSE)"; exit 1; }
+url="$("$dir/bin/settlx-secret" DATABASE_URL)" || { echo "DATABASE_URL could not be read from OpenBao"; exit 1; }
+eval "$(URL="$url" node -e '
+  const u = new URL(process.env.URL);
+  const q = (s) => "\x27" + s.replace(/\x27/g, "\x27\\\x27\x27") + "\x27";
+  if (!u.password) { console.error("DATABASE_URL has no password"); process.exit(1); }
+  console.log("export POSTGRES_PASSWORD=" + q(decodeURIComponent(u.password)));
+  console.log("export POSTGRES_PORT=" + q(u.port || "5432"));')"
+unset url
+exec docker compose -f "$compose" "$@"

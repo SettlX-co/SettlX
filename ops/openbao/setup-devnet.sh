@@ -18,8 +18,8 @@ here=$(cd "$(dirname "$0")" && pwd)
 [ ! -e "$D/data/raft" ] || { echo "OpenBao already holds data in $D/data: not set up again"; exit 1; }
 mkdir -p "$D"/{config,data,unseal,approle,bin}
 cp "$here/bao.hcl" "$D/config/bao.hcl"
-cp "$here/settlx-secret" "$here/unseal.sh" "$D/bin/"
-chmod 700 "$D/bin/settlx-secret" "$D/bin/unseal.sh"
+cp "$here/settlx-secret" "$here/unseal.sh" "$here/postgres-compose" "$D/bin/"
+chmod 700 "$D/bin/settlx-secret" "$D/bin/unseal.sh" "$D/bin/postgres-compose"
 
 docker run -d --name settlx-openbao --restart unless-stopped \
   --user "$(id -u):$(id -g)" --memory 256m --cpus 0.5 --pids-limit 256 \

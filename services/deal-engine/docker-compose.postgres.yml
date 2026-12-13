@@ -8,6 +8,9 @@
 # Then set DATABASE_URL in .env to:
 #   postgres://settlx:<strong password>@127.0.0.1:<POSTGRES_PORT>/settlx
 #
+# Where DATABASE_URL lives in OpenBao (docs/runbooks/key-custody.md), run compose through
+# ops/openbao/postgres-compose instead: it takes the password and port from DATABASE_URL, so no file holds them.
+#
 # POSTGRES_PORT defaults to 5433 and exists because 5433 is itself not safe to
 # assume. This file already moved off 5432 to dodge other infra on a shared
 # host; on the box this actually deploys to, 5433 was taken too -- by another

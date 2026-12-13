@@ -28,6 +28,8 @@ Code this runbook describes:
 
 **Nothing secret stays in `.env`.** Every secret the engine and its tools use is listed in `PLATFORM_SECRETS` and read through `secretOrUndefined`, and lives in OpenBao only. That covers the SecureX keys (SettlX seat, relay, lender, token admin), `DATABASE_URL` (it carries the password), `JWT_SECRET` and the vault holder key. `.env` keeps plain configuration: addresses, RPC URLs, switches. `drizzle-kit` reads `DATABASE_URL` through the same provider (`drizzle.config.ts`), so migrations work too.
 
+The engine's database container (`docker-compose.postgres.yml`) needs its password only when it is created or recreated, and it is the one inside `DATABASE_URL`. `.env.pg` is gone; run compose through `/home/apps/openbao/bin/postgres-compose` (for example `postgres-compose up -d`), which takes the password and port from `DATABASE_URL` in OpenBao. For a `psql` session: `psql "$(/home/apps/openbao/bin/settlx-secret DATABASE_URL)"`. Docker still keeps the password in the running container's configuration (`docker inspect`), readable by anyone in the `docker` group, until the container is recreated without it.
+
 The SecureX package's own e2e (`services/securex/scripts/e2e.ts`) has no secret provider. Hand it the relay key for that one run, read through the engine's login: `SECUREX_REGISTRAR_KEY="$(/home/apps/openbao/bin/settlx-secret SECUREX_REGISTRAR_KEY)" corepack pnpm --filter @settlx/securex e2e`.
 
 ### Operations
