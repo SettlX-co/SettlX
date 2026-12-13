@@ -379,7 +379,7 @@ async function main() {
         ? `on — ${dealAddrs} per-deal address(es) issued`
         : `off — every party reuses one address, so their deals are linkable on chain (${dealAddrs} per-deal address(es) exist)`);
 
-      const poolKeySet = !!process.env.BUFFER_ACCOUNT_SECRET;
+      const poolKeySet = !!secretOrUndefined('BUFFER_ACCOUNT_SECRET');
       if (pooled === 0) {
         line(OK, 'pooled-buffer deals', poolKeySet
           ? 'none open — BUFFER_ACCOUNT_SECRET is no longer needed and can be retired'
@@ -402,7 +402,7 @@ async function main() {
   const storage = describeStorage();
   line(storage.ready ? OK : BAD, `DOC_STORAGE=${storage.backend}`, storage.detail);
   if (!storage.ready) problems.push(`document storage is not usable: ${storage.detail}`);
-  const docKey = process.env.DOC_ENCRYPTION_KEY;
+  const docKey = secretOrUndefined('DOC_ENCRYPTION_KEY');
   line(docKey ? OK : BAD, 'DOC_ENCRYPTION_KEY', docKey ? '' : 'NOT SET — documents cannot be read or written');
   if (!docKey) problems.push('DOC_ENCRYPTION_KEY is not set');
 

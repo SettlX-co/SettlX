@@ -1,6 +1,7 @@
 import { createHash, createHmac } from 'node:crypto';
 import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
+import { secretOrUndefined } from './secrets';
 
 /**
  * Where encrypted document ciphertext is held.
@@ -127,7 +128,12 @@ function s3Config(): S3Config {
     region: process.env.S3_REGION ?? 'us-east-1',
     bucket: req('S3_BUCKET'),
     accessKeyId: req('S3_ACCESS_KEY_ID'),
-    secretAccessKey: req('S3_SECRET_ACCESS_KEY'),
+    // A platform secret: through the secret provider, so it can live in the key manager rather than the environment.
+    secretAccessKey: (() => {
+      const v = secretOrUndefined('S3_SECRET_ACCESS_KEY');
+      if (!v) throw new Error('Missing secret S3_SECRET_ACCESS_KEY');
+      return v;
+    })(),
     // Path style by default: MinIO and most self-hosted gateways do not serve
     // virtual-host style, and a wrong guess here fails as a confusing 404
     // rather than a configuration error.
