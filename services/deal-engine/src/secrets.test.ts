@@ -129,3 +129,58 @@ describe('reads before and after resolution', () => {
     expect(resolvedSecretNames()).toContain('TEST_SIGNING_KEY');
   });
 });
+
+describe('a platform secret read without initSecrets (command-line tools, e2e scripts)', () => {
+  // Counts the provider's runs in a file: the command appends one byte per run, then prints or fails.
+  let dir: string;
+  let count: string;
+  const savedRoot = process.env.DATA_ROOT_KEY;
+  const runs = () => { try { return require('node:fs').readFileSync(count, 'utf8').length; } catch { return 0; } };
+  const command = (then: string) =>
+    `${process.execPath} -e require("fs").appendFileSync(process.env.SECRETS_TEST_COUNT,"x");${then}`;
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'secrets-lazy-'));
+    count = join(dir, 'runs');
+    process.env.SECRETS_TEST_COUNT = count;
+    process.env.SECRET_PROVIDER = 'command';
+    delete process.env.DATA_ROOT_KEY;
+  });
+  afterEach(() => {
+    rmSync(dir, { recursive: true, force: true });
+    delete process.env.SECRETS_TEST_COUNT;
+    if (savedRoot === undefined) delete process.env.DATA_ROOT_KEY; else process.env.DATA_ROOT_KEY = savedRoot;
+  });
+
+  it('is asked of the provider on first read, synchronously, and once', () => {
+    process.env.SECRET_COMMAND = command('console.log("lazy:{name}")');
+    expect(secretOrUndefined('DATA_ROOT_KEY')).toBe('lazy:DATA_ROOT_KEY');
+    expect(secretOrUndefined('DATA_ROOT_KEY')).toBe('lazy:DATA_ROOT_KEY');
+    expect(runs()).toBe(1);
+    expect(resolvedSecretNames()).toContain('DATA_ROOT_KEY');
+  });
+
+  it('is asked once when the provider has none, and then reads as absent', () => {
+    process.env.SECRET_COMMAND = command('process.exit(1)');
+    expect(secretOrUndefined('DATA_ROOT_KEY')).toBeUndefined();
+    expect(secretOrUndefined('DATA_ROOT_KEY')).toBeUndefined();
+    expect(runs()).toBe(1);
+  });
+
+  it('is not asked again after initSecrets asked for it, found or not (the server reads spawn nothing)', async () => {
+    process.env.SECRET_COMMAND = command('process.exit(1)');
+    await initSecrets(['DATA_ROOT_KEY']);
+    expect(secretOrUndefined('DATA_ROOT_KEY')).toBeUndefined();
+    expect(runs()).toBe(1);
+  });
+
+  it('never runs the provider for a name that is not a platform secret, nor under the env provider', () => {
+    process.env.SECRET_COMMAND = command('console.log("lazy")');
+    process.env.TEST_SIGNING_KEY = 'SFALLBACK';
+    expect(secretOrUndefined('TEST_SIGNING_KEY')).toBe('SFALLBACK');
+    process.env.SECRET_PROVIDER = 'env';
+    process.env.DATA_ROOT_KEY = 'FROM_ENV';
+    expect(secretOrUndefined('DATA_ROOT_KEY')).toBe('FROM_ENV');
+    expect(runs()).toBe(0);
+  });
+});

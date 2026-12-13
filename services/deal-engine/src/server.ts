@@ -218,8 +218,11 @@ app.register(cookie);
 // the source can mint themselves an OPERATOR session and pass requireAuth /
 // requireOperator / requireSettlx. There is deliberately no default: the
 // service must fail to boot rather than start with a forgeable session key.
+// Read through the secret provider (secrets.ts): this runs when the module loads, before initSecrets, and a platform
+// secret not yet loaded is asked of the provider on that first read, so under SECRET_PROVIDER=command the key comes
+// from the key manager and need not be in .env.
 const JWT_SECRET = (() => {
-  const s = process.env.JWT_SECRET;
+  const s = secretOrUndefined('JWT_SECRET');
   if (!s || s.length < 32) {
     throw new Error(
       'JWT_SECRET must be set to a random value of at least 32 characters. ' +

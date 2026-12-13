@@ -1,0 +1,89 @@
+# Key custody runbook: OpenBao and the post-quantum seed
+
+Where the deal engine's platform secrets live, how to operate the key manager, and how SettlX's post-quantum seed is generated, backed up and restored.
+
+Decided 2026-12-13:
+- **Key manager:** SettlX runs its own [OpenBao](https://openbao.org) (the open-source fork of HashiCorp Vault). The engine reads its secrets through `SECRET_PROVIDER=command` (`services/deal-engine/src/secrets.ts`).
+- **Seed backup (option A):** the seed is split into three SLIP-39 shares, any two of which rebuild it. One is held by the CEO, one by a second director in another city, and one by a Swiss notary or law firm.
+
+Code this runbook describes:
+- `ops/openbao/`: the server config (`bao.hcl`), the engine's read script (`settlx-secret`), the unlock script (`unseal.sh`), the devnet set-up (`setup-devnet.sh`), and the migration out of `.env` (`migrate-env.mjs`, `switch-env.sh`).
+- `services/deal-engine/src/secrets.ts`: the secret providers. A platform secret not loaded at boot is asked of the provider on first read, which is how the command-line tools and e2e scripts find their secrets.
+- `services/deal-engine/src/securex/seats.ts`: the SettlX seat's current and retired post-quantum seeds.
+- `services/deal-engine/src/securex/pq-seed-hash.ts` (`corepack pnpm pq:seed-hash`): a seed's key hash, for the ceremony and the restore test.
+
+## 1. The devnet (usecert-vps)
+
+| What | Where |
+|---|---|
+| Container | `settlx-openbao`, image `openbao/openbao:2.7.3`, 256 MB, 0.5 CPU, 256 processes, restart `unless-stopped`, published on `127.0.0.1:8200` only (plain HTTP on loopback) |
+| Data, audit log | `/home/apps/openbao/data` (Raft storage; `audit.log` records every request, with secret values HMAC'd) |
+| Unlock shares | `/home/apps/openbao/unseal/share-{1,2,3}`, mode 600. Three shares, two unlock it |
+| Engine login | AppRole `settlx-deal-engine`: read-only on `secret/settlx/*`, tokens of 60 s, usable from the host only. Credentials in `/home/apps/openbao/approle/{role-id,secret-id}`, mode 600 |
+| Engine config | `services/deal-engine/.env`: `SECRET_PROVIDER=command`, `SECRET_COMMAND="/home/apps/openbao/bin/settlx-secret {name}"` |
+| Secrets | `secret/settlx/<NAME>`, field `value`: every platform secret the host holds (`PLATFORM_SECRETS` in `secrets.ts`) |
+| Auto-unlock | `apps` crontab, every 2 minutes: `unseal.sh` with shares 1 and 2 (devnet only, see below) |
+
+**Honest limits on the devnet.** The unlock shares and the engine's login sit on the same host as OpenBao, so anyone who controls the host can read every secret, just as with `.env` before. What the devnet gains is a single audited place for the secrets, secrets kept out of the engine's environment (`/proc/<pid>/environ`, children, core dumps), and the production setup rehearsed end to end.
+
+**Still in `.env`:** only secrets that are not platform secrets yet: `SECUREX_PLATFORM_KEY`, `SECUREX_REGISTRAR_KEY`, `DATABASE_URL`, and the rest outside `PLATFORM_SECRETS`. Every platform secret, `JWT_SECRET` and `S3_SECRET_ACCESS_KEY` included, is read through `secretOrUndefined` and lives in OpenBao only.
+
+### Operations
+
+All commands run on the host as `apps`. `B=http://127.0.0.1:8200`.
+
+- **Status:** `curl -s $B/v1/sys/seal-status | jq '{initialized, sealed, version}'`.
+- **Unlock after a reboot:** the crontab does it within two minutes. By hand: `/home/apps/openbao/bin/unseal.sh /home/apps/openbao/unseal/share-1 /home/apps/openbao/unseal/share-2`. While OpenBao is locked, the engine finds no platform secret and stops at boot (hybrid check), so start or restart it after unlocking.
+- **What the engine loaded:** after a restart, the `provider` line in `journalctl -u settlx-deal-engine` shows `"provider":"command"` and the number loaded.
+- **Add or change a secret.** The root token was revoked after set-up, so first make a one-time root token from two unlock shares (`bao operator generate-root`, inside the container: `docker exec -it settlx-openbao bao operator generate-root -init`, then once per share). Write the secret with the value read from a file, never typed on the command line:
+  `jq -n --rawfile v FILE '{data:{value:($v|rtrimstr("\n"))}}' | curl -s -X POST -H "X-Vault-Token: $(cat ROOT_TOKEN_FILE)" $B/v1/secret/data/settlx/NAME --data-binary @-`.
+  Then restart the engine and revoke that token (`curl -s -X POST -H "X-Vault-Token: …" $B/v1/auth/token/revoke-self`).
+- **Back up:** a Raft snapshot (`GET $B/v1/sys/storage/raft/snapshot` with a root token) is the whole store, encrypted with OpenBao's own keys. It is useless without two unlock shares, so it may be stored off the host.
+- **Rotate the engine's login:** create a new secret-id (`POST $B/v1/auth/approle/role/settlx-deal-engine/secret-id`), write it to `approle/secret-id`, then destroy the old one (`POST …/secret-id/destroy`).
+
+### Rollback
+
+`services/deal-engine/.env.bak-before-openbao` is the `.env` from before the switch, with every secret in it. Copy it back over `.env` and restart the engine: it reads the environment again. Delete that backup once the devnet has run on OpenBao for a while, because it holds every secret in clear.
+
+## 2. Production
+
+The same design, with what the devnet cannot give:
+- **Its own server.** Nothing else runs there; only the engine's host can reach it, over TLS (`tls_cert_file` and `tls_key_file` in `bao.hcl`, no plain HTTP).
+- **No unlock share on any server.** The three unlock shares are separate from the seed's shares (§3), but held by the same three people. After a restart, two of them unlock it, each entering their own share. No crontab.
+- **The engine's login delivered once,** not stored beside OpenBao. Production uses a response-wrapped secret-id, or systemd credentials on the engine host.
+- **Snapshots** encrypted and kept off-site, daily.
+- **Root token** made from two shares only when needed, and revoked after use.
+
+## 3. The post-quantum seed: ceremony, shares, restore
+
+The seed (`SECUREX_PLATFORM_PQ_SEED`, 32 bytes) derives SettlX's ML-DSA-65 key. Every hybrid deal records that key's hash on chain (seat 2 of `DealEscrow.pqBindingOf`) and keeps it for life.
+- If the seed is lost, SettlX's seat cannot sign for any open hybrid deal.
+- If the seed leaks, whoever holds it also has SettlX's post-quantum half.
+
+### Generation (once per seed)
+
+1. **Machine.** An offline machine: no network, booted from a clean live USB, with Node and a copy of this repository. Two people attend; one runs the commands.
+2. **Generate the seed** into a file on a RAM disk: `node -e "process.stdout.write('0x'+require('crypto').randomBytes(32).toString('hex'))" > /tmp/seed`.
+3. **Key hash.** Run `corepack pnpm pq:seed-hash < /tmp/seed` and write the printed key hash in the ceremony record.
+4. **Split into SLIP-39 shares, 2 of 3, with no passphrase.** Use the reference implementation `shamir-mnemonic`, installed beforehand from a verified wheel. Its CLI is `shamir create 2of3 --master-secret <hex>`; check `shamir create --help` on the machine. Each share is a list of words.
+5. **Record each share** on its holder's medium:
+   - CEO: stamped on a steel plate, kept in the CEO's own safe.
+   - Second director: steel plate, another city.
+   - Notary: printed, sealed in an envelope signed across the seal by both attendees, handed over with the release terms (below).
+6. **Restore test before anything is loaded.** Rebuild the seed from two shares (`shamir recover`), then run `pq:seed-hash` on the result. It must print the recorded hash. Repeat with a different pair of shares.
+7. **Load the seed into OpenBao** as `secret/settlx/SECUREX_PLATFORM_PQ_SEED` (§1, add or change a secret).
+8. **Wipe.** Power off the machine (RAM disk gone) and destroy the USB. No digital copy of the seed survives outside OpenBao.
+
+**Notary release terms (written into the deposit agreement).** The envelope goes back only on a resolution of the board, or on a written request signed by two directors. The notary keeps a record of every release. One share alone rebuilds nothing, so the notary cannot use it.
+
+### Every year: the restore test
+
+Two holders bring their shares to an offline machine and rebuild the seed (`shamir recover`). `pq:seed-hash` must print the hash on record, and the result goes in the ceremony record. Then wipe the machine. Rotate the pair of holders who attend from year to year.
+
+### When a holder leaves, or a share is lost or exposed
+
+1. **New seed.** Generate one and split it into new shares (generation above).
+2. **Retire the old seed.** Move it into `SECUREX_PLATFORM_PQ_SEEDS_RETIRED` in OpenBao, set the new one as `SECUREX_PLATFORM_PQ_SEED`, and restart the engine. New deals use the new key. Open deals keep signing with the key they recorded (`seats.ts`).
+3. **Drop the retired seed** once no open hybrid deal records its key hash. Then destroy its shares.
+
+A share known to be **exposed** (not just lost) is an incident: the seed it belongs to is one share away from being rebuilt. Rotate at once.
