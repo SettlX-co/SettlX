@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import postgres from 'postgres';
 import { readMigrationFiles } from 'drizzle-orm/migrator';
+import { secretOrUndefined } from './secrets';
 
 /**
  * Marks the committed migrations as already-applied in drizzle's bookkeeping table.
@@ -19,7 +20,7 @@ import { readMigrationFiles } from 'drizzle-orm/migrator';
  * the schema is current.
  */
 async function main() {
-  const url = process.env.DATABASE_URL;
+  const url = secretOrUndefined('DATABASE_URL');
   if (!url) { console.error('DATABASE_URL is not set'); process.exit(1); }
 
   const migrations = readMigrationFiles({ migrationsFolder: './drizzle' });

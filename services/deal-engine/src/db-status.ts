@@ -2,6 +2,7 @@ import 'dotenv/config';
 import postgres from 'postgres';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { secretOrUndefined } from './secrets';
 
 /**
  * Read-only diagnostic: what does the database actually contain, and does its
@@ -13,7 +14,7 @@ import { join } from 'node:path';
  * an opaque "applying migrations..." followed by exit 1.
  */
 async function main() {
-  const url = process.env.DATABASE_URL;
+  const url = secretOrUndefined('DATABASE_URL');
   if (!url) throw new Error('DATABASE_URL is not set');
   const sql = postgres(url, { max: 1, onnotice: () => {} });
 

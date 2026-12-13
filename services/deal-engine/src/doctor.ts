@@ -266,9 +266,10 @@ async function main() {
 
   // ---- 4. database ---------------------------------------------------------
   section('database');
-  if (!process.env.DATABASE_URL) { line(BAD, 'connection', 'DATABASE_URL not set'); }
+  const dbUrl = secretOrUndefined('DATABASE_URL');
+  if (!dbUrl) { line(BAD, 'connection', 'DATABASE_URL not set'); }
   else {
-    const sql = postgres(process.env.DATABASE_URL, { max: 1, onnotice: () => {} });
+    const sql = postgres(dbUrl, { max: 1, onnotice: () => {} });
     try {
       const tables = await sql<{ tablename: string }[]>`
         select tablename from pg_tables where schemaname='public'`;

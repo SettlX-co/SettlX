@@ -47,6 +47,7 @@ import { blindIndex, keys } from './crypto';
 import { db } from './db/client';
 import * as schema from './db/schema';
 import { eq } from 'drizzle-orm';
+import { secretOrUndefined } from './secrets';
 
 function req(name: string): string {
   const v = process.env[name];
@@ -61,7 +62,8 @@ async function main() {
   // The platform's share, plus one the USER supplies for this run. One share
   // is not a partial recovery, it is no recovery at all, so refusing when
   // either is absent beats reporting a confusing Shamir failure.
-  const privPlatform = req('VAULT_HOLDER_PLATFORM_PRIVKEY');
+  const privPlatform = secretOrUndefined('VAULT_HOLDER_PLATFORM_PRIVKEY');
+  if (!privPlatform) throw new Error('VAULT_HOLDER_PLATFORM_PRIVKEY must be set');
   const peerHolder = req('RECOVERY_PEER_HOLDER').trim() as VaultHolder;
   if (peerHolder !== 'user' && peerHolder !== 'device') {
     throw new Error(
