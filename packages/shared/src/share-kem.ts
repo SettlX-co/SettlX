@@ -8,8 +8,8 @@ import { SHARE_KEM_PREFIX, VAULT_HOLDERS, type VaultHolder } from './vault-recov
  *
  * Each share is ECIES-wrapped to a holder's secp256k1 key, and all three sit in one database row. A quantum computer
  * recovers a secp256k1 private key from its public key, and the platform's holder public key is published to every
- * client. So a dump of `user_vaults` taken today opens the platform share later; with the user's account key (whose
- * public key is registered) it opens a second, and two shares are the vault: every deal key that user will ever have.
+ * client. So a dump of `user_vaults` taken today opens the platform share later; any second holder key whose public
+ * half ever leaks opens a second, and two shares are the vault: every deal key that user will ever have.
  *
  * ## The shape: nested, so either layer alone keeps the share
  *
@@ -20,7 +20,8 @@ import { SHARE_KEM_PREFIX, VAULT_HOLDERS, type VaultHolder } from './vault-recov
  *
  * The holder's ML-KEM key must NOT derive from its secp256k1 private key: a quantum computer gets that private key
  * from the public one, and would then derive the ML-KEM key too. Each holder's ML-KEM seed is independent:
- *  - user: derived from the vault secret (`recoveryKemSeedFromVault`), which is never public;
+ *  - user: derived from the user's recovery code (`userHolderKeysFromCode`, its own HKDF label apart from the ECIES
+ *    key's), which the user keeps and SettlX never stores;
  *  - device: 32 random bytes kept in this browser beside the device's ECIES key (`deviceHolderKemSeed`);
  *  - platform: `VAULT_HOLDER_PLATFORM_KEM_SEED` in the key manager, its public key served by `/v1/vault/holders`.
  *

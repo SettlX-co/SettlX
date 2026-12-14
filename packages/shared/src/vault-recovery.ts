@@ -45,9 +45,10 @@ import type { WrappedVault } from './vault';
 /**
  * The three holders of a user's vault shares.
  *
- * `user` is a key exported at vault creation and kept out of band — password
- * manager, paper. It is the last resort, needed only when the passkey and the
- * device are both gone.
+ * `user` is the user's recovery code (`recovery-code.ts`), shown once at vault
+ * creation and kept out of band — paper, a password manager. Both of its keys
+ * derive from the code and from nothing SettlX stores. It is the last resort,
+ * needed only when the passkey and the device are both gone.
  *
  * `device` is generated per browser and held in that browser. It is what makes
  * the common case — passkey lost, laptop in hand — recoverable without the

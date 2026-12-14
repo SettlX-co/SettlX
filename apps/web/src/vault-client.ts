@@ -31,7 +31,7 @@ export interface StoredVault {
   version: number;
   /** When the vault was first written. Sent by GET /v1/vault. */
   createdAt?: string;
-  /** The user's own recovery share. The admins' stay on the server. */
+  /** The user's own sealed recovery share; it opens only with their recovery code. The others stay on the server. */
   share: string | null;
 }
 
@@ -76,7 +76,7 @@ export async function fetchVault(): Promise<StoredVault | null> {
 /**
  * The holder keys the SERVER can supply — which is one, the platform's.
  *
- * The user's comes from the account key their browser is about to derive, and
+ * The user's comes from the recovery code their browser is about to generate, and
  * the device's is generated and kept in this browser. Neither has ever been
  * seen here, and the server must not be the one to choose them: a server that
  * supplied two of the three holder keys could open the vault it helped create.
@@ -99,8 +99,12 @@ export async function storeVault(created: {
   wrapped: unknown;
   shares: Record<VaultHolder, string>;
   commitments: [string, string, string];
+  accountAddress: string;
 }): Promise<void> {
-  await api('/v1/vault', { method: 'POST', body: JSON.stringify(created) });
+  // Named fields, never the object as given: the caller's object also carries the recovery code, which must not
+  // leave this browser.
+  const { wrapped, shares, commitments, accountAddress } = created;
+  await api('/v1/vault', { method: 'POST', body: JSON.stringify({ wrapped, shares, commitments, accountAddress }) });
 }
 
 /**

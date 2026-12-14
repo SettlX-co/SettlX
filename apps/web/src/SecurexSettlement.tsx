@@ -386,7 +386,7 @@ function Walkthrough() {
           <p className="text-cream-dim text-sm max-w-xl">
             Deal keys derive from your vault secret, so this screen needs it open. Unlock it
             on the <strong className="text-cream">Key vault</strong> screen — that is also
-            where you set one up, change the passphrase, and keep your recovery share.
+            where you set one up and get your recovery code.
           </p>
         </div>
       )}

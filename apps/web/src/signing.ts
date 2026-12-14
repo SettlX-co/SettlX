@@ -239,20 +239,6 @@ export async function userIdentity(userId: string): Promise<DealIdentity> {
 }
 
 /**
- * The account-level key, as a vault-recovery holder.
- *
- * The user's own recovery share is wrapped to this public key, and unwrapped
- * with its private half. That is circular only at first glance: recovery is
- * for when the PASSPHRASE is lost, and this key comes from the vault, so the
- * user's share is exported at vault creation and kept by them — on paper, in
- * a password manager, wherever — not re-derived at recovery time.
- */
-export async function recoveryHolderKey(userId: string): Promise<{ publicKey: string; privateKey: string }> {
-  const { wallet } = await identityFor(accountSalt(userId));
-  return { publicKey: wallet.signingKey.compressedPublicKey, privateKey: wallet.privateKey };
-}
-
-/**
  * The Stellar address for one deal, from the same vault.
  *
  * Deliberately separate from `dealIdentity` rather than a field on it. The
