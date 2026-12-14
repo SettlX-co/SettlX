@@ -19,7 +19,8 @@ here=$(cd "$(dirname "$0")" && pwd)
 [ ! -e "$D/data/raft" ] || { echo "OpenBao already holds data in $D/data: not set up again"; exit 1; }
 mkdir -p "$D"/{config,data,unseal,approle,bin}
 cp "$here/bao.hcl" "$D/config/bao.hcl"
-for f in settlx-secret unseal.sh root-token.sh postgres-compose snapshot.sh drill.sh enable-snapshots.sh; do
+for f in settlx-secret unseal.sh root-token.sh postgres-compose snapshot.sh drill.sh enable-snapshots.sh watch.sh \
+  alerts-setup.sh; do
   cp "$here/$f" "$D/bin/$f"; chmod 700 "$D/bin/$f"
 done
 
@@ -65,4 +66,5 @@ curl -s "$addr/v1/sys/seal-status" | jq -c '{initialized, sealed, version, stora
 ls -l "$D/unseal" "$D/approle" "$D/root-token" | awk '{print $1, $NF}'
 echo "Next, from your own machine: ops/openbao/remote take-shares <host> <private dir>. It copies the three unlock"
 echo "shares off this host, checks each copy, then shreds them here. Revoke the root token once the secrets are in."
+echo "Then connect the alerts: ops/openbao/remote alerts <host> <bot token file> (docs/runbooks/key-custody.md)."
 
