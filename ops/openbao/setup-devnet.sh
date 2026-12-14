@@ -20,7 +20,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 mkdir -p "$D"/{config,data,unseal,approle,bin}
 cp "$here/bao.hcl" "$D/config/bao.hcl"
 for f in settlx-secret unseal.sh root-token.sh postgres-compose snapshot.sh drill.sh enable-snapshots.sh watch.sh \
-  alerts-setup.sh; do
+  alerts-setup.sh new-seed.sh; do
   cp "$here/$f" "$D/bin/$f"; chmod 700 "$D/bin/$f"
 done
 

@@ -26,6 +26,7 @@
     "checkup": "dotenv -e .env -- tsx src/doctor.ts",
     "pq:seed-hash": "tsx src/securex/pq-seed-hash.ts",
     "vault:holder:new": "dotenv -e .env -- tsx src/vault-holder-keygen.ts",
+    "vault:holder:kem-pubkey": "tsx src/vault-holder-kem-pubkey.ts",
     "password:set": "dotenv -e .env -- tsx src/set-password.ts",
     "buffer:provision": "dotenv -e .env -- tsx src/provision-buffer-account.ts",
     "account:create": "dotenv -e .env -- tsx src/create-account.ts",

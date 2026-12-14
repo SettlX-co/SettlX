@@ -248,8 +248,9 @@ export const PLATFORM_SECRETS: readonly string[] = [
   'SECUREX_REGISTRAR_KEY',
   'SECUREX_LENDER_KEY',
   'SECUREX_TOKEN_ADMIN_KEY',
-  // vault recovery: the platform's holder key (vault-recover.ts)
+  // vault recovery: the platform's holder keys, ECIES and ML-KEM-768 (vault-recover.ts, vault-holder-kem-pubkey.ts)
   'VAULT_HOLDER_PLATFORM_PRIVKEY',
+  'VAULT_HOLDER_PLATFORM_KEM_SEED',
   // the database connection string carries its password
   'DATABASE_URL',
   'SECUREX_PLATFORM_PQ_SEED',

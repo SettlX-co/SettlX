@@ -16,6 +16,7 @@ import { AccountShortError, balanceOf, credit, debit, entriesOf, hasEntry, total
 import { ReleaseOrchestrator } from './release.orchestrator';
 import { verifyChain } from './audit';
 import { DealContext, isEvmNetwork, verifyPqProof } from '@settlx/shared';
+import { platformKemPublicKey, wellFormedSealedShare } from './vault-kem';
 import { db, schema } from './db/client';
 import { eq } from 'drizzle-orm';
 import cors from '@fastify/cors';
@@ -7999,6 +8000,13 @@ app.get('/v1/vault/holders', { preHandler: requireAuth }, async (_req, reply) =>
   // the other two are the user's exported key and the browser's device key —
   // neither of which the server has ever seen or may choose.
   const platform = process.env.VAULT_HOLDER_PLATFORM_PUBKEY;
+  // The platform's ML-KEM-768 key: every share is sealed with it around the ECIES wrapping (share-kem.ts), so a
+  // quantum computer that breaks the secp256k1 key above still opens nothing. Missing or malformed is a 503, as for
+  // the ECIES key: a vault whose platform share has no post-quantum layer is the thing this exists to stop.
+  const platformKem = platformKemPublicKey();
+  if (platform && !platformKem.ok) {
+    return reply.code(503).send({ error: platformKem.error });
+  }
   if (!platform) {
     // Refusing beats returning a partial set: a client that wrapped only two
     // of three shares would produce a vault that cannot be recovered, and
@@ -8009,7 +8017,7 @@ app.get('/v1/vault/holders', { preHandler: requireAuth }, async (_req, reply) =>
         'create a vault that could never be recovered.',
     });
   }
-  return reply.send({ platform });
+  return reply.send({ platform, platformKem: (platformKem as { key: string }).key });
 });
 
 /**
@@ -8079,6 +8087,16 @@ app.post('/v1/vault', { preHandler: requireAuth }, async (req, reply) => {
   const holders = ['user', 'device', 'platform'];
   if (!shares || holders.some((h) => typeof shares[h] !== 'string' || !shares[h])) {
     return reply.code(400).send({ error: `shares must carry all of: ${holders.join(', ')}` });
+  }
+  // Every share must carry the ML-KEM-768 layer. A share with ECIES alone is what a database dump plus a future
+  // quantum computer opens, so a client that still produces one (an old cached bundle) is refused, not stored.
+  const bare = holders.filter((h) => !wellFormedSealedShare(shares[h]));
+  if (bare.length) {
+    return reply.code(400).send({
+      error: `the ${bare.join(', ')} share${bare.length > 1 ? 's are' : ' is'} not sealed with ML-KEM-768: ` +
+        'reload the page and create the vault again',
+      code: 'VAULT_SHARE_NOT_PQ',
+    });
   }
   if (!Array.isArray(commitments) || commitments.length !== 3
       || commitments.some((c: unknown) => typeof c !== 'string')) {

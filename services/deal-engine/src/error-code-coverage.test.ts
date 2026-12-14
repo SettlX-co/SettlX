@@ -43,6 +43,9 @@ const MESSAGE_IS_ENOUGH: Record<string, string> = {
     'A 409 at finalisation when the buyer\'s account was debited for this deal at one amount and the '
     + 'funding now needs another. Nothing more moved; the sentence says SettlX settles the difference '
     + 'by hand, which no screen of the app can do.',
+  VAULT_SHARE_NOT_PQ:
+    'A 400 when a vault arrives with a recovery share not sealed with ML-KEM-768. The current app always seals, '
+    + 'so only a stale cached bundle sends one; the sentence says to reload, which is the whole remedy.',
   // The six invite-by-email codes (COUNTERPARTY_NOT_INVITABLE, INVITE_*, ONLY_TRADERS_INVITE_BUYERS) are handled:
   // apps/web/src/invite-refusal.ts words each one in the reader's language.
 };

@@ -67,9 +67,9 @@ export default function VaultPanel({ userId }: { userId: string }) {
     // which is why `createVaultWithPasskey` owns the ordering. A vault split to
     // fewer than three holders could never be recovered, so `fetchHolderKeys`
     // refuses rather than returning a partial set.
-    const { platform } = await fetchHolderKeys();
+    const { platform, platformKem } = await fetchHolderKeys();
     const core = await import('@securex/core');
-    const created = await createVaultWithPasskey(core as never, userId, platform);
+    const created = await createVaultWithPasskey(core as never, userId, platform, platformKem);
 
     await storeVault(created);
     setUnlocked(true);

@@ -1,5 +1,5 @@
 import {
-  deviceHolderKey, newPrfSalt, newVaultSecret, prfOutputFrom, splitVault,
+  deviceHolderKemSeed, deviceHolderKey, newPrfSalt, newVaultSecret, prfOutputFrom, recoveryKemSeedFromVault, splitVault,
   unwrapVaultWithPrf, wrapVaultWithPrf,
   type AnyWrappedVault, type PrfWrappedVault, type ShareCrypto, type VaultHolder,
 } from '@settlx/shared';
@@ -111,6 +111,7 @@ export async function createVaultWithPasskey(
   core: ShareCrypto,
   userId: string,
   platformHolderKey: string,
+  platformKemKey: string,
 ): Promise<{ wrapped: PrfWrappedVault; shares: Record<VaultHolder, string>; commitments: [string, string, string] }> {
   const salt = newPrfSalt();
   const prf = await evaluatePrf(salt);
@@ -124,6 +125,25 @@ export async function createVaultWithPasskey(
     useVault(secret);
     const self = await recoveryHolderKey(userId);
 
+    // The ML-KEM-768 holder keys, one per holder and none derived from a secp256k1 key (share-kem.ts): the user's
+    // from the vault, this browser's from its own stored seed, the platform's as served. Loaded on demand, like the
+    // other post-quantum code, and checked before anything is split.
+    const kem = await import('@settlx/shared/share-kem');
+    const platformKem = kem.decodeKemPublicKey(platformKemKey);
+    const userSeed = await recoveryKemSeedFromVault(secret, userId);
+    const deviceSeed = deviceHolderKemSeed(localStorage);
+    let userKem: { publicKey: Uint8Array; secretKey: Uint8Array } | undefined;
+    let deviceKem: { publicKey: Uint8Array; secretKey: Uint8Array } | undefined;
+    try {
+      userKem = await kem.mlKem768FromSeed(userSeed);
+      deviceKem = await kem.mlKem768FromSeed(deviceSeed);
+    } finally {
+      userSeed.fill(0);
+      deviceSeed.fill(0);
+      userKem?.secretKey.fill(0);
+      deviceKem?.secretKey.fill(0);
+    }
+
     // splitVault CONSUMES the buffer it is given, so it gets a copy: the tab
     // still needs the secret it is holding.
     const rest = await splitVault(core, Buffer.from(secret), {
@@ -131,8 +151,12 @@ export async function createVaultWithPasskey(
       device: deviceHolderKey(localStorage).publicKey,
       platform: platformHolderKey,
     });
+    // Each ECIES-wrapped share is sealed again to its holder's ML-KEM key: the server refuses one that is not.
+    const shares = await kem.sealVaultShares(rest.shares, {
+      user: userKem!.publicKey, device: deviceKem!.publicKey, platform: platformKem,
+    });
 
-    return { wrapped, shares: rest.shares, commitments: rest.commitments as [string, string, string] };
+    return { wrapped, shares, commitments: rest.commitments as [string, string, string] };
   } finally {
     prf.fill(0);
     secret.fill(0);

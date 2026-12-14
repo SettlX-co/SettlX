@@ -8,6 +8,7 @@ import { PgTable } from 'drizzle-orm/pg-core';
 import { schema } from './db/client';
 import { describeStorage } from './blob-store';
 import { secretProvider, initSecrets, secretOrUndefined, PLATFORM_SECRETS } from './secrets';
+import { platformKemPublicKey } from './vault-kem';
 
 /**
  * One command that answers "what is THIS deployment actually using?".
@@ -501,6 +502,14 @@ async function main() {
   } else {
     line(BAD, 'VAULT_HOLDER_PLATFORM_PUBKEY', 'NOT SET — /v1/vault/holders will answer 503');
     problems.push('VAULT_HOLDER_PLATFORM_PUBKEY is not set: no user can create a vault');
+  }
+  // The ML-KEM-768 layer on every share. Without it /v1/vault/holders answers 503 and no vault can be created.
+  const platformKem = platformKemPublicKey();
+  if (platformKem.ok) {
+    line(OK, 'VAULT_HOLDER_PLATFORM_KEM_PUBKEY', `ML-KEM-768, ${platformKem.key.slice(0, 12)}…`);
+  } else {
+    line(BAD, 'VAULT_HOLDER_PLATFORM_KEM_PUBKEY', `${platformKem.error.slice(0, 120)} — /v1/vault/holders will answer 503`);
+    problems.push('VAULT_HOLDER_PLATFORM_KEM_PUBKEY is not set or invalid: no user can create a vault');
   }
   // Which custody mode this host runs, said plainly. Under `platform` the
   // escrow's 2-of-3 is a database rule rather than a chain rule, and that is
