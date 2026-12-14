@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # setup-devnet.sh: SettlX's OpenBao on the devnet host (docs/runbooks/key-custody.md), run as the engine's user (apps)
-# from a directory holding bao.hcl, settlx-secret and unseal.sh.
+# from a directory holding bao.hcl and the scripts beside it (ops/openbao).
 #
 # Starts the container (capped, published on 127.0.0.1:8200 only), initialises it with three unlock shares of which
 # two unlock it, unlocks it, mounts the key-value store at secret/, and creates the deal engine's AppRole: read-only on
-# secret/settlx/*, tokens of 60 s. Leaves the root token in $D/root-token (mode 600) for migrate-env.mjs; finish.sh
-# revokes it. Prints no secret: shares, root token and AppRole credentials go straight into files.
+# secret/settlx/*, tokens of 60 s, and turns on daily snapshots (enable-snapshots.sh). Leaves the root token in
+# $D/root-token (mode 600) for migrate-env.mjs; finish.sh revokes it. Prints no secret:
+# shares, root token and AppRole credentials go straight into files.
 #
 # Refuses to run twice: an initialised OpenBao is never initialised again (that would orphan every secret in it).
 set -euo pipefail
@@ -18,8 +19,9 @@ here=$(cd "$(dirname "$0")" && pwd)
 [ ! -e "$D/data/raft" ] || { echo "OpenBao already holds data in $D/data: not set up again"; exit 1; }
 mkdir -p "$D"/{config,data,unseal,approle,bin}
 cp "$here/bao.hcl" "$D/config/bao.hcl"
-cp "$here/settlx-secret" "$here/unseal.sh" "$here/root-token.sh" "$here/postgres-compose" "$D/bin/"
-chmod 700 "$D/bin/settlx-secret" "$D/bin/unseal.sh" "$D/bin/root-token.sh" "$D/bin/postgres-compose"
+for f in settlx-secret unseal.sh root-token.sh postgres-compose snapshot.sh drill.sh enable-snapshots.sh; do
+  cp "$here/$f" "$D/bin/$f"; chmod 700 "$D/bin/$f"
+done
 
 docker run -d --name settlx-openbao --restart unless-stopped \
   --user "$(id -u):$(id -g)" --memory 256m --cpus 0.5 --pids-limit 256 \
@@ -55,6 +57,9 @@ api POST auth/approle/role/settlx-deal-engine/secret-id | jq -r '.data.secret_id
 
 # No auto-unlock: the shares leave this host right after set-up (below), so after a reboot or a container restart
 # OpenBao stays locked until an operator unlocks it from their own machine (ops/openbao/remote unseal).
+
+# Daily snapshots (encrypted; useless without two unlock shares), and the first one.
+"$D/bin/enable-snapshots.sh" "$D/root-token"
 
 curl -s "$addr/v1/sys/seal-status" | jq -c '{initialized, sealed, version, storage_type}'
 ls -l "$D/unseal" "$D/approle" "$D/root-token" | awk '{print $1, $NF}'
