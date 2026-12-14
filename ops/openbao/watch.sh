@@ -2,7 +2,7 @@
 # watch.sh: the devnet's key-custody watch (docs/runbooks/key-custody.md). Cron runs it every 5 minutes as apps
 # (alerts-setup.sh installs it). It checks that:
 #   - OpenBao answers and is unlocked (after a reboot it stays locked until someone runs ops/openbao/remote unseal);
-#   - the deal engine's health check answers 200;
+#   - the deal engine's own health check (GET /health on its port, 4000 on the devnet) answers 200;
 #   - the newest OpenBao snapshot is less than 26 hours old.
 # It messages Telegram when something goes wrong, again every 6 hours while it stays wrong, and once when it is fixed.
 # A message names the problem, never a secret. The bot's token and chat id are in /home/apps/openbao/alert, outside
@@ -12,7 +12,7 @@ set -uo pipefail
 D="${SETTLX_BAO_DIR:-/home/apps/openbao}"
 A="$D/alert"
 addr="${BAO_ADDR:-http://127.0.0.1:8200}"
-health="${ENGINE_HEALTH_URL:-http://127.0.0.1:3000/api/health}"
+health="${ENGINE_HEALTH_URL:-http://127.0.0.1:4000/health}"  # the engine itself (PORT=4000); 3000 is another service
 api="${TELEGRAM_API:-https://api.telegram.org}"
 max_age_h="${SNAPSHOT_MAX_AGE_H:-26}"
 remind_s=$(( ${REMIND_H:-6} * 3600 ))
