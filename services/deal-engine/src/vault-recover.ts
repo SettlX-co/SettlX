@@ -33,14 +33,20 @@
  *
  * Usage:
  *   ACCOUNT_EMAIL=someone@example.com \
- *   RECOVERY_PEER_HOLDER=user RECOVERY_PEER_PRIVKEY=0x... \
+ *   RECOVERY_PEER_HOLDER=user RECOVERY_PEER_PRIVKEY=0x... RECOVERY_PEER_KEM_SEED=0x... \
  *     pnpm --filter @settlx/deal-engine exec tsx src/vault-recover.ts [--reveal]
  *
- * `VAULT_HOLDER_PLATFORM_PRIVKEY` comes from the host environment.
- * `RECOVERY_PEER_*` come from the user, for this run only.
+ * `VAULT_HOLDER_PLATFORM_PRIVKEY` and `VAULT_HOLDER_PLATFORM_KEM_SEED` come from the secret provider.
+ * `RECOVERY_PEER_*` come from the user, for this run only. Shares are sealed with ML-KEM-768 around their ECIES
+ * wrapping (share-kem.ts), so each holder brings two keys: its secp256k1 private key and its 32-byte ML-KEM seed, hex
+ * with or without 0x (the device's are the browser's `settlx.device-holder.v1` and `settlx.device-holder-kem.v1`; the
+ * user's both derive from the vault being recovered, so no user can supply them today: docs/Key-Vault.md, known gap).
+ * A vault from before the ML-KEM layer needs no seed.
  */
 
-import { recoverVault, type ShareCrypto, type VaultHolder } from '@settlx/shared';
+import {
+  isKemSealed, mlKem768FromSeed, openShare, recoverVault, type ShareCrypto, type VaultHolder,
+} from '@settlx/shared';
 import { createHash } from 'crypto';
 import { DealRepository } from './deal.repository';
 import { blindIndex, keys } from './crypto';
@@ -48,11 +54,31 @@ import { db } from './db/client';
 import * as schema from './db/schema';
 import { eq } from 'drizzle-orm';
 import { secretOrUndefined } from './secrets';
+import { parseSeed32 } from './vault-kem';
 
 function req(name: string): string {
   const v = process.env[name];
   if (!v) throw new Error(`${name} must be set`);
   return v;
+}
+
+/** A holder's 32-byte ML-KEM seed (hex, 0x optional) as its secret key, or undefined when none was given. */
+async function kemSecretKey(name: string, hex: string | undefined): Promise<Uint8Array | undefined> {
+  if (!hex) return undefined;
+  const seed = parseSeed32(name, hex);
+  const { secretKey } = await mlKem768FromSeed(seed);
+  seed.fill(0);
+  return secretKey;
+}
+
+/**
+ * The ECIES-wrapped share inside a stored one. A share sealed with ML-KEM-768 (every vault since 2026-12-14) needs the
+ * holder's ML-KEM key as well; a share from before has no such layer and is returned as stored.
+ */
+async function eciesShareOf(holder: VaultHolder, stored: string, kem: Uint8Array | undefined, kemVar: string) {
+  if (!isKemSealed(stored)) return stored;
+  if (!kem) throw new Error(`${holder}'s share is sealed with ML-KEM-768: ${kemVar} must be set`);
+  return openShare(holder, stored, kem);
 }
 
 async function main() {
@@ -72,6 +98,9 @@ async function main() {
     );
   }
   const privPeer = req('RECOVERY_PEER_PRIVKEY');
+  // The ML-KEM-768 halves of the same two holders: the platform's seed from the key manager, the peer's from the user.
+  const kemPlatform = await kemSecretKey('VAULT_HOLDER_PLATFORM_KEM_SEED', secretOrUndefined('VAULT_HOLDER_PLATFORM_KEM_SEED'));
+  const kemPeer = await kemSecretKey('RECOVERY_PEER_KEM_SEED', process.env.RECOVERY_PEER_KEM_SEED);
 
   const bidx = await blindIndex(keys(), email, 'ci');
   const [customer] = await db.select().from(schema.customers)
@@ -84,10 +113,18 @@ async function main() {
 
   const core = require('@securex/core') as ShareCrypto;
 
+  // The ML-KEM layer comes off the two shares used first; recoverVault then works on the ECIES shares inside.
+  const stored = vault.shares as Record<VaultHolder, string>;
+  const shares = { ...stored };
+  shares.platform = await eciesShareOf('platform', stored.platform, kemPlatform, 'VAULT_HOLDER_PLATFORM_KEM_SEED');
+  shares[peerHolder] = await eciesShareOf(peerHolder, stored[peerHolder], kemPeer, 'RECOVERY_PEER_KEM_SEED');
+  kemPlatform?.fill(0);
+  kemPeer?.fill(0);
+
   const secret = await recoverVault(
     core,
     {
-      shares: vault.shares as Record<VaultHolder, string>,
+      shares,
       commitments: vault.commitments as [string, string, string],
     },
     [
@@ -108,15 +145,27 @@ async function main() {
   // that key from the recovered secret, and use it to open the user's share.
   // Only the real vault yields a private key that can, because ECIES will not
   // decrypt to any other.
-  const { dealKeyFromVault, accountSalt, toHex } = await import('@settlx/shared');
+  const { dealKeyFromVault, accountSalt, toHex, recoveryKemSeedFromVault } = await import('@settlx/shared');
   const { ethers } = await import('ethers');
   const accountKey = await dealKeyFromVault(new Uint8Array(secret), accountSalt(customer.userId));
   const selfWallet = new ethers.Wallet(toHex(accountKey));
   accountKey.fill(0);
 
-  const userShare = (vault.shares as Record<string, string>).user;
+  // A sealed user share is opened with the user's ML-KEM key, which derives from the recovered vault too: both layers
+  // then prove the vault.
   let provenByUserShare = false;
   try {
+    let userShare = stored.user;
+    if (isKemSealed(userShare)) {
+      const seed = await recoveryKemSeedFromVault(new Uint8Array(secret), customer.userId);
+      const { secretKey } = await mlKem768FromSeed(seed);
+      seed.fill(0);
+      try {
+        userShare = await openShare('user', userShare, secretKey);
+      } finally {
+        secretKey.fill(0);
+      }
+    }
     core.unwrapShare(selfWallet.privateKey, Buffer.from(userShare, 'base64'));
     provenByUserShare = true;
   } catch {

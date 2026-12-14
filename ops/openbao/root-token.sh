@@ -33,4 +33,4 @@ ENC="$enc" OTP="$otp" node -e '
   if (e.length !== p.length) { console.error("encoded token and pad differ in length"); process.exit(1); }
   process.stdout.write(Buffer.from(e.map((b, i) => b ^ p[i])).toString());' > "$out"
 unset enc otp
-curl -sf -H "X-Vault-Token: $(cat "$out")" "$addr/v1/auth/token/lookup-self" | jq -r '"root token ready: policies=\(.data.policies|join(",")) in '"$out"'"'
+printf 'header = "X-Vault-Token: %s"\n' "$(cat "$out")" | curl -sf -K - "$addr/v1/auth/token/lookup-self" | jq -r '"root token ready: policies=\(.data.policies|join(",")) in '"$out"'"'

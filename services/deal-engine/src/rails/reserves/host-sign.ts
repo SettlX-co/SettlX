@@ -3,7 +3,7 @@ import { ethers } from 'ethers';
 import { evmChainById } from '@settlx/shared';
 import { Keypair, Networks } from '@stellar/stellar-sdk';
 import { DealRepository } from '../../deal.repository';
-import { initSecrets, PLATFORM_SECRETS } from '../../secrets';
+import { initSecrets, BOOT_SECRETS } from '../../secrets';
 import { cosignerPost } from './cosigner';
 import { cosignPath } from './evm-vaults';
 import type { MoveRow } from './runner';
@@ -117,7 +117,7 @@ async function main() {
   }
   const p = readPayload(v.payload!);
   describe(p).forEach((l) => console.log(l));
-  await initSecrets(PLATFORM_SECRETS);
+  await initSecrets(BOOT_SECRETS);
   const repo = new DealRepository();
   const d: HostDeps = {
     vaults: async (network) => (await repo.railVaults(network)).map((r: any) => ({ id: r.id, address: r.address, status: r.status, owners: r.owners as string[] })),

@@ -219,6 +219,14 @@ export function __resetSecretsForTest(): void {
  * Every secret the platform holds. Listed in one place so `initSecrets` and
  * `checkup` cannot disagree about what custody is supposed to cover.
  */
+/**
+ * Platform secrets only an operator's tool reads: the platform's two vault-holder keys, which open its share of every
+ * user's vault. The server, the mint and host-sign never need them, so `BOOT_SECRETS` leaves them out and they sit in
+ * no long-running process; `secretOrUndefined` still fetches them on demand for vault-recover, vault:holder:kem-pubkey
+ * and checkup.
+ */
+export const TOOL_ONLY_SECRETS: readonly string[] = ['VAULT_HOLDER_PLATFORM_PRIVKEY', 'VAULT_HOLDER_PLATFORM_KEM_SEED'];
+
 export const PLATFORM_SECRETS: readonly string[] = [
   // money
   'SPONSOR_SECRET',
@@ -248,8 +256,10 @@ export const PLATFORM_SECRETS: readonly string[] = [
   'SECUREX_REGISTRAR_KEY',
   'SECUREX_LENDER_KEY',
   'SECUREX_TOKEN_ADMIN_KEY',
-  // vault recovery: the platform's holder key (vault-recover.ts)
+  // vault recovery: the platform's holder keys, ECIES and ML-KEM-768 (vault-recover.ts, vault-holder-kem-pubkey.ts);
+  // TOOL_ONLY_SECRETS: read on demand by those tools and checkup, never loaded at boot
   'VAULT_HOLDER_PLATFORM_PRIVKEY',
+  'VAULT_HOLDER_PLATFORM_KEM_SEED',
   // the database connection string carries its password
   'DATABASE_URL',
   'SECUREX_PLATFORM_PQ_SEED',
@@ -261,3 +271,6 @@ export const PLATFORM_SECRETS: readonly string[] = [
   // storage
   'S3_SECRET_ACCESS_KEY',
 ];
+
+/** What a long-running process loads at boot: every platform secret but the tool-only ones. */
+export const BOOT_SECRETS: readonly string[] = PLATFORM_SECRETS.filter((n) => !TOOL_ONLY_SECRETS.includes(n));

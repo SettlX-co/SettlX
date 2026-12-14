@@ -44,6 +44,32 @@ The vault secret is split 2-of-3 with Shamir, each share ECIES-wrapped to one
 holder's public key, each with a commitment so a bad share is caught before
 anything is reconstructed rather than after.
 
+Since 2026-12-14 each ECIES-wrapped share is **sealed again with ML-KEM-768**
+(FIPS 203) to the same holder's post-quantum key
+(`packages/shared/src/share-kem.ts`). All three shares sit in one database row,
+and a quantum computer recovers a secp256k1 private key from its public key:
+the platform's is published to every client, and the user's account key is
+registered. Without the second layer, a dump taken today opens two shares
+later, which is the whole vault. With it, opening a share needs the holder's
+ML-KEM key and its secp256k1 key; either layer alone keeps the share closed.
+
+Each holder's ML-KEM key is independent of its secp256k1 key, because a key
+derived from a secp256k1 private key falls with it:
+
+| holder | ML-KEM-768 key from |
+|---|---|
+| `user` | the vault secret, HKDF info `ml-kem-768:<account salt>` (`recoveryKemSeedFromVault`) |
+| `device` | 32 random bytes in this browser, `localStorage` `settlx.device-holder-kem.v1` |
+| `platform` | `VAULT_HOLDER_PLATFORM_KEM_SEED` in OpenBao; its public key is served by `/v1/vault/holders` |
+
+A sealed share reads `mlkem768.v1.` + base64(ML-KEM ciphertext, AES-GCM IV,
+AES-256-GCM of the ECIES share under HKDF-SHA256 of the shared secret). The
+holder's name is bound in the HKDF info and as GCM associated data. The server
+refuses a vault whose shares lack the layer (`VAULT_SHARE_NOT_PQ`), and answers
+503 on `/v1/vault/holders` while the platform's ML-KEM key is not configured.
+Vaults created before the layer keep their ECIES-only shares; they stay
+recoverable, and are exactly as exposed as before.
+
 | holder | lives | covers |
 |---|---|---|
 | `user` | exported at creation, kept by the user | passkey *and* device both gone |
@@ -73,7 +99,9 @@ one, and why the third is the user's rather than a second platform key.
 | variable | what |
 |---|---|
 | `VAULT_HOLDER_PLATFORM_PUBKEY` | secp256k1 public key clients wrap the platform share to. Without it `GET /v1/vault/holders` answers 503 and nobody can create a vault. |
-| `VAULT_HOLDER_PLATFORM_PRIVKEY` | its private half, on the host, read only by `vault-recover`. |
+| `VAULT_HOLDER_PLATFORM_PRIVKEY` | its private half, in OpenBao, read only by `vault-recover`. |
+| `VAULT_HOLDER_PLATFORM_KEM_PUBKEY` | the platform's ML-KEM-768 public key (base64) every share is sealed to. Without it, or if it does not decode, `GET /v1/vault/holders` answers 503. `pnpm --filter @settlx/deal-engine vault:holder:kem-pubkey` prints it from the seed. |
+| `VAULT_HOLDER_PLATFORM_KEM_SEED` | its 32-byte seed, in OpenBao only, made there by `ops/openbao/remote new-seed HOST SHARE SHARE VAULT_HOLDER_PLATFORM_KEM_SEED` and never printed. Read only by `vault-recover` and `vault:holder:kem-pubkey`. Replacing it strands the platform share of every vault. |
 
 `VAULT_HOLDER_A_*` and `VAULT_HOLDER_B_*` are gone. `pnpm checkup` warns if they
 are still set, because a configured-looking deployment that nothing reads is
@@ -90,9 +118,23 @@ run**. It cannot be run against someone without their participation:
 
 ```bash
 ACCOUNT_EMAIL=someone@example.com \
-RECOVERY_PEER_HOLDER=user RECOVERY_PEER_PRIVKEY=0x... \
+RECOVERY_PEER_HOLDER=device RECOVERY_PEER_PRIVKEY=0x... RECOVERY_PEER_KEM_SEED=0x... \
   pnpm --filter @settlx/deal-engine exec tsx src/vault-recover.ts
 ```
+
+Each holder brings both of its keys: the secp256k1 private key and the 32-byte
+ML-KEM seed (hex, `0x` optional). The platform's come from OpenBao. A vault
+from before the ML-KEM layer needs no seed. The device's are this browser's
+`settlx.device-holder.v1` and `settlx.device-holder-kem.v1`; creating a vault is
+refused in a browser that cannot keep them.
+
+**Known gap: the `user` holder cannot recover today.** Both of its keys, the
+ECIES account key and the ML-KEM seed, derive from the vault secret itself, and
+the app shows the user only their sealed share, never a key. So a user who has
+lost their passkey and their browser has nothing that opens the user share; in
+practice recovery is platform + device. This predates the ML-KEM layer (the
+ECIES half already derived from the vault). The fix is a recovery code shown
+once at vault creation, from which both user holder keys derive independently.
 
 It prints nothing secret unless `--reveal` is passed, and it proves it recovered
 the *right* vault rather than merely a self-consistent one: it derives the
@@ -105,6 +147,7 @@ which only the real vault can do.
 |---|---|
 | `packages/shared/src/vault.ts` | secret, wrapping (v1 passphrase, v2 PRF), HKDF derivations |
 | `packages/shared/src/vault-recovery.ts` | the 2-of-3 split and recombination, holders |
+| `packages/shared/src/share-kem.ts` | the ML-KEM-768 layer on each share: holder keys, seal, open |
 | `packages/shared/src/prf.ts` | reading a PRF result, failing closed when absent |
 | `packages/shared/src/device-holder.ts` | this browser's share key |
 | `apps/web/src/vault-unlock.ts` | the passkey ceremonies |

@@ -62,12 +62,19 @@ import type { WrappedVault } from './vault';
 export type VaultHolder = 'user' | 'device' | 'platform';
 export const VAULT_HOLDERS: readonly VaultHolder[] = ['user', 'device', 'platform'] as const;
 
+/**
+ * The prefix of a share sealed with ML-KEM-768 around its ECIES wrapping (`share-kem.ts`). Defined here, without the
+ * post-quantum code, so `recoverVault` can tell a sealed share from a bare ECIES one and say what to do with it.
+ */
+export const SHARE_KEM_PREFIX = 'mlkem768.v1.';
+
 /** What the server stores for one user. None of it is secret on its own. */
 export interface VaultRecord {
   /** The passphrase-encrypted vault. Useless without the passphrase. */
   readonly wrapped: WrappedVault;
   /**
-   * One ECIES-wrapped Shamir share per holder, base64.
+   * One ECIES-wrapped Shamir share per holder, base64; since 2026-12-14 sealed again with ML-KEM-768
+   * (`SHARE_KEM_PREFIX`, `share-kem.ts`) so a quantum computer that breaks ECIES still opens nothing.
    *
    * Stored together deliberately: the protection is that a *reader* of this
    * record cannot decrypt any share without the corresponding private key,
@@ -197,6 +204,12 @@ export async function recoverVault(
   for (const h of held) {
     const wrapped = record.shares[h.holder];
     if (!wrapped) throw new Error(`no stored share for holder ${h.holder}`);
+    if (wrapped.startsWith(SHARE_KEM_PREFIX)) {
+      throw new Error(
+        `${h.holder}'s share is sealed with ML-KEM: open it with openShare (share-kem) and the holder's ML-KEM key ` +
+          `first, then recover from the ECIES share inside.`,
+      );
+    }
 
     let share: Buffer;
     try {

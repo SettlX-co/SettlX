@@ -28,6 +28,10 @@
       "types": "./dist/pq.d.ts",
       "default": "./dist/pq.js"
     },
+    "./share-kem": {
+      "types": "./dist/share-kem.d.ts",
+      "default": "./dist/share-kem.js"
+    },
     "./package.json": "./package.json"
   }
 }

@@ -81,8 +81,11 @@ export async function fetchVault(): Promise<StoredVault | null> {
  * seen here, and the server must not be the one to choose them: a server that
  * supplied two of the three holder keys could open the vault it helped create.
  */
-export async function fetchHolderKeys(): Promise<{ platform: string }> {
-  return api<{ platform: string }>('/v1/vault/holders');
+export async function fetchHolderKeys(): Promise<{ platform: string; platformKem: string }> {
+  const keys = await api<{ platform: string; platformKem?: string }>('/v1/vault/holders');
+  // An engine without the ML-KEM key answers 503; one too old to send it is refused here rather than splitting to it.
+  if (!keys.platformKem) throw new Error('the server sent no post-quantum recovery key: a vault cannot be created yet');
+  return { platform: keys.platform, platformKem: keys.platformKem };
 }
 
 /**

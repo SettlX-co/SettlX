@@ -14,6 +14,9 @@
 #                                     restore drill: restore a snapshot (the host's newest, or the local file SNAPSHOT,
 #                                     copied up for the drill and removed after) into a throwaway OpenBao on the host,
 #                                     unlock it with the shares and check that the secrets read the same as live ones
+#   remote new-seed HOST SHARE SHARE NAME
+#                                     generate a 32-byte seed on the host straight into OpenBao as NAME (new-seed.sh;
+#                                     refuses an existing NAME), with a one-time root token revoked and shredded after
 #   remote alerts HOST TOKEN_FILE [CHAT_ID]
 #                                     connect the key-custody watch to a Telegram bot (token read from TOKEN_FILE, sent on
 #                                     stdin); without CHAT_ID, the chat that last wrote to the bot
@@ -22,7 +25,7 @@
 set -euo pipefail
 D=/home/apps/openbao
 UNIT=settlx-deal-engine
-cmd="${1:?usage: remote take-shares|unseal|root-token|snapshot|drill|alerts HOST ...}"; host="${2:?HOST}"; shift 2
+cmd="${1:?usage: remote take-shares|unseal|root-token|snapshot|drill|new-seed|alerts HOST ...}"; host="${2:?HOST}"; shift 2
 shares() { for f in "$@"; do [ -s "$f" ] || { echo "no share in $f" >&2; exit 1; }; tr -d '\r\n' < "$f"; echo; done; }
 case "$cmd" in
   take-shares)
@@ -67,6 +70,29 @@ case "$cmd" in
       [ -n "$target" ] || { echo "the host has no snapshot yet" >&2; exit 1; }
     fi
     shares "$s1" "$s2" | ssh "$host" "$D/bin/drill.sh $target"
+    ;;
+  new-seed)
+    s1="${1:?SHARE}"; s2="${2:?SHARE}"; name="${3:?NAME}"
+    [[ "$name" =~ ^[A-Z][A-Z0-9_]{0,63}$ ]] || { echo "bad secret name $name" >&2; exit 2; }
+    here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+    for f in new-seed.sh root-token.sh; do scp -q "$here/$f" "$host:$D/bin/$f"; ssh "$host" "chmod 700 $D/bin/$f"; done
+    # One session: the cleanup trap is set before the root token exists, so it is revoked and its file shredded
+    # whatever fails after it (root-token.sh's own check, new-seed.sh).
+    # The token travels to curl in a config on stdin, never in an argument list. Shares arrive on stdin.
+    shares "$s1" "$s2" | ssh "$host" "bash -c '
+      tok=$D/root-token
+      cleanup() {
+        if [ -s \$tok ]; then
+          printf \"header = \\\"X-Vault-Token: %s\\\"\\n\" \"\$(cat \$tok)\" \\
+            | curl -s -o /dev/null -w \"root token revoked: HTTP %{http_code}\\n\" -K - -X POST http://127.0.0.1:8200/v1/auth/token/revoke-self
+        fi
+        [ -e \$tok ] && shred -u \$tok
+        return 0
+      }
+      trap cleanup EXIT
+      [ ! -e \$tok ] || { echo \"\$tok exists: revoke and remove it first\"; trap - EXIT; exit 1; }
+      bash $D/bin/root-token.sh \$tok && bash $D/bin/new-seed.sh \$tok $name
+    '"
     ;;
   alerts)
     tf="${1:?TOKEN_FILE}"; [ -s "$tf" ] || { echo "no token in $tf" >&2; exit 1; }

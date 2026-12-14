@@ -14,3 +14,4 @@ export * from './evm-chains';
 export * from './token-units';
 export * from './inspections';
 export * from './pq';
+export * from './share-kem';
