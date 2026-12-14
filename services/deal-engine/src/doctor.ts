@@ -8,7 +8,8 @@ import { PgTable } from 'drizzle-orm/pg-core';
 import { schema } from './db/client';
 import { describeStorage } from './blob-store';
 import { secretProvider, initSecrets, secretOrUndefined, PLATFORM_SECRETS } from './secrets';
-import { platformKemPublicKey } from './vault-kem';
+import { platformKemMatchesSeed, platformKemPublicKey } from './vault-kem';
+import { ethers } from 'ethers';
 
 /**
  * One command that answers "what is THIS deployment actually using?".
@@ -510,6 +511,34 @@ async function main() {
   } else {
     line(BAD, 'VAULT_HOLDER_PLATFORM_KEM_PUBKEY', `${platformKem.error.slice(0, 120)} — /v1/vault/holders will answer 503`);
     problems.push('VAULT_HOLDER_PLATFORM_KEM_PUBKEY is not set or invalid: no user can create a vault');
+  }
+  // The served public keys must be the ones the platform's secrets derive. A key copied from another environment, or
+  // a seed regenerated after a lost entry, seals every new vault's platform share to a key nobody holds, and only a
+  // recovery would notice.
+  const holderPriv = secretOrUndefined('VAULT_HOLDER_PLATFORM_PRIVKEY');
+  if (platformHolder && holderPriv) {
+    let derived = '';
+    try { derived = new ethers.Wallet(holderPriv.trim()).signingKey.compressedPublicKey; } catch { /* reported below */ }
+    if (derived.toLowerCase() === platformHolder.trim().toLowerCase()) {
+      line(OK, 'vault holder ECIES pair', 'VAULT_HOLDER_PLATFORM_PRIVKEY derives the served public key');
+    } else {
+      line(BAD, 'vault holder ECIES pair', 'VAULT_HOLDER_PLATFORM_PRIVKEY does not derive VAULT_HOLDER_PLATFORM_PUBKEY');
+      problems.push('the served vault holder public key is not the private key\'s: platform shares are sealed to a key nobody holds');
+    }
+  } else if (platformHolder) {
+    line(WARN, 'vault holder ECIES pair', 'VAULT_HOLDER_PLATFORM_PRIVKEY not readable here: pair not checked');
+  }
+  const kemSeed = secretOrUndefined('VAULT_HOLDER_PLATFORM_KEM_SEED');
+  if (platformKem.ok && kemSeed) {
+    const same = await platformKemMatchesSeed(platformKem.key, kemSeed).catch(() => false);
+    if (same) {
+      line(OK, 'vault holder ML-KEM pair', 'VAULT_HOLDER_PLATFORM_KEM_SEED derives the served public key');
+    } else {
+      line(BAD, 'vault holder ML-KEM pair', 'VAULT_HOLDER_PLATFORM_KEM_SEED does not derive VAULT_HOLDER_PLATFORM_KEM_PUBKEY');
+      problems.push('the served ML-KEM vault holder key is not the seed\'s: platform shares are sealed to a key nobody holds');
+    }
+  } else if (platformKem.ok) {
+    line(WARN, 'vault holder ML-KEM pair', 'VAULT_HOLDER_PLATFORM_KEM_SEED not readable here: pair not checked');
   }
   // Which custody mode this host runs, said plainly. Under `platform` the
   // escrow's 2-of-3 is a database rule rather than a chain rule, and that is

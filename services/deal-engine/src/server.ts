@@ -72,7 +72,7 @@ import { PDFParse } from 'pdf-parse';
 import rateLimit from '@fastify/rate-limit';
 import { chatWithAssistant, autofillDealForm } from './assistant';
 import * as mfa from './mfa';
-import { initSecrets, secretOrUndefined, secretProvider, PLATFORM_SECRETS } from './secrets';
+import { initSecrets, secretOrUndefined, secretProvider, BOOT_SECRETS } from './secrets';
 import { stepUpAction, parseStepUpOperation, type StepUpOperation } from './step-up';
 import { permittedApprover, custodianMayPerform, type ApproverIdentity } from './approvers';
 import { checkCreate, checkAccept, railsAllowed, walletReceives, type Party } from './modes';
@@ -8359,7 +8359,7 @@ async function start() {
     // no-op over the environment; under `file` or `command` it is the only
     // point at which the keys are fetched, and every later read is served from
     // memory rather than from the environment.
-    const { loaded, missing } = await initSecrets(PLATFORM_SECRETS);
+    const { loaded, missing } = await initSecrets(BOOT_SECRETS);
     // @settlx/settlement holds every Stellar signing path. Installing the
     // resolver here is what makes those keys follow the same custody as the
     // rest; without it they would still be read straight from the environment.

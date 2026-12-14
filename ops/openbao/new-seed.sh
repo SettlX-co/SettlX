@@ -5,7 +5,7 @@
 # field "value". It is never printed, never in a command line and never written to disk outside OpenBao. Refuses when
 # NAME already holds a value: replacing a seed strands everything sealed or signed under the old one (for
 # VAULT_HOLDER_PLATFORM_KEM_SEED, the platform layer of every vault's recovery share).
-# Run by `ops/openbao/remote new-seed`, which makes the root token and revokes it after.
+# Run by `ops/openbao/remote new-seed`, which installs this script, makes the root token and revokes it after.
 set -euo pipefail
 umask 077
 tok="${1:?ROOT_TOKEN_FILE}"; name="${2:?NAME}"
@@ -22,7 +22,7 @@ esac
 # The seed goes from /dev/urandom through a pipe into the request body: never in an argument list (ps) or a variable
 # exported to a child. cas=0: OpenBao refuses the write if NAME appeared meanwhile.
 body=$(head -c 32 /dev/urandom | od -An -tx1 -v | tr -d ' \n' | jq -Rc '{data: {value: ("0x" + .)}, options: {cas: 0}}')
-jq -e '.data.value | test("^0x[0-9a-f]{64}$")' >/dev/null <<<"$body" || { echo "seed generation failed"; exit 1; }
+printf '%s' "$body" | jq -e '.data.value | test("^0x[0-9a-f]{64}$")' >/dev/null || { echo "seed generation failed"; exit 1; }
 code=$(hdr | curl -s -o /dev/null -w '%{http_code}' -K - -X POST "$addr/v1/secret/data/settlx/$name" \
   --data-binary @<(printf '%s' "$body"))
 unset body

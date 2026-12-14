@@ -123,8 +123,18 @@ RECOVERY_PEER_HOLDER=user RECOVERY_PEER_PRIVKEY=0x... RECOVERY_PEER_KEM_SEED=0x.
 ```
 
 Each holder brings both of its keys: the secp256k1 private key and the 32-byte
-ML-KEM seed. The platform's come from OpenBao. A vault from before the ML-KEM
-layer needs no seed.
+ML-KEM seed (hex, `0x` optional). The platform's come from OpenBao. A vault
+from before the ML-KEM layer needs no seed. The device's are this browser's
+`settlx.device-holder.v1` and `settlx.device-holder-kem.v1`; creating a vault is
+refused in a browser that cannot keep them.
+
+**Known gap: the `user` holder cannot recover today.** Both of its keys, the
+ECIES account key and the ML-KEM seed, derive from the vault secret itself, and
+the app shows the user only their sealed share, never a key. So a user who has
+lost their passkey and their browser has nothing that opens the user share; in
+practice recovery is platform + device. This predates the ML-KEM layer (the
+ECIES half already derived from the vault). The fix is a recovery code shown
+once at vault creation, from which both user holder keys derive independently.
 
 It prints nothing secret unless `--reveal` is passed, and it proves it recovered
 the *right* vault rather than merely a self-consistent one: it derives the

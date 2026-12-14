@@ -1,5 +1,5 @@
 import {
-  deviceHolderKemSeed, deviceHolderKey, newPrfSalt, newVaultSecret, prfOutputFrom, recoveryKemSeedFromVault, splitVault,
+  DEVICE_HOLDER_KEM_STORAGE_KEY, DEVICE_HOLDER_STORAGE_KEY, deviceHolderKemSeed, deviceHolderKey, newPrfSalt, newVaultSecret, prfOutputFrom, recoveryKemSeedFromVault, splitVault,
   unwrapVaultWithPrf, wrapVaultWithPrf,
   type AnyWrappedVault, type PrfWrappedVault, type ShareCrypto, type VaultHolder,
 } from '@settlx/shared';
@@ -144,11 +144,26 @@ export async function createVaultWithPasskey(
       deviceKem?.secretKey.fill(0);
     }
 
+    // The device share is sealed to two keys this browser must keep. If it cannot store them (a private window,
+    // blocked site data), the device share is dead the moment this tab closes: refuse rather than create a vault
+    // with one fewer working recovery path than it appears to have.
+    const deviceKey = deviceHolderKey(localStorage).publicKey;
+    let kept = false;
+    try {
+      kept = !!localStorage.getItem(DEVICE_HOLDER_STORAGE_KEY) && !!localStorage.getItem(DEVICE_HOLDER_KEM_STORAGE_KEY);
+    } catch { /* unreadable storage: not kept */ }
+    if (!kept) {
+      throw new Error(
+        'this browser cannot keep its recovery key (private window or blocked site data). ' +
+          'Open SettlX in a normal window that keeps site data, and create the vault there.',
+      );
+    }
+
     // splitVault CONSUMES the buffer it is given, so it gets a copy: the tab
     // still needs the secret it is holding.
     const rest = await splitVault(core, Buffer.from(secret), {
       user: self.publicKey,
-      device: deviceHolderKey(localStorage).publicKey,
+      device: deviceKey,
       platform: platformHolderKey,
     });
     // Each ECIES-wrapped share is sealed again to its holder's ML-KEM key: the server refuses one that is not.

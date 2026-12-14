@@ -10,20 +10,14 @@
  * that strands the platform share of every vault, as replacing VAULT_HOLDER_PLATFORM_PRIVKEY would.
  */
 import 'dotenv/config';
-import { ethers } from 'ethers';
 import { encodeKemPublicKey, mlKem768FromSeed } from '@settlx/shared';
 import { secretOrUndefined } from './secrets';
+import { parseSeed32 } from './vault-kem';
 
 async function main() {
   const hex = secretOrUndefined('VAULT_HOLDER_PLATFORM_KEM_SEED');
   if (!hex) throw new Error('VAULT_HOLDER_PLATFORM_KEM_SEED is not set in the secret provider');
-  let seed: Uint8Array;
-  try {
-    seed = ethers.getBytes(hex.trim());
-  } catch {
-    throw new Error('VAULT_HOLDER_PLATFORM_KEM_SEED must be 32 bytes of 0x-prefixed hex');
-  }
-  if (seed.length !== 32) throw new Error(`VAULT_HOLDER_PLATFORM_KEM_SEED must be 32 bytes, got ${seed.length}`);
+  const seed = parseSeed32('VAULT_HOLDER_PLATFORM_KEM_SEED', hex);
   const { publicKey, secretKey } = await mlKem768FromSeed(seed);
   seed.fill(0);
   secretKey.fill(0);

@@ -38,9 +38,10 @@
  *
  * `VAULT_HOLDER_PLATFORM_PRIVKEY` and `VAULT_HOLDER_PLATFORM_KEM_SEED` come from the secret provider.
  * `RECOVERY_PEER_*` come from the user, for this run only. Shares are sealed with ML-KEM-768 around their ECIES
- * wrapping (share-kem.ts), so each holder brings two keys: its secp256k1 private key and its 32-byte ML-KEM seed (the
- * user's derives from their vault with recoveryKemSeedFromVault, the device's is the browser's
- * `settlx.device-holder-kem.v1`). A vault from before the ML-KEM layer needs no seed.
+ * wrapping (share-kem.ts), so each holder brings two keys: its secp256k1 private key and its 32-byte ML-KEM seed, hex
+ * with or without 0x (the device's are the browser's `settlx.device-holder.v1` and `settlx.device-holder-kem.v1`; the
+ * user's both derive from the vault being recovered, so no user can supply them today: docs/Key-Vault.md, known gap).
+ * A vault from before the ML-KEM layer needs no seed.
  */
 
 import {
@@ -53,6 +54,7 @@ import { db } from './db/client';
 import * as schema from './db/schema';
 import { eq } from 'drizzle-orm';
 import { secretOrUndefined } from './secrets';
+import { parseSeed32 } from './vault-kem';
 
 function req(name: string): string {
   const v = process.env[name];
@@ -60,17 +62,10 @@ function req(name: string): string {
   return v;
 }
 
-/** A holder's 32-byte ML-KEM seed (0x hex) as its secret key, or undefined when none was given. */
+/** A holder's 32-byte ML-KEM seed (hex, 0x optional) as its secret key, or undefined when none was given. */
 async function kemSecretKey(name: string, hex: string | undefined): Promise<Uint8Array | undefined> {
   if (!hex) return undefined;
-  const { ethers } = await import('ethers');
-  let seed: Uint8Array;
-  try {
-    seed = ethers.getBytes(hex.trim());
-  } catch {
-    throw new Error(`${name} must be 32 bytes of 0x-prefixed hex`);
-  }
-  if (seed.length !== 32) throw new Error(`${name} must be 32 bytes, got ${seed.length}`);
+  const seed = parseSeed32(name, hex);
   const { secretKey } = await mlKem768FromSeed(seed);
   seed.fill(0);
   return secretKey;

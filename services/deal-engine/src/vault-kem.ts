@@ -1,5 +1,5 @@
 import {
-  decodeKemPublicKey, encodeKemPublicKey, ML_KEM_768_CIPHERTEXT_BYTES, SHARE_KEM_PREFIX,
+  decodeKemPublicKey, encodeKemPublicKey, mlKem768FromSeed, ML_KEM_768_CIPHERTEXT_BYTES, SHARE_KEM_PREFIX,
 } from '@settlx/shared';
 
 /**
@@ -44,4 +44,24 @@ export function wellFormedSealedShare(share: unknown): boolean {
   const body = share.slice(SHARE_KEM_PREFIX.length);
   if (!/^[A-Za-z0-9+/]+={0,2}$/.test(body) || body.length % 4 !== 0) return false;
   return Buffer.from(body, 'base64').length >= ML_KEM_768_CIPHERTEXT_BYTES + 12 + 16 + 1;
+}
+
+/** A 32-byte seed written as hex, with or without 0x (a device's `settlx.device-holder-kem.v1` is stored without). */
+export function parseSeed32(name: string, value: string): Uint8Array {
+  const hex = value.trim().replace(/^0x/i, '');
+  if (!/^[0-9a-fA-F]{64}$/.test(hex)) throw new Error(`${name} must be 32 bytes of hex (64 hex digits, 0x optional)`);
+  return Uint8Array.from(Buffer.from(hex, 'hex'));
+}
+
+/**
+ * Whether the ML-KEM public key the server hands to clients is the one `seedHex` derives. A served key nobody holds
+ * the seed of seals every new vault's platform share to a dead key, and nothing notices until a recovery: `checkup`
+ * runs this.
+ */
+export async function platformKemMatchesSeed(served: string, seedHex: string): Promise<boolean> {
+  const seed = parseSeed32('VAULT_HOLDER_PLATFORM_KEM_SEED', seedHex);
+  const { publicKey, secretKey } = await mlKem768FromSeed(seed);
+  seed.fill(0);
+  secretKey.fill(0);
+  return encodeKemPublicKey(publicKey) === served;
 }

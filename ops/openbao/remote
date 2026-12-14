@@ -74,12 +74,25 @@ case "$cmd" in
   new-seed)
     s1="${1:?SHARE}"; s2="${2:?SHARE}"; name="${3:?NAME}"
     [[ "$name" =~ ^[A-Z][A-Z0-9_]{0,63}$ ]] || { echo "bad secret name $name" >&2; exit 2; }
-    shares "$s1" "$s2" | ssh "$host" "bash $D/bin/root-token.sh $D/root-token"
-    # The token is revoked and its file shredded whatever new-seed.sh answers. It travels to curl in a config on stdin.
-    ssh "$host" "rc=0; $D/bin/new-seed.sh $D/root-token $name || rc=\$?
-      printf 'header = \"X-Vault-Token: %s\"\n' \"\$(cat $D/root-token)\" \\
-        | curl -s -o /dev/null -w 'root token revoked: HTTP %{http_code}\n' -K - -X POST http://127.0.0.1:8200/v1/auth/token/revoke-self
-      shred -u $D/root-token; exit \$rc"
+    here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+    for f in new-seed.sh root-token.sh; do scp -q "$here/$f" "$host:$D/bin/$f"; ssh "$host" "chmod 700 $D/bin/$f"; done
+    # One session: the cleanup trap is set before the root token exists, so it is revoked and its file shredded
+    # whatever fails after it (root-token.sh's own check, new-seed.sh).
+    # The token travels to curl in a config on stdin, never in an argument list. Shares arrive on stdin.
+    shares "$s1" "$s2" | ssh "$host" "bash -c '
+      tok=$D/root-token
+      cleanup() {
+        if [ -s \$tok ]; then
+          printf \"header = \\\"X-Vault-Token: %s\\\"\\n\" \"\$(cat \$tok)\" \\
+            | curl -s -o /dev/null -w \"root token revoked: HTTP %{http_code}\\n\" -K - -X POST http://127.0.0.1:8200/v1/auth/token/revoke-self
+        fi
+        [ -e \$tok ] && shred -u \$tok
+        return 0
+      }
+      trap cleanup EXIT
+      [ ! -e \$tok ] || { echo \"\$tok exists: revoke and remove it first\"; trap - EXIT; exit 1; }
+      bash $D/bin/root-token.sh \$tok && bash $D/bin/new-seed.sh \$tok $name
+    '"
     ;;
   alerts)
     tf="${1:?TOKEN_FILE}"; [ -s "$tf" ] || { echo "no token in $tf" >&2; exit 1; }
