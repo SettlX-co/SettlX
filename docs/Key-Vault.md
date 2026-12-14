@@ -118,7 +118,7 @@ run**. It cannot be run against someone without their participation:
 
 ```bash
 ACCOUNT_EMAIL=someone@example.com \
-RECOVERY_PEER_HOLDER=user RECOVERY_PEER_PRIVKEY=0x... RECOVERY_PEER_KEM_SEED=0x... \
+RECOVERY_PEER_HOLDER=device RECOVERY_PEER_PRIVKEY=0x... RECOVERY_PEER_KEM_SEED=0x... \
   pnpm --filter @settlx/deal-engine exec tsx src/vault-recover.ts
 ```
 
