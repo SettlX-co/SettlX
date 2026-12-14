@@ -12,7 +12,7 @@ import { ethers } from 'ethers';
  *
  * So it is a random key, written once, and kept. Clearing site data destroys
  * it. That is the documented cost of the device holder and it is why the
- * user's exported share exists as a last resort: losing both is the one state
+ * user's recovery code exists as a last resort: losing both is the one state
  * recovery cannot reach.
  *
  * ## Why secp256k1 and not the chain's curve

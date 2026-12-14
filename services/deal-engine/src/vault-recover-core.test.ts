@@ -123,7 +123,7 @@ describe('proving the recovered vault is this user\'s', () => {
     const peer = await peerHolderKeys({ RECOVERY_PEER_HOLDER: 'user', RECOVERY_CODE: v.code }, USER);
     const out = await recoverStoredVault(core, v.record, v.platform, peer);
     expect(await proveVault(new Uint8Array(out), USER, await registeredFrom(v.secret)))
-      .toEqual({ verdict: 'verified', matched: 3, checked: 3 });
+      .toEqual({ verdict: 'verified', recorded: 'absent', matched: 3, checked: 3 });
   });
 
   it('flags a self-consistent record that is not the user\'s vault', async () => {
@@ -131,7 +131,7 @@ describe('proving the recovered vault is this user\'s', () => {
     const v = await createdVault(); // a whole other record: its shares and commitments agree with each other
     const out = await recoverStoredVault(core, v.record, v.platform, await peerHolderKeys(v.deviceEnv, USER));
     expect(await proveVault(new Uint8Array(out), USER, await registeredFrom(theirs)))
-      .toEqual({ verdict: 'mismatch', checked: 3 });
+      .toEqual({ verdict: 'mismatch', recorded: 'absent', matched: 0, checked: 3 });
   });
 
   it('one derived key is proof; a key that predates the vault does not undo it', async () => {
@@ -142,7 +142,33 @@ describe('proving the recovered vault is this user\'s', () => {
       { dealId: 'deal-0', publicKeyJwk: { crv: 'secp256k1', publicKey: bootstrap.signingKey.compressedPublicKey, address: bootstrap.address } },
       account,
     ];
-    expect(await proveVault(secret, USER, rows)).toEqual({ verdict: 'verified', matched: 1, checked: 2 });
+    expect(await proveVault(secret, USER, rows)).toEqual({ verdict: 'verified', recorded: 'absent', matched: 1, checked: 2 });
+  });
+
+  it('verifies by the account address recorded with the vault, with no key registered', async () => {
+    const v = await createdVault();
+    const recorded = new ethers.Wallet(toHex(await dealKeyFromVault(v.secret, accountSalt(USER)))).address;
+    const out = await recoverStoredVault(core, v.record, v.platform, await peerHolderKeys(
+      { RECOVERY_PEER_HOLDER: 'user', RECOVERY_CODE: v.code }, USER,
+    ));
+    expect(await proveVault(new Uint8Array(out), USER, [], recorded))
+      .toEqual({ verdict: 'verified', recorded: 'match', matched: 0, checked: 0 });
+  });
+
+  it('a recorded address that does not derive is a mismatch, whatever registered key matches', async () => {
+    const secret = newVaultSecret();
+    const rows = await registeredFrom(secret);
+    const other = new ethers.Wallet(toHex(await dealKeyFromVault(newVaultSecret(), accountSalt(USER)))).address;
+    expect(await proveVault(secret, USER, rows, other))
+      .toEqual({ verdict: 'mismatch', recorded: 'mismatch', matched: 3, checked: 3 });
+  });
+
+  it('a record replaced whole passes its own address and fails on the registered keys', async () => {
+    const v = await createdVault();
+    const fakeAddress = new ethers.Wallet(toHex(await dealKeyFromVault(v.secret, accountSalt(USER)))).address;
+    const out = await recoverStoredVault(core, v.record, v.platform, await peerHolderKeys(v.deviceEnv, USER));
+    expect(await proveVault(new Uint8Array(out), USER, await registeredFrom(newVaultSecret()), fakeAddress))
+      .toEqual({ verdict: 'mismatch', recorded: 'match', matched: 0, checked: 3 });
   });
 
   it('says when there is nothing to check against', async () => {

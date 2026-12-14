@@ -13,8 +13,8 @@
  * ## The platform cannot run this alone, by design
  *
  * The platform holds ONE of the three shares. This tool therefore needs a
- * second one, and the only two that exist belong to the user: the key they
- * exported at vault creation, or the key held by one of their browsers. Both
+ * second one, and the only two that exist belong to the user: the recovery
+ * code they wrote down at vault creation, or the key held by one of their browsers. Both
  * have to be handed over by the user during the recovery, which means this
  * command cannot be run against someone without their participation.
  *
@@ -108,26 +108,34 @@ async function main() {
     peer.kemSecretKey?.fill(0);
   }
 
-  // Prove it is this user's vault, not merely a self-consistent pair of shares: every key the user registered
-  // derived from their vault, so derive them from this secret and compare (proveVault says why this replaces opening
-  // the user's share with a vault-derived key).
-  const proof = await proveVault(new Uint8Array(secret), customer.userId, await repo.signingKeysOf(customer.userId));
+  // Prove it is this user's vault, not merely a self-consistent pair of shares: the account address recorded at
+  // creation and every key the user registered derive from their vault, so derive them from this secret and compare
+  // (proveVault says why this replaces opening the user's share with a vault-derived key).
+  const proof = await proveVault(
+    new Uint8Array(secret), customer.userId, await repo.signingKeysOf(customer.userId), vault.accountAddress,
+  );
 
   console.log(`recovered ${email}'s vault (version ${vault.version}) with the platform and ${peer.holder} shares`);
   console.log(`  both share commitments matched`);
   console.log(`  secret is ${secret.length} bytes`);
   if (proof.verdict === 'verified') {
-    console.log(`  VERIFIED: ${proof.matched} of the ${proof.checked} signing keys this user registered derive`);
-    console.log('            from it, so this is their vault and not merely a');
+    const what = [
+      proof.recorded === 'match' ? 'the account address recorded with the vault' : null,
+      proof.checked ? `${proof.matched} of the ${proof.checked} signing keys this user registered` : null,
+    ].filter(Boolean).join(' and ');
+    console.log(`  VERIFIED: ${what} derive from it,`);
+    console.log('            so this is their vault and not merely a');
     console.log('            self-consistent pair of shares');
   } else if (proof.verdict === 'mismatch') {
-    console.log(`  WARNING: none of the ${proof.checked} signing keys this user registered derives`);
-    console.log("           from it. The shares recombined, but into something that");
-    console.log('           is not this vault. Do not use this secret.');
+    console.log(proof.recorded === 'mismatch'
+      ? '  WARNING: the account address recorded with the vault does NOT derive from it.'
+      : `  WARNING: none of the ${proof.checked} signing keys this user registered derives from it.`);
+    console.log("           The shares recombined, but into something that is not");
+    console.log('           this vault. Do not use this secret.');
   } else {
-    console.log('  UNPROVEN: this user has registered no signing key, so there is');
-    console.log('            nothing to check the secret against beyond the share');
-    console.log('            commitments. Nothing they signed depends on it yet.');
+    console.log('  UNPROVEN: this vault predates its recorded account address and the');
+    console.log('            user has registered no signing key, so there is nothing to');
+    console.log('            check the secret against beyond the share commitments.');
   }
   // A fingerprint, not the secret: enough to confirm two runs recovered the
   // same vault, useless to anyone who sees the terminal afterwards.

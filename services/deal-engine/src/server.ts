@@ -7989,15 +7989,15 @@ app.get('/v1/securex/deals/:dealId', { preHandler: requireAuth }, async (req, re
  * Public by definition, but behind auth anyway: they identify which admins a
  * deployment uses, and there is no reason to publish that to anyone who asks.
  *
- * The user's own holder key is the SIGNING key of their account-level
- * identity, which their browser derives from the vault it is about to create.
- * So the client supplies it rather than reading it here -- the server has
- * never seen it and must not be the one to choose it.
+ * The user's own holder keys derive from their recovery code, which their
+ * browser generates with the vault and shows them once (recovery-code.ts in
+ * @settlx/shared). So the client supplies them rather than reading them here
+ * -- the server never sees the code and must not be the one to choose it.
  */
 app.get('/v1/vault/holders', { preHandler: requireAuth }, async (_req, reply) => {
   // ONE key, not two. The platform used to hold two of the three shares, which
   // meant it could assemble any user's vault on its own. It now holds one, and
-  // the other two are the user's exported key and the browser's device key —
+  // the other two are the user's recovery-code key and the browser's device key —
   // neither of which the server has ever seen or may choose.
   const platform = process.env.VAULT_HOLDER_PLATFORM_PUBKEY;
   // The platform's ML-KEM-768 key: every share is sealed with it around the ECIES wrapping (share-kem.ts), so a
@@ -8076,7 +8076,7 @@ app.get('/v1/vault', { preHandler: requireAuth }, async (req, reply) => {
 
 app.post('/v1/vault', { preHandler: requireAuth }, async (req, reply) => {
   const u = (req as any).user;
-  const { wrapped, shares, commitments } = (req.body as any) ?? {};
+  const { wrapped, shares, commitments, accountAddress } = (req.body as any) ?? {};
 
   // v1 is passphrase-wrapped, v2 is wrapped under a passkey's PRF output. Both
   // are opaque here — the server stores the blob and cannot open either.
@@ -8102,9 +8102,19 @@ app.post('/v1/vault', { preHandler: requireAuth }, async (req, reply) => {
       || commitments.some((c: unknown) => typeof c !== 'string')) {
     return reply.code(400).send({ error: 'commitments must be three strings' });
   }
+  // The vault's account address, which vault-recover checks a recovered secret against. Public, and checked for
+  // shape only: the server cannot know whether it derives from the vault, and does not need to.
+  if (typeof accountAddress !== 'string' || !ethers.isAddress(accountAddress)) {
+    return reply.code(400).send({
+      error: 'accountAddress must be the vault\'s account address: reload the page and create the vault again',
+      code: 'VAULT_ACCOUNT_ADDRESS_MISSING',
+    });
+  }
 
   try {
-    const row = await repo.createVault({ userId: u.userId, wrapped, shares, commitments });
+    const row = await repo.createVault({
+      userId: u.userId, wrapped, shares, commitments, accountAddress: ethers.getAddress(accountAddress),
+    });
     await repo.recordAudit(null, u.userId, 'VAULT_CREATED', { version: row.version });
     return reply.code(201).send({ version: row.version, createdAt: row.createdAt });
   } catch (e) {

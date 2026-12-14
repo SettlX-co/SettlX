@@ -5,7 +5,7 @@ import {
   type AnyWrappedVault, type PrfWrappedVault, type ShareCrypto, type VaultHolder,
 } from '@settlx/shared';
 import { getAssertion } from './webauthn';
-import { useVault } from './signing';
+import { useVault, userIdentity } from './signing';
 
 /**
  * Opening and creating a vault with a passkey.
@@ -115,7 +115,8 @@ export async function createVaultWithPasskey(
   platformHolderKey: string,
   platformKemKey: string,
 ): Promise<{
-  wrapped: PrfWrappedVault; shares: Record<VaultHolder, string>; commitments: [string, string, string]; recoveryCode: string;
+  wrapped: PrfWrappedVault; shares: Record<VaultHolder, string>; commitments: [string, string, string];
+  accountAddress: string; recoveryCode: string;
 }> {
   const salt = newPrfSalt();
   const prf = await evaluatePrf(salt);
@@ -130,6 +131,8 @@ export async function createVaultWithPasskey(
     // The user holder's two keys, ECIES and ML-KEM, from the recovery code under separate HKDF labels: never from the
     // vault, which is what recovery is for when nothing can open.
     self = await userHolderKeysFromCode(recoveryCode, userId);
+    // The vault's account address, public, stored with it: what vault-recover checks a recovered secret against.
+    const { address: accountAddress } = await userIdentity(userId);
 
     // The ML-KEM-768 holder keys, one per holder and none derived from a secp256k1 key (share-kem.ts): the user's
     // from the recovery code, this browser's from its own stored seed, the platform's as served. Loaded on demand,
@@ -177,7 +180,7 @@ export async function createVaultWithPasskey(
       user: userKem!.publicKey, device: deviceKem!.publicKey, platform: platformKem,
     });
 
-    return { wrapped, shares, commitments: rest.commitments as [string, string, string], recoveryCode };
+    return { wrapped, shares, commitments: rest.commitments as [string, string, string], accountAddress, recoveryCode };
   } finally {
     prf.fill(0);
     secret.fill(0);

@@ -36,6 +36,15 @@ import { fetchHolderKeys, fetchVault, storeVault, type StoredVault } from './vau
  * data — and the code plus the platform's share is the way back. Nobody can
  * show the code again, the platform included, so this screen says so.
  */
+/**
+ * The recovery code between creation and "I have written it down", with the user it belongs to.
+ *
+ * Module scope, not component state, because the code cannot be shown again once lost and this screen does not live
+ * long: leaving the vault view, or a session expiry that drops the app back to Login, unmounts it. Here it lasts as
+ * long as the tab. Memory only: never stored, never sent.
+ */
+let pendingCode: { userId: string; code: string } | null = null;
+
 export default function VaultPanel({ userId }: { userId: string }) {
   const [stored, setStored] = useState<StoredVault | null>();
   const [loadErr, setLoadErr] = useState<string>();
@@ -44,8 +53,20 @@ export default function VaultPanel({ userId }: { userId: string }) {
   const [error, setError] = useState<string>();
   const [ok, setOk] = useState<string>();
 
-  // The recovery code, between creation and "I have written it down". Never stored, never sent.
-  const [recoveryCode, setRecoveryCode] = useState<string>();
+  const [recoveryCode, setRecoveryCode] = useState<string | undefined>(() => {
+    if (pendingCode && pendingCode.userId !== userId) pendingCode = null;
+    return pendingCode?.code;
+  });
+
+  const acknowledge = () => { pendingCode = null; setRecoveryCode(undefined); };
+
+  // Closing or reloading the tab is the one loss left: ask first.
+  useEffect(() => {
+    if (!recoveryCode) return;
+    const warn = (e: BeforeUnloadEvent) => { e.preventDefault(); e.returnValue = ''; };
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [recoveryCode]);
 
   const refresh = useCallback(async () => {
     try {
@@ -66,15 +87,23 @@ export default function VaultPanel({ userId }: { userId: string }) {
 
   const doCreate = () => run('create', async () => {
     // The platform supplies one holder key. The other two are this browser's
-    // and the user's own — derived from the vault that does not exist yet,
-    // which is why `createVaultWithPasskey` owns the ordering. A vault split to
-    // fewer than three holders could never be recovered, so `fetchHolderKeys`
-    // refuses rather than returning a partial set.
+    // and the user's own, from the recovery code `createVaultWithPasskey`
+    // generates. A vault split to fewer than three holders could never be
+    // recovered, so `fetchHolderKeys` refuses rather than returning a partial set.
     const { platform, platformKem } = await fetchHolderKeys();
     const core = await import('@securex/core');
     const created = await createVaultWithPasskey(core as never, userId, platform, platformKem);
 
-    await storeVault(created);
+    // Held before the POST: a vault stored by the server whose reply never arrived must still show its code, since a
+    // second POST is refused (409) and no other code can be issued for it.
+    pendingCode = { userId, code: created.recoveryCode };
+    try {
+      await storeVault(created);
+    } catch (e) {
+      const now = await fetchVault().catch(() => null);
+      const same = !!now && JSON.stringify(now.commitments) === JSON.stringify(created.commitments);
+      if (!same) { pendingCode = null; throw e; }
+    }
     setUnlocked(true);
     setRecoveryCode(created.recoveryCode);
     await refresh();
@@ -88,7 +117,38 @@ export default function VaultPanel({ userId }: { userId: string }) {
     setOk('Vault open for this tab.');
   });
 
-  const doLock = () => { lock(); setUnlocked(false); setRecoveryCode(undefined); setOk('Locked.'); };
+  // Locking does not throw the recovery code away: the Lock button waits for "I have written it down" instead.
+  const doLock = () => { lock(); setUnlocked(false); setOk('Locked.'); };
+
+  const codePanel = recoveryCode && (
+    <div className="panel-flat border-l-2 border-gold p-3 space-y-2">
+      <h2 className="text-cream font-medium">Your recovery code: write it down now</h2>
+      <p className="text-cream-dim text-sm max-w-2xl">
+        Two of three keys restore your vault: this code, this browser and SettlX.{' '}
+        <strong className="text-cream">SettlX holds one</strong>, so it cannot recover you on
+        its own. Lose your passkey and this browser still restores you. Lose <em>both</em> — a
+        wiped laptop, cleared site data — and this code, with SettlX, is the way back.
+      </p>
+      <p className="text-cream-dim text-sm max-w-2xl">
+        <strong className="text-cream">It is shown only this once.</strong> SettlX does not keep
+        it and cannot show it again. Write it on paper, or put it in a password manager:
+        anywhere but this device.
+      </p>
+      <div
+        className="log font-mono text-lg tracking-wider select-all"
+        style={{ display: 'grid', gridTemplateColumns: 'repeat(3, max-content)', columnGap: '1.25rem', rowGap: '0.25rem' }}
+        aria-label="Recovery code"
+      >
+        {recoveryCode.split('-').map((group, i) => <span key={i}>{group}</span>)}
+      </div>
+      <p className="text-cream-dim text-xs">
+        Letters and digits only; O and 0, I and 1 are read alike when you type it back.
+      </p>
+      <button className="btn" onClick={acknowledge}>
+        I have written it down
+      </button>
+    </div>
+  );
 
   /*
    * The error BEFORE the loading state, and that order is the fix.
@@ -109,6 +169,7 @@ export default function VaultPanel({ userId }: { userId: string }) {
   if (loadErr !== undefined) {
     return (
       <div className="space-y-3">
+        {codePanel}
         <p className="text-red-400 text-sm">Could not load your vault: {loadErr}</p>
         <button type="button" className="btn" onClick={() => void refresh()}>
           Try again
@@ -171,7 +232,12 @@ export default function VaultPanel({ userId }: { userId: string }) {
               it is — including after a recovery.
             </p>
             <div className="flex gap-2 pt-1">
-              <button className="btn" onClick={doLock}>Lock this tab</button>
+              <button
+                className="btn" onClick={doLock} disabled={!!recoveryCode}
+                title={recoveryCode ? 'Write down your recovery code first' : undefined}
+              >
+                Lock this tab
+              </button>
             </div>
           </>
         )}
@@ -180,35 +246,7 @@ export default function VaultPanel({ userId }: { userId: string }) {
         {ok && <p className="text-cream text-sm">{ok}</p>}
       </div>
 
-      {recoveryCode && (
-        <div className="panel-flat border-l-2 border-gold p-3 space-y-2">
-          <h2 className="text-cream font-medium">Your recovery code: write it down now</h2>
-          <p className="text-cream-dim text-sm max-w-2xl">
-            Two of three keys restore your vault: this code, this browser and SettlX.{' '}
-            <strong className="text-cream">SettlX holds one</strong>, so it cannot recover you on
-            its own. Lose your passkey and this browser still restores you. Lose <em>both</em> — a
-            wiped laptop, cleared site data — and this code, with SettlX, is the way back.
-          </p>
-          <p className="text-cream-dim text-sm max-w-2xl">
-            <strong className="text-cream">It is shown only this once.</strong> SettlX does not keep
-            it and cannot show it again. Write it on paper, or put it in a password manager:
-            anywhere but this device.
-          </p>
-          <div
-            className="log font-mono text-lg tracking-wider select-all"
-            style={{ display: 'grid', gridTemplateColumns: 'repeat(3, max-content)', columnGap: '1.25rem', rowGap: '0.25rem' }}
-            aria-label="Recovery code"
-          >
-            {recoveryCode.split('-').map((group, i) => <span key={i}>{group}</span>)}
-          </div>
-          <p className="text-cream-dim text-xs">
-            Letters and digits only; O and 0, I and 1 are read alike when you type it back.
-          </p>
-          <button className="btn" onClick={() => setRecoveryCode(undefined)}>
-            I have written it down
-          </button>
-        </div>
-      )}
+      {codePanel}
 
       {stored && !recoveryCode && (
         <p className="text-cream-dim text-sm max-w-2xl">

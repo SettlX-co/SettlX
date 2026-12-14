@@ -120,28 +120,49 @@ export interface RegisteredRow {
 }
 
 export type VaultProof =
-  /** At least one registered key derives from the secret: this is the user's vault. */
-  | { readonly verdict: 'verified'; readonly matched: number; readonly checked: number }
-  /** Keys were registered and none derives from the secret: the shares recombined into something else. */
-  | { readonly verdict: 'mismatch'; readonly checked: number }
-  /** Nothing registered to check against: the commitments are all the proof there is. */
+  /** The recorded account address, or at least one registered key, derives from the secret: this user's vault. */
+  | { readonly verdict: 'verified'; readonly recorded: 'match' | 'absent'; readonly matched: number; readonly checked: number }
+  /** The recorded address, or every registered key, says otherwise: the shares recombined into something else. */
+  | { readonly verdict: 'mismatch'; readonly recorded: 'mismatch' | 'match' | 'absent'; readonly matched: number; readonly checked: number }
+  /** No recorded address and nothing registered: the commitments are all the proof there is. */
   | { readonly verdict: 'unproven' };
 
 /**
  * PROVE IT IS THE RIGHT VAULT, not merely a self-consistent one.
  *
- * Matching commitments show the two shares belong to the stored record. They do not show that the record is the one
- * this user's keys come from: a record replaced whole, shares and commitments together, recombines just as cleanly.
- * The registered signing keys do: each is the public half of a key the user's browser derived from their vault, the
- * account key at `accountSalt(userId)`, each deal's at `dealSalt(dealId)` (secp256k1 for SecureX, Ed25519 for
- * Stellar). Derive each from the recovered secret and compare. A wrong secret matches none of them, so one match
- * proves the vault; a key that does not match is reported but is not a failure on its own, since a key registered
- * before the vault existed (the passphrase bootstrap) never derived from it.
+ * Matching commitments show the two shares belong together. They do not show that the reconstructed secret is the one
+ * this user's keys come from, and "we recovered something" is a bad thing to report about a vault.
  *
- * This replaces the old check, which opened the user's share with the account key derived from the recovered vault.
- * The user's share is now opened by the recovery code, so no key derived from the vault opens it.
+ * First check: the vault's account address, which the browser derived from the vault at creation and the server
+ * stored with it (`user_vaults.account_address`). Derive the account key from the recovered secret: only the real
+ * vault gives that address. This is the check the tool always made, in another form: it used to open the user's share
+ * with the account key derived from the recovered vault, but that share now opens only with the recovery code. A
+ * mismatch here is a failure whatever else matches.
+ *
+ * Second check, independent of the vault record: every signing key the user registered is the public half of a key
+ * their browser derived from the vault, each deal's at `dealSalt(dealId)` (secp256k1 for SecureX, Ed25519 for Stellar)
+ * and an account key at `accountSalt(userId)` if one was registered. A record replaced whole, shares, commitments and
+ * address together, passes the first check and fails this one. A wrong secret matches none of these keys, so one match
+ * proves the vault; a key that does not match is not a failure on its own, since a key registered before the vault
+ * existed (the passphrase bootstrap) never derived from it.
  */
-export async function proveVault(secret: Uint8Array, userId: string, registered: readonly RegisteredRow[]): Promise<VaultProof> {
+export async function proveVault(
+  secret: Uint8Array,
+  userId: string,
+  registered: readonly RegisteredRow[],
+  recordedAccountAddress?: string | null,
+): Promise<VaultProof> {
+  let recorded: 'match' | 'mismatch' | 'absent' = 'absent';
+  if (recordedAccountAddress) {
+    const priv = await dealKeyFromVault(secret, accountSalt(userId));
+    try {
+      const address = new ethers.Wallet(toHex(priv)).address;
+      recorded = address.toLowerCase() === recordedAccountAddress.toLowerCase() ? 'match' : 'mismatch';
+    } finally {
+      priv.fill(0);
+    }
+  }
+
   let checked = 0;
   let matched = 0;
   for (const row of registered) {
@@ -170,6 +191,9 @@ export async function proveVault(secret: Uint8Array, userId: string, registered:
       }
     }
   }
-  if (checked === 0) return { verdict: 'unproven' };
-  return matched > 0 ? { verdict: 'verified', matched, checked } : { verdict: 'mismatch', checked };
+
+  if (recorded === 'mismatch') return { verdict: 'mismatch', recorded, matched, checked };
+  if (checked > 0 && matched === 0) return { verdict: 'mismatch', recorded, matched, checked };
+  if (recorded === 'match' || matched > 0) return { verdict: 'verified', recorded, matched, checked };
+  return { verdict: 'unproven' };
 }

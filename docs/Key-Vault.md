@@ -99,7 +99,10 @@ creation and shown once on the vault screen as nine groups of four Crockford
 base32 characters, the last group a check (the top 20 bits of SHA-256 of the
 bytes) that names a mistyped code as mistyped. Typing it back ignores case,
 spaces and hyphens and reads O as 0, I and L as 1. It is never stored, never
-sent: `storeVault` posts named fields only.
+sent: `storeVault` posts named fields only. The vault screen keeps it, in memory,
+until the user clicks "I have written it down": leaving the screen, a session
+expiry or a lost reply to the store call does not lose it, Lock waits for it,
+and closing the tab asks first.
 
 Both keys are HKDF-SHA256 of the code, empty salt, under separate labels bound
 to the user:
@@ -171,16 +174,27 @@ no seed. Everything the user brings goes in the environment for that run, never
 in argv.
 
 It prints nothing secret unless `--reveal` is passed, and it proves it recovered
-the *right* vault rather than merely a self-consistent one. Matching commitments
-show the two shares belong to the stored record, not that the record is this
-user's: a record replaced whole recombines just as cleanly. So it derives, from
-the recovered secret, every signing key the user registered (the account key at
-the account salt, each deal's key at its deal salt, secp256k1 or Stellar
-Ed25519) and compares. One match is proof, since a wrong secret matches none;
-none matching is a `WARNING`, exits 1 and reveals nothing; a user with no
-registered key is reported `UNPROVEN`. (It used to open the user's share with
-the account key derived from the recovered vault; that share now opens only
-with the recovery code.)
+the *right* vault rather than merely a self-consistent one, in two checks:
+
+- **The account address recorded with the vault.** At creation the browser
+  derives the vault's account-level address (`accountSalt`) and sends it with the
+  vault; the server stores it in `user_vaults.account_address` and refuses a
+  vault without one (`VAULT_ACCOUNT_ADDRESS_MISSING`). The tool derives the same
+  address from the recovered secret: only the real vault gives it. This is the
+  check the tool always made, in another form: it used to open the user's share
+  with the account key derived from the recovered vault, and that share now
+  opens only with the recovery code.
+- **The keys the user registered.** Every deal key the user registered
+  (secp256k1 for SecureX, Ed25519 for Stellar, and an account key if one was
+  registered) is derived from the recovered secret and compared. These live
+  outside the vault record, so a record replaced whole, shares, commitments and
+  address together, passes the first check and fails this one. One match is
+  proof, since a wrong secret matches none; a key registered before the vault
+  existed never derived from it and is not counted against it.
+
+A recorded address that does not derive, or registered keys none of which do,
+is a `WARNING`: the tool exits 1 and reveals nothing. A vault from before the
+recorded address whose user registered no key is reported `UNPROVEN`.
 
 ## Where the code is
 

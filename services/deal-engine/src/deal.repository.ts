@@ -3813,7 +3813,7 @@ export class DealRepository {
    * secret and replaces only its wrapping.
    */
   async createVault(input: {
-    userId: string; wrapped: unknown; shares: unknown; commitments: unknown;
+    userId: string; wrapped: unknown; shares: unknown; commitments: unknown; accountAddress: string;
   }) {
     const existing = await this.getVault(input.userId);
     if (existing) {
@@ -3827,6 +3827,7 @@ export class DealRepository {
       wrapped: input.wrapped as any,
       shares: input.shares as any,
       commitments: input.commitments as any,
+      accountAddress: input.accountAddress,
     }).returning();
     return row;
   }
