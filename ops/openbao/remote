@@ -8,12 +8,18 @@
 #   remote root-token HOST SHARE SHARE
 #                                     a one-time root token into /home/apps/openbao/root-token on the host (mode 600,
 #                                     never printed); revoke it after use (docs/runbooks/key-custody.md)
+#   remote snapshot HOST DIR          take a snapshot now and copy it into DIR, checked by hash (snapshots are
+#                                     encrypted: useless without two unlock shares)
+#   remote drill HOST SHARE SHARE [SNAPSHOT]
+#                                     restore drill: restore a snapshot (the host's newest, or the local file SNAPSHOT,
+#                                     copied up for the drill and removed after) into a throwaway OpenBao on the host,
+#                                     unlock it with the shares and check that the secrets read the same as live ones
 #
 # Shares travel on ssh's stdin, one per line: never in a command line, never written on the host.
 set -euo pipefail
 D=/home/apps/openbao
 UNIT=settlx-deal-engine
-cmd="${1:?usage: remote take-shares|unseal|root-token HOST ...}"; host="${2:?HOST}"; shift 2
+cmd="${1:?usage: remote take-shares|unseal|root-token|snapshot|drill HOST ...}"; host="${2:?HOST}"; shift 2
 shares() { for f in "$@"; do [ -s "$f" ] || { echo "no share in $f" >&2; exit 1; }; tr -d '\r\n' < "$f"; echo; done; }
 case "$cmd" in
   take-shares)
@@ -35,6 +41,29 @@ case "$cmd" in
     ;;
   root-token)
     shares "$@" | ssh "$host" "bash $D/bin/root-token.sh $D/root-token"
+    ;;
+  snapshot)
+    dir="${1:?DIR}"; mkdir -p "$dir"
+    name=$(ssh "$host" "$D/bin/snapshot.sh | tee -a $D/snapshots/snapshot.log" | awk '{print $2}')
+    [ -n "$name" ] || { echo "the host took no snapshot" >&2; exit 1; }
+    scp -q "$host:$D/snapshots/$name" "$dir/$name"
+    here=$(sha256sum < "$dir/$name" | cut -d' ' -f1)
+    there=$(ssh "$host" "sha256sum $D/snapshots/$name | cut -d' ' -f1")
+    [ "$here" = "$there" ] || { rm -f "$dir/$name"; echo "$name: copy differs from the host's" >&2; exit 1; }
+    echo "$name: copied to $dir and checked"
+    ;;
+  drill)
+    s1="${1:?SHARE}"; s2="${2:?SHARE}"; local_snap="${3:-}"
+    if [ -n "$local_snap" ]; then
+      [ -s "$local_snap" ] || { echo "no snapshot in $local_snap" >&2; exit 1; }
+      target="$D/drill-in.snap"
+      scp -q "$local_snap" "$host:$target"
+      trap 'ssh "$host" "rm -f $target"' EXIT
+    else
+      target=$(ssh "$host" "ls -1t $D/snapshots/bao-*.snap 2>/dev/null | head -1")
+      [ -n "$target" ] || { echo "the host has no snapshot yet" >&2; exit 1; }
+    fi
+    shares "$s1" "$s2" | ssh "$host" "$D/bin/drill.sh $target"
     ;;
   *) echo "unknown command $cmd" >&2; exit 2 ;;
 esac
