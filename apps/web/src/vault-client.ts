@@ -100,7 +100,10 @@ export async function storeVault(created: {
   shares: Record<VaultHolder, string>;
   commitments: [string, string, string];
 }): Promise<void> {
-  await api('/v1/vault', { method: 'POST', body: JSON.stringify(created) });
+  // Named fields, never the object as given: the caller's object also carries the recovery code, which must not
+  // leave this browser.
+  const { wrapped, shares, commitments } = created;
+  await api('/v1/vault', { method: 'POST', body: JSON.stringify({ wrapped, shares, commitments }) });
 }
 
 /**

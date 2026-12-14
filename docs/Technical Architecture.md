@@ -551,7 +551,7 @@ fixed in the bridge contracts and can only change by redeploying them.
 
 **Keys.** Parties sign with keys generated in their browser and kept in a key vault
 that only their passkey can open. SettlX cannot open it. The user is shown a
-recovery share once, to keep outside the browser.
+recovery code once, to write down and keep outside the browser.
 
 ## Trade finance
 

@@ -5,6 +5,7 @@ export * from './deal-key';
 export * from './deal-identity';
 export * from './vault';
 export * from './vault-recovery';
+export * from './recovery-code';
 export * from './device-holder';
 export * from './prf';
 export * from './strkey';

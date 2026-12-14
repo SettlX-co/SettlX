@@ -3994,6 +3994,13 @@ export class DealRepository {
     return row ?? null;
   }
 
+  /** Every signing key a subject registered, account-level and per deal: what `vault-recover` checks a vault against. */
+  async signingKeysOf(subjectId: string) {
+    return db.select({ dealId: schema.signingKeys.dealId, publicKeyJwk: schema.signingKeys.publicKeyJwk })
+      .from(schema.signingKeys)
+      .where(eq(schema.signingKeys.subjectId, subjectId));
+  }
+
   async getSigningKey(subjectId: string, dealId?: string | null) {
     if (dealId) {
       const [perDeal] = await db.select().from(schema.signingKeys)

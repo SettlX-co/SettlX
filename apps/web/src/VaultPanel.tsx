@@ -4,7 +4,7 @@ import { createVaultWithPasskey, unlockVaultWithPasskey } from './vault-unlock';
 import { fetchHolderKeys, fetchVault, storeVault, type StoredVault } from './vault-client';
 
 /**
- * The key vault: create it, open it, keep the recovery share.
+ * The key vault: create it, open it, write down the recovery code.
  *
  * ## Why this screen exists rather than a button on the settlement page
  *
@@ -20,19 +20,21 @@ import { fetchHolderKeys, fetchVault, storeVault, type StoredVault } from './vau
  * to fall back to: offering one would set the security of every vault to
  * whichever the attacker preferred.
  *
- * ## The recovery share, and why the user must be made to keep it
+ * ## The recovery code, and why the user must be made to keep it
  *
  * Two of three shares restore the vault, and they are held by the user, this
  * browser, and the platform. The platform holds **one**, so it cannot recover
  * anyone unaided — it was two until 2026-09-23, which meant two colluding
  * admins held every deal key of every user.
  *
- * What that costs the user is the thing this screen has to say out loud. The
- * common case is covered without them keeping anything: lose the passkey, and
- * this browser's share plus the platform's restores the vault. But lose the
- * passkey *and* this browser — a wiped laptop, cleared site data — and the
- * only remaining pair needs the share below. Nobody can reconstruct it for
- * them, the platform included.
+ * The user's share is opened by their recovery code: both of its keys derive
+ * from the code (`userHolderKeysFromCode`), not from the vault. The code is
+ * generated at creation, shown here once, and stored nowhere — not on the
+ * server, not in this browser. The common case is covered without it: lose
+ * the passkey, and this browser's share plus the platform's restores the
+ * vault. Lose the passkey *and* this browser — a wiped laptop, cleared site
+ * data — and the code plus the platform's share is the way back. Nobody can
+ * show the code again, the platform included, so this screen says so.
  */
 export default function VaultPanel({ userId }: { userId: string }) {
   const [stored, setStored] = useState<StoredVault | null>();
@@ -42,7 +44,8 @@ export default function VaultPanel({ userId }: { userId: string }) {
   const [error, setError] = useState<string>();
   const [ok, setOk] = useState<string>();
 
-  const [showShare, setShowShare] = useState<string>();
+  // The recovery code, between creation and "I have written it down". Never stored, never sent.
+  const [recoveryCode, setRecoveryCode] = useState<string>();
 
   const refresh = useCallback(async () => {
     try {
@@ -73,11 +76,9 @@ export default function VaultPanel({ userId }: { userId: string }) {
 
     await storeVault(created);
     setUnlocked(true);
+    setRecoveryCode(created.recoveryCode);
     await refresh();
-
-    const fresh = await fetchVault();
-    setShowShare(fresh?.share ?? undefined);
-    setOk('Vault created. Keep the recovery share below.');
+    setOk('Vault created. Write down your recovery code below: it is shown only this once.');
   });
 
   const doUnlock = () => run('unlock', async () => {
@@ -87,7 +88,7 @@ export default function VaultPanel({ userId }: { userId: string }) {
     setOk('Vault open for this tab.');
   });
 
-  const doLock = () => { lock(); setUnlocked(false); setShowShare(undefined); setOk('Locked.'); };
+  const doLock = () => { lock(); setUnlocked(false); setRecoveryCode(undefined); setOk('Locked.'); };
 
   /*
    * The error BEFORE the loading state, and that order is the fix.
@@ -179,24 +180,42 @@ export default function VaultPanel({ userId }: { userId: string }) {
         {ok && <p className="text-cream text-sm">{ok}</p>}
       </div>
 
-      {(showShare ?? stored?.share) && (
+      {recoveryCode && (
         <div className="panel-flat border-l-2 border-gold p-3 space-y-2">
-          <h2 className="text-cream font-medium">Your recovery share</h2>
+          <h2 className="text-cream font-medium">Your recovery code: write it down now</h2>
           <p className="text-cream-dim text-sm max-w-2xl">
-            Two of three shares restore your vault, and they are held by you, this browser
-            and SettlX. <strong className="text-cream">SettlX holds one</strong>, so it
-            cannot recover you on its own. Lose your passkey and this browser still restores
-            you. Lose <em>both</em> — a wiped laptop, cleared site data — and this share is
-            the only way back. Nobody can reconstruct it for you. Keep it somewhere else: a
-            password manager, on paper, anywhere but here.
+            Two of three keys restore your vault: this code, this browser and SettlX.{' '}
+            <strong className="text-cream">SettlX holds one</strong>, so it cannot recover you on
+            its own. Lose your passkey and this browser still restores you. Lose <em>both</em> — a
+            wiped laptop, cleared site data — and this code, with SettlX, is the way back.
           </p>
-          <div className="log font-mono text-xs" style={{ wordBreak: 'break-all' }}>
-            {showShare ?? stored?.share}
+          <p className="text-cream-dim text-sm max-w-2xl">
+            <strong className="text-cream">It is shown only this once.</strong> SettlX does not keep
+            it and cannot show it again. Write it on paper, or put it in a password manager:
+            anywhere but this device.
+          </p>
+          <div
+            className="log font-mono text-lg tracking-wider select-all"
+            style={{ display: 'grid', gridTemplateColumns: 'repeat(3, max-content)', columnGap: '1.25rem', rowGap: '0.25rem' }}
+            aria-label="Recovery code"
+          >
+            {recoveryCode.split('-').map((group, i) => <span key={i}>{group}</span>)}
           </div>
-          <button className="btn" onClick={() => navigator.clipboard?.writeText(showShare ?? stored?.share ?? '')}>
-            Copy
+          <p className="text-cream-dim text-xs">
+            Letters and digits only; O and 0, I and 1 are read alike when you type it back.
+          </p>
+          <button className="btn" onClick={() => setRecoveryCode(undefined)}>
+            I have written it down
           </button>
         </div>
+      )}
+
+      {stored && !recoveryCode && (
+        <p className="text-cream-dim text-sm max-w-2xl">
+          Your recovery code was shown once, when this vault was created. SettlX does not keep it
+          and cannot show it again: with your passkey and this browser both gone, it is what
+          recovers your vault.
+        </p>
       )}
 
       {stored && (

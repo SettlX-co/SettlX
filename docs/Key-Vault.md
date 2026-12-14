@@ -48,9 +48,9 @@ Since 2026-12-14 each ECIES-wrapped share is **sealed again with ML-KEM-768**
 (FIPS 203) to the same holder's post-quantum key
 (`packages/shared/src/share-kem.ts`). All three shares sit in one database row,
 and a quantum computer recovers a secp256k1 private key from its public key:
-the platform's is published to every client, and the user's account key is
-registered. Without the second layer, a dump taken today opens two shares
-later, which is the whole vault. With it, opening a share needs the holder's
+the platform's is published to every client, and any other holder key whose
+public half leaks gives a second. Without the second layer, a dump taken today
+opens two shares later, which is the whole vault. With it, opening a share needs the holder's
 ML-KEM key and its secp256k1 key; either layer alone keeps the share closed.
 
 Each holder's ML-KEM key is independent of its secp256k1 key, because a key
@@ -58,7 +58,7 @@ derived from a secp256k1 private key falls with it:
 
 | holder | ML-KEM-768 key from |
 |---|---|
-| `user` | the vault secret, HKDF info `ml-kem-768:<account salt>` (`recoveryKemSeedFromVault`) |
+| `user` | the user's recovery code, HKDF info `settlx:recovery-code:ml-kem-768:<account salt>` (`userHolderKeysFromCode`) |
 | `device` | 32 random bytes in this browser, `localStorage` `settlx.device-holder-kem.v1` |
 | `platform` | `VAULT_HOLDER_PLATFORM_KEM_SEED` in OpenBao; its public key is served by `/v1/vault/holders` |
 
@@ -72,7 +72,7 @@ recoverable, and are exactly as exposed as before.
 
 | holder | lives | covers |
 |---|---|---|
-| `user` | exported at creation, kept by the user | passkey *and* device both gone |
+| `user` | a recovery code shown once at creation, written down by the user | passkey *and* device both gone |
 | `device` | this browser, `localStorage` | passkey lost, browser intact |
 | `platform` | SettlX KMS | any single loss above |
 
@@ -82,8 +82,38 @@ colluding admins could silently assemble any user's vault and hold every deal
 key that user would ever have, past and future.
 
 The consequence is real and permanent: **lose the passkey and the browser, and
-only the exported user share gets you back.** Nobody can reconstruct it, support
-included. The vault screen says so in those words.
+only the recovery code gets you back.** It is shown once and stored nowhere, so
+nobody can show it again, support included. The vault screen says so in those
+words.
+
+## The recovery code
+
+Since 2026-12-14 the `user` holder's two keys derive from a **recovery code**,
+not from the vault (`packages/shared/src/recovery-code.ts`). Before, both derived
+from the vault secret: the ECIES key was the account-level deal key and the
+ML-KEM seed came from the vault, so nothing but the vault opened the user share,
+and a user without passkey and browser could not recover.
+
+The code is 20 random bytes (160 bits), generated in the browser at vault
+creation and shown once on the vault screen as nine groups of four Crockford
+base32 characters, the last group a check (the top 20 bits of SHA-256 of the
+bytes) that names a mistyped code as mistyped. Typing it back ignores case,
+spaces and hyphens and reads O as 0, I and L as 1. It is never stored, never
+sent: `storeVault` posts named fields only.
+
+Both keys are HKDF-SHA256 of the code, empty salt, under separate labels bound
+to the user:
+
+| key | HKDF info |
+|---|---|
+| secp256k1 (ECIES) | `settlx:recovery-code:secp256k1:<account salt>`, `:<n>` appended in the vanishing case the output is not a scalar |
+| ML-KEM-768 seed | `settlx:recovery-code:ml-kem-768:<account salt>` |
+
+Neither derives from the other, so a quantum computer that recovers the
+secp256k1 key gets nothing toward the ML-KEM one. Neither public key is
+registered or published. Vaults created before this change have a user share
+nothing opens; on the devnet they are disposable test data and were not
+migrated.
 
 Recovery does not change any key. Deal keys derive from the vault secret, so
 every address already registered and every deal already on chain survives it.
@@ -116,30 +146,41 @@ to derive it with `Keypair.fromSecret`.
 `vault-recover` needs the platform share **and one the user supplies for that
 run**. It cannot be run against someone without their participation:
 
+With the user's recovery code (passkey and browser both gone):
+
+```bash
+ACCOUNT_EMAIL=someone@example.com RECOVERY_PEER_HOLDER=user RECOVERY_CODE=XXXX-XXXX-... \
+  pnpm --filter @settlx/deal-engine exec tsx src/vault-recover.ts
+```
+
+With the browser's holder keys (passkey lost, browser kept):
+
 ```bash
 ACCOUNT_EMAIL=someone@example.com \
 RECOVERY_PEER_HOLDER=device RECOVERY_PEER_PRIVKEY=0x... RECOVERY_PEER_KEM_SEED=0x... \
   pnpm --filter @settlx/deal-engine exec tsx src/vault-recover.ts
 ```
 
-Each holder brings both of its keys: the secp256k1 private key and the 32-byte
-ML-KEM seed (hex, `0x` optional). The platform's come from OpenBao. A vault
-from before the ML-KEM layer needs no seed. The device's are this browser's
-`settlx.device-holder.v1` and `settlx.device-holder-kem.v1`; creating a vault is
-refused in a browser that cannot keep them.
-
-**Known gap: the `user` holder cannot recover today.** Both of its keys, the
-ECIES account key and the ML-KEM seed, derive from the vault secret itself, and
-the app shows the user only their sealed share, never a key. So a user who has
-lost their passkey and their browser has nothing that opens the user share; in
-practice recovery is platform + device. This predates the ML-KEM layer (the
-ECIES half already derived from the vault). The fix is a recovery code shown
-once at vault creation, from which both user holder keys derive independently.
+Each holder brings both of its keys. The platform's, the secp256k1 private key
+and the 32-byte ML-KEM seed, come from OpenBao. The user's both derive from
+`RECOVERY_CODE` and the account's user id; raw keys for the user are refused.
+The device's are this browser's `settlx.device-holder.v1` and
+`settlx.device-holder-kem.v1` (hex, `0x` optional); creating a vault is refused
+in a browser that cannot keep them. A vault from before the ML-KEM layer needs
+no seed. Everything the user brings goes in the environment for that run, never
+in argv.
 
 It prints nothing secret unless `--reveal` is passed, and it proves it recovered
-the *right* vault rather than merely a self-consistent one: it derives the
-account key from the recovered secret and uses it to open the user's own share,
-which only the real vault can do.
+the *right* vault rather than merely a self-consistent one. Matching commitments
+show the two shares belong to the stored record, not that the record is this
+user's: a record replaced whole recombines just as cleanly. So it derives, from
+the recovered secret, every signing key the user registered (the account key at
+the account salt, each deal's key at its deal salt, secp256k1 or Stellar
+Ed25519) and compares. One match is proof, since a wrong secret matches none;
+none matching is a `WARNING`, exits 1 and reveals nothing; a user with no
+registered key is reported `UNPROVEN`. (It used to open the user's share with
+the account key derived from the recovered vault; that share now opens only
+with the recovery code.)
 
 ## Where the code is
 
@@ -147,12 +188,14 @@ which only the real vault can do.
 |---|---|
 | `packages/shared/src/vault.ts` | secret, wrapping (v1 passphrase, v2 PRF), HKDF derivations |
 | `packages/shared/src/vault-recovery.ts` | the 2-of-3 split and recombination, holders |
+| `packages/shared/src/recovery-code.ts` | the user's recovery code and the two user holder keys from it |
 | `packages/shared/src/share-kem.ts` | the ML-KEM-768 layer on each share: holder keys, seal, open |
 | `packages/shared/src/prf.ts` | reading a PRF result, failing closed when absent |
 | `packages/shared/src/device-holder.ts` | this browser's share key |
 | `apps/web/src/vault-unlock.ts` | the passkey ceremonies |
 | `apps/web/src/signing.ts` | the open vault, and the keys derived from it |
 | `services/deal-engine/src/vault-recover.ts` | operator-run recovery |
+| `services/deal-engine/src/vault-recover-core.ts` | its logic: holder keys, opening the shares, proving the vault |
 
 The Shamir implementation itself is `@securex/core`, a path link to the private
 blockchain repo. There is deliberately no second copy: a duplicate

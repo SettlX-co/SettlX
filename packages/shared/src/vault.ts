@@ -1,4 +1,4 @@
-import { accountSalt, derivePrivateKey, isValidScalar, toHex, webcryptoPbkdf2, type Pbkdf2 } from './deal-key';
+import { derivePrivateKey, isValidScalar, toHex, webcryptoPbkdf2, type Pbkdf2 } from './deal-key';
 
 /**
  * The vault: one random secret per user, from which every deal key derives.
@@ -338,19 +338,6 @@ export async function stellarSeedFromVault(vault: Uint8Array, salt: string): Pro
  */
 export async function pqSeedFromVault(vault: Uint8Array, salt: string): Promise<Uint8Array> {
   return hkdf32(vault, `ml-dsa-65:${salt}`);
-}
-
-/**
- * The seed of the user's ML-KEM-768 recovery holder key (`share-kem.ts`): HKDF-SHA256 of the vault secret, empty
- * salt, info `ml-kem-768:<account salt>`.
- *
- * The user's recovery share is sealed to the ML-KEM key from this seed as well as ECIES-wrapped to their account key.
- * It derives from the vault secret, never from the account private key: a quantum computer gets that private key from
- * its public key and would get this seed with it. Its own info prefix, for the reason `stellar:` and `ml-dsa-65:`
- * have one.
- */
-export async function recoveryKemSeedFromVault(vault: Uint8Array, userId: string): Promise<Uint8Array> {
-  return hkdf32(vault, `ml-kem-768:${accountSalt(userId)}`);
 }
 
 /**

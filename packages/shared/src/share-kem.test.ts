@@ -5,7 +5,7 @@ import {
   sealVaultShares, ML_KEM_768_PUBLIC_KEY_BYTES,
 } from './share-kem';
 import { recoverVault, SHARE_KEM_PREFIX, splitVault, VAULT_HOLDERS, type ShareCrypto, type VaultHolder } from './vault-recovery';
-import { newVaultSecret, recoveryKemSeedFromVault } from './vault';
+import { newVaultSecret } from './vault';
 import { deviceHolderKemSeed, DEVICE_HOLDER_KEM_STORAGE_KEY, type KeyStore } from './device-holder';
 
 const shareCrypto = core as unknown as ShareCrypto;
@@ -159,14 +159,6 @@ describe('a vault split, sealed and recovered', () => {
 });
 
 describe('holder seeds', () => {
-  it("the user's ML-KEM seed is a function of the vault and the user, apart from the account key", async () => {
-    const v = newVaultSecret();
-    const a = await recoveryKemSeedFromVault(v, 'u1');
-    expect(hex(await recoveryKemSeedFromVault(new Uint8Array(v), 'u1'))).toBe(hex(a));
-    expect(hex(await recoveryKemSeedFromVault(v, 'u2'))).not.toBe(hex(a));
-    expect(hex(await recoveryKemSeedFromVault(newVaultSecret(), 'u1'))).not.toBe(hex(a));
-  });
-
   function memoryStore(): KeyStore & { map: Map<string, string> } {
     const map = new Map<string, string>();
     return { map, getItem: (k) => map.get(k) ?? null, setItem: (k, v) => { map.set(k, v); } };
