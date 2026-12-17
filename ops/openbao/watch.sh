@@ -3,7 +3,10 @@
 # (alerts-setup.sh installs it). It checks that:
 #   - OpenBao answers and is unlocked (after a reboot it stays locked until someone runs ops/openbao/remote unseal);
 #   - the deal engine's own health check (GET /health on its port, 4000 on the devnet) answers 200;
-#   - the newest OpenBao snapshot is less than 26 hours old.
+#   - the newest OpenBao snapshot is less than 26 hours old;
+#   - secure.settlx.co still negotiates the hybrid post-quantum TLS key exchange (X25519MLKEM768). It does so through
+#     OpenSSL 3.5's default groups, with no nginx setting behind it, so an OpenSSL or config change could drop it
+#     silently. TLS_PQ_HOST= (empty) turns the check off.
 # It messages Telegram when something goes wrong, again every 6 hours while it stays wrong, and once when it is fixed.
 # A message names the problem, never a secret. The bot's token and chat id are in /home/apps/openbao/alert, outside
 # OpenBao on purpose: the watch must still speak while OpenBao is locked. A message that fails to go out is tried again
@@ -15,6 +18,8 @@ addr="${BAO_ADDR:-http://127.0.0.1:8200}"
 health="${ENGINE_HEALTH_URL:-http://127.0.0.1:4000/health}"  # the engine itself (PORT=4000); 3000 is another service
 api="${TELEGRAM_API:-https://api.telegram.org}"
 max_age_h="${SNAPSHOT_MAX_AGE_H:-26}"
+tls_host="${TLS_PQ_HOST-secure.settlx.co}"
+tls_connect="${TLS_PQ_CONNECT:-127.0.0.1:443}"
 remind_s=$(( ${REMIND_H:-6} * 3600 ))
 host="${WATCH_HOST_LABEL:-$(hostname)}"
 now=$(date +%s)
@@ -37,6 +42,15 @@ else
   [ "$age_h" -lt "$max_age_h" ] || problems+=("the newest OpenBao snapshot is ${age_h} hours old")
 fi
 
+if [ -n "$tls_host" ]; then
+  # Offer only the hybrid group: a server that no longer accepts it fails the handshake or answers another group.
+  group=$(echo | timeout 10 openssl s_client -connect "$tls_connect" -servername "$tls_host" -groups X25519MLKEM768 \
+    2>/dev/null | sed -n 's/^Negotiated TLS1.3 group: //p' | head -1)
+  [ "$group" != "<NULL>" ] || group=""  # what openssl prints when no TLS 1.3 group was agreed
+  [ "$group" = X25519MLKEM768 ] \
+    || problems+=("$tls_host no longer negotiates the post-quantum TLS key exchange X25519MLKEM768 (got ${group:-no handshake})")
+fi
+
 if [ ${#problems[@]} -gt 0 ]; then sig=$(printf '%s\n' "${problems[@]}" | sha256sum | cut -c1-16); else sig=ok; fi
 prev_sig=ok; prev_at=0
 [ -s "$A/state" ] && read -r prev_sig prev_at < "$A/state"
@@ -50,7 +64,7 @@ else
 fi
 
 case "$kind" in
-  fixed) text="SettlX $host: all clear. OpenBao is unlocked, the engine is healthy and the snapshot is fresh." ;;
+  fixed) text="SettlX $host: all clear. OpenBao is unlocked, the engine is healthy, the snapshot is fresh and TLS is post-quantum." ;;
   new) text="SettlX $host: $(IFS=';'; echo "${problems[*]}" | sed 's/;/; /g')." ;;
   still) text="SettlX $host, still: $(IFS=';'; echo "${problems[*]}" | sed 's/;/; /g')." ;;
 esac
