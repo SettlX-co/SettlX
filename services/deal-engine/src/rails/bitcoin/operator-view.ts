@@ -75,9 +75,9 @@ export async function bitcoinPaymentView(
   const view = { state: r.state, txid: r.confirmedTxid ?? r.txid, createdAt: r.createdAt.toISOString() };
   if (!proofs || r.withdrawalId !== w.id) return { ...view, abandon: null };
   if (r.state === 'PLANNED') return { ...view, abandon: w.status === 'STUCK' ? 'unsigned' : null };
-  // Given up already, and its row was not moved (the process died between the two): pressing it again moves the row. Not a
-  // BURNED one: Retry has put it back in the queue, and the next pass pays it afresh.
-  if (r.state === 'ABANDONED_CONFLICTED') return { ...view, abandon: ['PAID', 'HELD'].includes(w.status) ? 'conflicted' : null };
+  // Given up already, and its row still says PAID (the process died between the two): pressing it again moves the row. Not a
+  // BURNED or a HELD one: both are paid afresh by the next passes, and giving up again would only stop them.
+  if (r.state === 'ABANDONED_CONFLICTED') return { ...view, abandon: w.status === 'PAID' ? 'conflicted' : null };
   if (!SIGNED_STATES.includes(r.state) || !['PAID', 'BURNED', 'HELD', 'STUCK'].includes(w.status)) return { ...view, abandon: null };
   const dead = await proofs.payment(r);
   return { ...view, abandon: dead ? 'conflicted' : null, ...(dead === null ? { unchecked: true as const } : {}) };

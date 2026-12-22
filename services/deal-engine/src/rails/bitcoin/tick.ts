@@ -29,10 +29,10 @@ export const BITCOIN_PASS_LOCK_NAMESPACE = 'rails-bitcoin-deposits:';
 export interface BitcoinRuntime { cfg: BitcoinRailConfig; mirrorToken: string }
 
 /**
- * The Bitcoin rail at boot: null when it is not configured (off, like the
- * other rails, and SECUREX_BTC_TOKEN is not needed), or a throw that must stop
- * the engine: mainnet in this phase (bitcoinRailConfig), or a configured rail
- * with no mBTC mirror recorded. Without SECUREX_BTC_TOKEN a deposit would be
+ * The Bitcoin rail its settings describe: null when it is not configured (off,
+ * like the other rails, and SECUREX_BTC_TOKEN is not needed), or a throw that
+ * keeps it off (boot.ts; mainnet in this phase stops the engine): a wrong
+ * value, or a configured rail with no mBTC mirror recorded. Without SECUREX_BTC_TOKEN a deposit would be
  * minted through the deployment's default client, in the USD mirror.
  */
 export function bitcoinRuntime(

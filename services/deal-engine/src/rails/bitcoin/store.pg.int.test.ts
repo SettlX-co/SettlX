@@ -30,7 +30,7 @@ import { MAX_ADDRESS_ATTEMPTS, openBitcoinDeposit } from './open-deposit';
 import { BITCOIN_PAYMENT_STATES, type BitcoinPaymentRecord, type BitcoinPaymentState } from './payments';
 import type { SweepRecord } from './sweep';
 import {
-  bitcoinAddressStore, bitcoinCreditStore, bitcoinPaymentStore, bitcoinSweepStore, isOneOpenSweepViolation, isUniqueViolation,
+  bitcoinAddressStore, bitcoinCreditStore, bitcoinPaymentStore, bitcoinSweepStore, newestDepositAddress, isOneOpenSweepViolation, isUniqueViolation,
 } from './store';
 
 const RUN = process.env.RAILS_BTC_PG_IT === '1';
@@ -148,6 +148,21 @@ suite('Bitcoin rail SQL on a real Postgres', () => {
       cleanup.addressNets.add(elsewhere.network);
       cleanup.depositIds.push(elsewhere.depositId);
       expect(await store.reserve(elsewhere)).toBe('reserved');
+    });
+
+    it('answers the address reserved last on a network, what a changed seed is told by (I3)', async () => {
+      const n = `${NET}-new`;
+      cleanup.addressNets.add(n);
+      expect(await newestDepositAddress(n)).toBeNull();
+      const add = async (label: string, index: number, createdAt: Date) => {
+        const depositId = randomUUID();
+        cleanup.depositIds.push(depositId);
+        await db.insert(schema.bitcoinDepositAddresses).values({ depositId, network: n, address: `addr:${n}:${label}`, derivationIndex: index, attempt: 2, createdAt });
+        return depositId;
+      };
+      const last = await add('last', 8, new Date());
+      await add('first', 7, new Date(Date.now() - 1_000));
+      expect(await newestDepositAddress(n)).toEqual({ depositId: last, network: n, address: `addr:${n}:last`, index: 8, attempt: 2 });
     });
 
     it('keeps the attempt below 8 and the index within 31 bits by CHECK', async () => {

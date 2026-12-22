@@ -328,6 +328,17 @@ describe('a BTC deal whose token or chain cannot be told', () => {
     expect(w.alerts).toEqual([{ m: expect.stringMatching(/token/), x: expect.objectContaining({ dealId: DEAL_ID }) }]);
   });
 
+  it('its buyer address stays open when a deposit is opened as it closes, and closes on the next pass (I5)', async () => {
+    const w = world();
+    w.state.escrow = 'Settled';
+    w.state.depositAsItCloses = true;
+    await w.tick();
+    expect(w.closed).toEqual(['k-seller']);
+    w.state.depositAsItCloses = false;
+    await w.tick();
+    expect(w.closed).toEqual(['k-seller', 'k-buyer']);
+  });
+
   it('is held when nothing gives it a token of its own', async () => {
     const w = world();
     w.state.escrow = 'Settled';

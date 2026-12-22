@@ -540,6 +540,8 @@ export interface BridgeMap {
     /** Public deals' payouts held until a wallet can receive (counted apart from the stuck ones). */
     heldPublicPayouts?: number;
     /** In BTC, with a Bitcoin rail only: its minted total against the bitcoin behind it, and its hot wallet against the payouts to go out. */
+    /** The mBTC mirror could not be read: no BTC figure or check is given. */
+    btcUnread?: boolean;
     btcMintedIsBacked?: boolean; btcHotWalletEqualsPayouts?: boolean; btcHotWalletMinusPayouts?: string;
   };
 }

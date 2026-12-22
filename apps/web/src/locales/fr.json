@@ -2597,6 +2597,7 @@
       "toPayOut": "Portefeuille chaud (paiements à envoyer)",
       "unread": "Adresses de deals illisibles : {{count}}. Leurs BTC manquent dans ces montants.",
       "backed": "Tous les BTC émis sur SecureX sont couverts par des bitcoins",
+      "mirrorUnread": "Les BTC émis sur SecureX ne peuvent pas être lus pour le moment : ils ne sont pas vérifiés",
       "payoutsMatch": "Le portefeuille chaud détient exactement les paiements en BTC encore à envoyer",
       "payoutsDiffer": "écart {{diff}} BTC : un paiement qui attend ses frais de minage, ou une anomalie si cela dure",
       "noReturn": "Aucun compte SecureX ne détient de BTC : ce versement ne peut pas être rendu à un compte. Appuyez sur Réessayer. Si son paiement Bitcoin ne peut plus aboutir, un bouton ci-dessus permet d’abord de l’abandonner.",

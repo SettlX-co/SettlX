@@ -2597,6 +2597,7 @@
       "toPayOut": "Hot wallet (payouts to go out)",
       "unread": "Deal addresses that could not be read: {{count}}. Their BTC is missing from these figures.",
       "backed": "All the BTC minted on SecureX is backed by bitcoin",
+      "mirrorUnread": "The BTC minted on SecureX cannot be read right now, so it is not checked",
       "payoutsMatch": "The hot wallet holds exactly the BTC payouts still to go out",
       "payoutsDiffer": "difference {{diff}} BTC: a payout waiting for its miner fee, or a fault if it lasts",
       "noReturn": "No SecureX account holds BTC, so this cannot be returned to one: press Retry. If its Bitcoin payment can no longer go through, a button above gives that payment up first.",

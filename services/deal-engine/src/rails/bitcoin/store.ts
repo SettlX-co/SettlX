@@ -24,6 +24,13 @@ export const BITCOIN_LAPSED_WATCH_DAYS = 335;
 
 const days = (n: number) => sql.raw(`interval '${n} days'`);
 
+/** The deposit address reserved last on a network: what the seed of now must derive (boot.ts). Null when none is. */
+export async function newestDepositAddress(network: string): Promise<DepositAddressRow | null> {
+  const t = schema.bitcoinDepositAddresses;
+  const [r] = await db.select().from(t).where(eq(t.network, network)).orderBy(desc(t.createdAt), desc(t.depositId)).limit(1);
+  return r ? { depositId: r.depositId, network: r.network, address: r.address, index: r.derivationIndex, attempt: r.attempt } : null;
+}
+
 /** The reservation of deposit addresses: the three unique keys of bitcoin_deposit_addresses decide. */
 export function bitcoinAddressStore(): DepositAddressStore {
   const t = schema.bitcoinDepositAddresses;

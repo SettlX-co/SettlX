@@ -1,5 +1,5 @@
 import { WIF } from '@scure/btc-signer';
-import { bitcoinRailConfig, DEFAULT_CONFIRMATIONS, MAINNET_ENABLED } from './config';
+import { bitcoinRailConfig, missingBitcoinSettings, DEFAULT_CONFIRMATIONS, MAINNET_ENABLED } from './config';
 
 const MNEMONIC = 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about';
 const SEED_HEX = 'a1'.repeat(32);
@@ -162,5 +162,25 @@ describe('mainnet is not enabled in this phase', () => {
     expect(bitcoinRailConfig(e, secrets(e))!.network).toBe('bitcoin-regtest');
     const t = env({ RAILS_BITCOIN_NETWORK: 'bitcoin-testnet' });
     expect(bitcoinRailConfig(t, secrets(t))!.network).toBe('bitcoin-testnet');
+  });
+});
+
+describe('RAILS_BITCOIN_MAX_PLATFORM_FEE', () => {
+  const env = (v?: string) => ({
+    RAILS_BITCOIN_NETWORK: 'bitcoin-regtest', RAILS_BITCOIN_ESPLORA_URLS: 'http://127.0.0.1:3002', RAILS_BITCOIN_DEPOSIT_SEED: '11'.repeat(32),
+    RAILS_BITCOIN_TREASURY_KEY: '22'.repeat(32), ...(v === undefined ? {} : { RAILS_BITCOIN_MAX_PLATFORM_FEE: v }),
+  } as Record<string, string>);
+  const of = (v?: string) => { const e = env(v); return bitcoinRailConfig(e, (n) => e[n])!.maxPlatformFee; };
+  it('is 2000 satoshis unless set, 0 for never, and never past its hard limit', () => {
+    expect([of(), of(''), of('0'), of('100000')]).toEqual([2_000n, 2_000n, 0n, 100_000n]);
+    for (const bad of ['100001', '-1', '1e3', '0.001']) expect(() => of(bad)).toThrow(/RAILS_BITCOIN_MAX_PLATFORM_FEE/);
+  });
+});
+
+describe('missingBitcoinSettings', () => {
+  it('names what a rail whose network is named lacks, never a value; nothing while none is', () => {
+    const e: Record<string, string> = { RAILS_BITCOIN_NETWORK: 'bitcoin-regtest', RAILS_BITCOIN_TREASURY_KEY: '22'.repeat(32) };
+    expect(missingBitcoinSettings(e, (n) => e[n])).toEqual(['RAILS_BITCOIN_ESPLORA_URLS', 'RAILS_BITCOIN_DEPOSIT_SEED']);
+    expect(missingBitcoinSettings({}, () => undefined)).toEqual([]);
   });
 });

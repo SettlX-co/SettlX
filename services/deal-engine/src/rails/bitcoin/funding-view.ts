@@ -80,6 +80,14 @@ export interface BitcoinFunding extends BitcoinUncredited {
   onItsWay: string;
 }
 
+/**
+ * The funding as `party` may see it: what came too late or too small is the buyer's own money, still to be settled with them,
+ * so the seller is not told of it (GET /payouts says it to the buyer and the operators only, too).
+ */
+export function fundingSeenBy(party: string | null, f: BitcoinFunding): BitcoinFunding {
+  return party === 'SELLER' ? { ...f, late: [], tooSmall: [] } : f;
+}
+
 /** `deposits` newest first; `shortfall` what the deal address still lacks, in mBTC units. */
 export function bitcoinFunding(i: { deposits: BtcDepositFacts[]; shortfall: bigint; now: Date }): BitcoinFunding {
   const flying = i.deposits.flatMap(inFlight);

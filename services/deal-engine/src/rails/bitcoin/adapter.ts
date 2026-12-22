@@ -4,6 +4,7 @@ import { BTC, BTC_UNITS, type BitcoinNetworkEntry, type TokenUnits } from '@sett
 import type { DepositWant, OpenedDeposit, PaymentQuery, RailAdapter, RailDescription, RailView, Redemption } from '../rail';
 import type { BitcoinRailConfig } from './config';
 import { validateBitcoinAddress } from './address';
+import { bitcoinRailHeld } from './hold';
 import { verifiedChain, type BitcoinChain, type VerifiedChain } from './deposits';
 import { Esplora } from './esplora';
 import { openBitcoinDeposit, type DepositAddressStore } from './open-deposit';
@@ -23,9 +24,9 @@ import type { BitcoinRuntime } from './tick';
  * registered in rail-of.ts and configured only when `bitcoinRuntime()` reads a
  * complete rail of that network (RAILS_BITCOIN_* and SECUREX_BTC_TOKEN), so an
  * unconfigured network answers `knownRail` (its label, its block time) and
- * nothing else, exactly like an unconfigured EVM chain. Boot is where a
- * configuration that is set but wrong stops the engine (runtime.ts
- * startRails); here a throw reads as "not configured", never as a rail.
+ * nothing else, exactly like an unconfigured EVM chain. A configuration that is
+ * set but wrong, or fails its checks, is said by boot.ts, which keeps the rail
+ * off; here a throw reads as "not configured", never as a rail.
  *
  * BTC STAYS BTC (D1). The rail's currency is BTC and its money is the mBTC
  * mirror (`mirrorToken`), never the deployment's USD mirror: accounts, loans
@@ -77,7 +78,7 @@ export class BitcoinPaymentPendingError extends Error {
 }
 
 export interface BitcoinAdapterDeps {
-  /** The rail as this deployment runs it, or null; a throw reads as not configured (boot is where it stops the engine). */
+  /** The rail as this deployment runs it, or null; a throw reads as not configured (boot.ts says why). */
   runtime: () => BitcoinRuntime | null;
   /** The explorer client of the given URLs (tests: the fake chain). */
   chainOf?: (urls: readonly string[]) => BitcoinChain;
@@ -117,7 +118,7 @@ export class BitcoinAdapter implements RailAdapter {
     this.deps = deps;
   }
 
-  /** Whether this deployment runs this network's rail. Never throws: a refused configuration stopped the engine at boot. */
+  /** Whether this deployment runs this network's rail. Never throws: boot.ts says why one is off. */
   configured(): boolean {
     try {
       return this.deps.runtime()?.cfg.network === this.network;
@@ -336,6 +337,8 @@ export class BitcoinAdapter implements RailAdapter {
  */
 let memo: { key: string; value: BitcoinRuntime | null } | { key: string; error: unknown } | null = null;
 export function currentBitcoinRuntime(env: Record<string, string | undefined> = process.env): BitcoinRuntime | null {
+  // Kept off by its checks (boot.ts): not configured, for anyone.
+  if (bitcoinRailHeld()) return null;
   // eslint-disable-next-line @typescript-eslint/no-var-requires
   const { secretOrUndefined } = require('../../secrets') as typeof import('../../secrets');
   const names = [

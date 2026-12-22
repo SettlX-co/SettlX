@@ -2597,6 +2597,7 @@
       "toPayOut": "热钱包（待发出的付款）",
       "unread": "无法读取的交易地址：{{count}} 个。以上数额不含其中的 BTC。",
       "backed": "SecureX 上发行的 BTC 均有比特币抵押",
+      "mirrorUnread": "目前无法读取 SecureX 上已铸造的 BTC，因此未作核对",
       "payoutsMatch": "热钱包持有的金额恰好等于尚待发出的 BTC 付款",
       "payoutsDiffer": "差额 {{diff}} BTC：有付款正在等待矿工费；若持续存在则为故障",
       "noReturn": "没有任何 SecureX 账户持有 BTC，因此无法退回账户：请点击“重试”。如果其比特币付款已无法完成，可先用上方的按钮放弃该付款。",

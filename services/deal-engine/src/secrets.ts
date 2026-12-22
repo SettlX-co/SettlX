@@ -173,6 +173,18 @@ export async function initSecrets(names: readonly string[]): Promise<{ loaded: s
 }
 
 /**
+ * Ask the provider again for a secret it did not give at boot (a key manager that timed out reads as "not held"). What it
+ * gives is kept, as initSecrets keeps it; one already held is not asked for. True when the secret is there now.
+ */
+export async function refetchSecret(name: string): Promise<boolean> {
+  if (cache.has(name)) return true;
+  asked.add(name);
+  const value = await fetchSecret(name);
+  if (value !== undefined) cache.set(name, value);
+  return value !== undefined;
+}
+
+/**
  * Synchronous read of a secret.
  *
  * Normally already resolved by initSecrets. A platform secret (PLATFORM_SECRETS)

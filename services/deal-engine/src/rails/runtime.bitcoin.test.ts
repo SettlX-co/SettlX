@@ -1,6 +1,5 @@
-// The Bitcoin rail in the rails runtime: its configuration is read at boot and a refusal (mainnet in this phase)
-// stops the engine rather than reading as "rail off"; an unconfigured rail is off; a configured one runs its pass
-// in railsTick. Every other pass is stubbed: no database, no chain.
+// The Bitcoin rail in the rails runtime: its settings are checked at boot (bitcoin/boot.ts), mainnet stops the engine, any
+// other fault keeps that rail off and says so; an unconfigured rail is off; a configured one runs its pass in railsTick. Every other pass is stubbed: no database, no chain.
 const bitcoinRuns: unknown[][] = [];
 // The relay: what it was asked to issue, and in which token (the default client issues the deployment's USD mirror).
 const issued: { token: string; to: string; amount: bigint }[] = [];
@@ -29,7 +28,8 @@ jest.mock('./bitcoin/tick', () => ({
   bitcoinTick: async (...a: unknown[]) => { bitcoinRuns.push(a); return { refused: false, busy: false, deposits: null, sweep: null }; },
 }));
 
-import { railsTick, startRails } from './runtime';
+import { bitcoinGate, railsTick, startRails } from './runtime';
+import { holdBitcoinRail } from './bitcoin/hold';
 import type { DealRepository } from '../deal.repository';
 import type { BitcoinRailConfig } from './bitcoin/config';
 
@@ -60,41 +60,50 @@ const repo = {
 } as unknown as DealRepository;
 
 describe('the Bitcoin rail in the rails runtime', () => {
-  it('stops the engine at boot when the rail is set to mainnet: the refusal is not swallowed as "rail off"', () => {
+  it('mainnet stops the engine before it listens: the gate the server asks first throws, it does not read as "rail off"', async () => {
     process.env.RAILS_BITCOIN_NETWORK = 'bitcoin';
-    expect(() => startRails(repo, () => undefined)).toThrow(/mainnet is not enabled/);
+    await expect(bitcoinGate(() => undefined).current()).rejects.toThrow(/mainnet is not enabled/);
   });
 
-  it('starts with the rail off when it is not configured, without needing SECUREX_BTC_TOKEN', () => {
-    expect(process.env.SECUREX_BTC_TOKEN).toBeUndefined();
+  it('starts with the rail off when it is not configured, saying nothing', async () => {
+    const alerts: string[] = [];
+    expect(await bitcoinGate(() => undefined, (m) => { alerts.push(m); }).current()).toBeNull();
     expect(startRails(repo, () => undefined)).toEqual([]);
+    expect(alerts).toEqual([]);
   });
 
-  it('stops the engine at boot when the rail is configured and the mBTC mirror is not recorded, naming the variable and the script', () => {
-    configureRail();
-    expect(() => startRails(repo, () => undefined)).toThrow(/SECUREX_BTC_TOKEN.*btc:token/);
-    process.env.SECUREX_BTC_TOKEN = 'not-an-address';
-    expect(() => startRails(repo, () => undefined)).toThrow(/SECUREX_BTC_TOKEN.*btc:token/);
-    process.env.SECUREX_BTC_TOKEN = MBTC;
-    expect(startRails(repo, () => undefined)).toEqual([]);
-  });
-
-  it('refuses SECUREX_BTC_TOKEN set to the USD mirror, in any case', () => {
+  it('a configured rail with no mirror recorded, or a wrong one, is off and said, naming the variable and the script; the engine starts (B5)', async () => {
     configureRail();
     process.env.SECUREX_TOKEN = USD_MIRROR;
-    process.env.SECUREX_BTC_TOKEN = USD_MIRROR.toUpperCase().replace('0X', '0x');
-    expect(() => startRails(repo, () => undefined)).toThrow(/SECUREX_BTC_TOKEN is the USD mirror/);
-  });
-
-  it('refuses a SECUREX_BTC_TOKEN that is not strictly 0x and 40 hex digits (no ICAP, no bare hex)', () => {
-    configureRail();
-    for (const bad of ['XE7338O073KYGTWWZN0F2WZ0R8PX5ZPPZS', MBTC.slice(2), `${MBTC}00`, '0xZZ00000000000000000000000000000000000000']) {
-      process.env.SECUREX_BTC_TOKEN = bad;
-      expect(() => startRails(repo, () => undefined)).toThrow(/SECUREX_BTC_TOKEN.*btc:token/);
+    for (const bad of [undefined, 'not-an-address', 'XE7338O073KYGTWWZN0F2WZ0R8PX5ZPPZS', MBTC.slice(2), `${MBTC}00`, '0xZZ00000000000000000000000000000000000000', USD_MIRROR.toUpperCase().replace('0X', '0x')]) {
+      if (bad === undefined) delete process.env.SECUREX_BTC_TOKEN; else process.env.SECUREX_BTC_TOKEN = bad;
+      const alerts: string[] = [];
+      const gate = bitcoinGate(() => undefined, (m) => { alerts.push(m); });
+      expect(await gate.current()).toBeNull();
+      expect(alerts).toEqual([expect.stringMatching(/THE RAIL IS OFF.*SECUREX_BTC_TOKEN.*btc:token/)]);
+      expect(() => startRails(repo, () => undefined, () => undefined, gate)).not.toThrow();
+      holdBitcoinRail(null);
     }
-    process.env.SECUREX_TOKEN = USD_MIRROR;
+  });
+
+  it('names every rail it runs, Bitcoin with them, and not one that is kept off (B2)', () => {
+    securexOn = true;
+    configureRail();
     process.env.SECUREX_BTC_TOKEN = MBTC;
-    expect(startRails(repo, () => undefined)).toEqual([]);
+    const gate = { current: async () => null };
+    expect(startRails(repo, () => undefined, () => undefined, gate)).toEqual(['bitcoin-regtest']);
+    holdBitcoinRail('a secret was not given');
+    expect(startRails(repo, () => undefined, () => undefined, gate)).toEqual([]);
+    holdBitcoinRail(null);
+  });
+
+  it('a Bitcoin pass that cannot start three times in a row is raised (B3)', async () => {
+    securexOn = true;
+    mirrorDecimals = 8;
+    const alerts: string[] = [];
+    const rt = { cfg: { network: 'bitcoin' } as BitcoinRailConfig, mirrorToken: '0x00000000000000000000000000000000000000c9' };
+    for (let i = 0; i < 3; i++) await railsTick(repo, () => undefined, rt, (m) => { alerts.push(m); });
+    expect(alerts.filter((m) => /the Bitcoin pass failed 3 passes in a row/.test(m))).toHaveLength(1);
   });
 
   it('does not run the Bitcoin pass while the recorded mirror does not carry 6 decimals, and says so', async () => {

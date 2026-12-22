@@ -83,7 +83,8 @@ describe('a payout row on Bitcoin', () => {
       const act = offered === 'unsigned' ? abandonUnsignedAsOperator : abandonConflictedAsOperator;
       const at = `${state} on a ${status} row, ${dead ? 'dead' : 'alive'}`;
       // Given up, and put back in the queue by Retry: the next pass pays it afresh. The engine would take it out again.
-      if (state === 'ABANDONED_CONFLICTED' && status === 'BURNED') { expect([at, offered]).toEqual([at, null]); continue; }
+      // Both are paid afresh by the next passes: the engine would take the abandon, and it would only stop them (B8).
+      if (state === 'ABANDONED_CONFLICTED' && ['BURNED', 'HELD'].includes(status)) { expect([at, offered]).toEqual([at, null]); continue; }
       if (offered) expect([at, (await act(t.op, REF)).status]).toEqual([at, 200]);
       else {
         // Not offered: refused, or already given up with nothing left to change.

@@ -1,7 +1,7 @@
 import { depositGross, depositNet } from '../fees';
 import { BITCOIN_CREDIT_WINDOW_DAYS, type BitcoinCreditState } from './deposits';
 import { btcDepositSplit } from './fees';
-import { LEAST_SENDABLE_SATS, PAY_MARGIN_MS, bitcoinDeadlines, bitcoinFunding, bitcoinOnItsWay, bitcoinUncredited, type BtcDepositFacts } from './funding-view';
+import { LEAST_SENDABLE_SATS, PAY_MARGIN_MS, bitcoinDeadlines, bitcoinFunding, bitcoinOnItsWay, bitcoinUncredited, fundingSeenBy, type BtcDepositFacts } from './funding-view';
 import type { SeenPayment } from './deposit-progress';
 
 const NET = 'bitcoin-testnet';
@@ -142,5 +142,14 @@ describe('what open deposits still bring, so what a new one may be opened for', 
   });
   it('is more than asked when more is on its way', () => {
     expect(bitcoinOnItsWay([deposit({ payments: [paid(ASKED * 2n)] })], now)).toBe(btcDepositSplit(ASKED * 2n).net);
+  });
+});
+
+describe('fundingSeenBy (B6)', () => {
+  it('leaves what came too late or too small out for the seller, as /payouts does, and only for them', () => {
+    const f = show([deposit({ payments: [paid(50n, 'DUST'), paid(9_000n, 'EXPIRED_INTENT', at(40))] })]);
+    expect([f.late.length, f.tooSmall.length]).toEqual([1, 1]);
+    expect(fundingSeenBy('SELLER', f)).toEqual({ ...f, late: [], tooSmall: [] });
+    for (const who of ['BUYER', null]) expect(fundingSeenBy(who, f)).toEqual(f);
   });
 });

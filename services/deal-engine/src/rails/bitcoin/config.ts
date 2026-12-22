@@ -72,6 +72,17 @@ const NAMES = {
   maxPlatformFee: 'RAILS_BITCOIN_MAX_PLATFORM_FEE',
 } as const;
 
+/** RAILS_BITCOIN_NETWORK=bitcoin while MAINNET_ENABLED is off: the one setting that stops the engine, not the rail alone. */
+export class MainnetRefusedError extends Error {}
+
+/** What a rail whose network is named still needs and does not have: by name, never a value. Empty while no network is named. */
+export function missingBitcoinSettings(
+  env: Record<string, string | undefined> = process.env, secret: (name: string) => string | undefined = secretOrUndefined,
+): string[] {
+  if (!env[NAMES.network]) return [];
+  return [...(env[NAMES.urls] ? [] : [NAMES.urls]), ...[NAMES.seed, NAMES.key].filter((n) => !secret(n))];
+}
+
 const HEX = /^(?:[0-9a-fA-F]{2})+$/;
 
 /** A decimal count: digits only, no sign, point, exponent, space or separator. Throws, naming the variable, rather than defaulting. */
@@ -149,7 +160,7 @@ export function bitcoinRailConfig(
   const networkName = env[NAMES.network];
   // First of all, before a secret is even fetched, let alone parsed or named in an error.
   if (networkName === 'bitcoin' && !(opts.mainnetEnabled ?? MAINNET_ENABLED)) {
-    throw new Error(`${NAMES.network}=bitcoin: mainnet is not enabled in this phase (the vaults, the audit and the legal items come first); use bitcoin-testnet or bitcoin-regtest`);
+    throw new MainnetRefusedError(`${NAMES.network}=bitcoin: mainnet is not enabled in this phase (the vaults, the audit and the legal items come first); use bitcoin-testnet or bitcoin-regtest`);
   }
   const urlsRaw = env[NAMES.urls];
   const seedRaw = secret(NAMES.seed);

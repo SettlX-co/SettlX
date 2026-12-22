@@ -109,6 +109,7 @@ export function BridgeMap() {
         )}
         {check(map.checks.hotWalletEqualsAccounts, t('bridgeMap.accountsMatch'),
           map.checks.hotWalletEqualsAccounts ? undefined : t('bridgeMap.difference', { diff: map.checks.hotWalletMinusAccounts }))}
+        {map.checks.btcUnread && check(false, t('btc.ops.mirrorUnread'))}
         {map.checks.btcMintedIsBacked !== undefined && check(map.checks.btcMintedIsBacked, t('btc.ops.backed'))}
         {map.checks.btcHotWalletEqualsPayouts !== undefined && check(map.checks.btcHotWalletEqualsPayouts, t('btc.ops.payoutsMatch'),
           map.checks.btcHotWalletEqualsPayouts ? undefined : t('btc.ops.payoutsDiffer', { diff: fmtBtc(map.checks.btcHotWalletMinusPayouts ?? '') }))}

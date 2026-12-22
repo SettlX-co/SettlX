@@ -15,7 +15,7 @@ import { hotWalletAgainstAccounts } from './accounts/hot-wallet-check';
 import { AccountShortError, balanceOf, credit, debit, entriesOf, hasEntry, totalBalances } from './accounts/ledger';
 import { ReleaseOrchestrator } from './release.orchestrator';
 import { verifyChain } from './audit';
-import { BTC, DealContext, bitcoinNetwork, isEvmNetwork, verifyPqProof } from '@settlx/shared';
+import { BITCOIN_NETWORKS, BTC, DealContext, bitcoinNetwork, isEvmNetwork, verifyPqProof } from '@settlx/shared';
 import { platformKemPublicKey, wellFormedSealedShare } from './vault-kem';
 import { db, schema } from './db/client';
 import { eq } from 'drizzle-orm';
@@ -46,15 +46,16 @@ import { errorReply } from './error-reply';
 import { dealDepositRail, pickRail } from './rails/deal-rail';
 import { onDealAddresses } from './rails/deal-addresses';
 import { mirrorDecimalsOn } from './rails/mirror-currency';
-import { startRails, availableRails, dealRails, publicPayoutDeps, RAILS_EVERY_MS, runningRails, type Network } from './rails/runtime';
+import { startRails, bitcoinGate, availableRails, dealRails, publicPayoutDeps, RAILS_EVERY_MS, runningRails, type Network } from './rails/runtime';
 import { BitcoinAdapter } from './rails/bitcoin/adapter';
 import { bitcoinMapEntry, bitcoinReserveReport, unavailableBitcoinReserve } from './rails/bitcoin/reserve';
 import { bitcoinPaymentRequest } from './rails/bitcoin/fees';
 import { acceptTooSmall, partDepositTooSmall, refundsTooSmall, type payoutTooSmall } from './rails/bitcoin/minimum';
 import { reservesView } from './rails/reserves/view';
 import { bitcoinPaymentStore, bitcoinSweepStore } from './rails/bitcoin/store';
+import { btcOnSecurex } from './rails/bitcoin/on-securex';
 import { bitcoinDepositFacts, bitcoinDepositView, bitcoinPaymentsOf, bitcoinSweepsOf, bitcoinUnconfirmedOf, bitcoinUncreditedOf, type BitcoinDepositView } from './rails/bitcoin/views';
-import { bitcoinFunding, bitcoinOnItsWay, bitcoinUncredited } from './rails/bitcoin/funding-view';
+import { bitcoinFunding, bitcoinOnItsWay, bitcoinUncredited, fundingSeenBy } from './rails/bitcoin/funding-view';
 import { depositProgressVisibleTo } from './rails/bitcoin/deposit-progress';
 import { platformFeesPaid } from './rails/bitcoin/read-store';
 import { BITCOIN_PASS_LOCK_NAMESPACE, bitcoinAlarms } from './rails/bitcoin/tick';
@@ -5663,7 +5664,7 @@ app.get('/v1/deals/:id/securex/deposits', { preHandler: requireAuth }, async (re
     depositFeeBps: Number(DEPOSIT_FEE_BPS),
     deposits,
     // A deal in BTC: what its buyer is to do now, all its deposits together (rails/bitcoin/funding-view.ts). For its parties and operators.
-    ...(btc && isDealParty((req as any).user, deal) ? { bitcoin: bitcoinFunding({ deposits: btc, shortfall: fig.shortfall, now: new Date() }) } : {}),
+    ...(btc && isDealParty((req as any).user, deal) ? { bitcoin: fundingSeenBy(partyOf((req as any).user, deal), bitcoinFunding({ deposits: btc, shortfall: fig.shortfall, now: new Date() })) } : {}),
   });
 });
 
@@ -7054,7 +7055,7 @@ async function railLimitsFor(network: Network, decimals: number, drivers: Return
 /** The Issuer's backing of a rail's origin, in the token the rail mints (rails/rail-of.ts railBackingOf). */
 const railBacking = railBackingOf;
 
-/** The Bitcoin rails this deployment runs (rails/bitcoin/adapter.ts): one at most, a BTC rail no customer route offers. */
+/** The Bitcoin rails this deployment runs (rails/bitcoin/adapter.ts): one at most, offered to a public deal in BTC and to nothing else. */
 function bitcoinRails(): BitcoinAdapter[] {
   return runningRails().map((n) => knownRail(n)).filter((a): a is BitcoinAdapter => a instanceof BitcoinAdapter);
 }
@@ -7409,19 +7410,16 @@ app.get('/v1/rails/map', { preHandler: requireOperator }, async (_req, reply) =>
   ], (o) => sx.backing(o));
   // And the mBTC mirror against the Bitcoin origins, read in mBTC.
   const btcRails = bitcoinRails();
-  let btc: { token: string; minted: bigint; backed: bigint; earlierOrigins: bigint; inHot: bigint; inEscrow: bigint; publicInFlight: bigint } | null = null;
-  if (btcRails.length) {
-    const btcToken = btcRails[0].mirrorToken();
-    const mbtc = new ethers.Contract(btcToken, ['function totalSupply() view returns (uint256)'], hw.provider);
-    const btcOrigins = new Set<string>();
-    for (const l of await issuer.queryFilter(issuer.filters.Issued(btcToken), 0, 'latest')) btcOrigins.add((l as ethers.EventLog).args[4] as string);
-    const b = await backedByOrigins(btcOrigins, btcRails.map((a) => originOf(a.network)), (o) => sx.withToken(btcToken).backing(o));
-    btc = {
-      token: btcToken, minted: (await mbtc.totalSupply()) as bigint, ...b,
-      inHot: await hotBalance(hotWalletFor(hw, btcToken)), inEscrow: await sx.withToken(btcToken).tokenBalance(cfg.escrow),
-      publicInFlight: await repo.publicPayoutsInHotWallet('BTC'),
-    };
-  }
+  // A mirror that cannot be read is said so, and does not take the USD figures down with it.
+  const btcRead = btcRails.length ? await btcOnSecurex({
+    token: btcRails[0].mirrorToken(),
+    supply: async (t) => (await new ethers.Contract(t, ['function totalSupply() view returns (uint256)'], hw.provider).totalSupply()) as bigint,
+    origins: async (t) => (await issuer.queryFilter(issuer.filters.Issued(t), 0, 'latest')).map((l) => (l as ethers.EventLog).args[4] as string),
+    known: () => btcRails.map((a) => originOf(a.network)), backing: (t, o) => sx.withToken(t).backing(o),
+    inHot: (t) => hotBalance(hotWalletFor(hw, t)), inEscrow: (t) => sx.withToken(t).tokenBalance(cfg.escrow),
+    publicInFlight: () => repo.publicPayoutsInHotWallet('BTC'),
+  }, (msg, detail) => app.log.error({ detail }, msg)) : null;
+  const btc = btcRead === 'unread' ? null : btcRead;
   const fBtc = (v: bigint) => ethers.formatUnits(v, BTC.mirrorDecimals);
   // No account holds BTC: the hot wallet's mBTC is the public payouts collected and not burned yet, and nothing else.
   const btcHotCheck = btc && hotWalletAgainstAccounts({
@@ -7456,6 +7454,8 @@ app.get('/v1/rails/map', { preHandler: requireOperator }, async (_req, reply) =>
     checks: {
       everythingMintedIsBacked: supply === backed,
       ...(btc ? { btcMintedIsBacked: btc.minted === btc.backed } : {}),
+      // Not a figure of zero, and not a pass: the mBTC mirror did not answer.
+      ...(btcRead === 'unread' ? { btcUnread: true } : {}),
       // A difference is a collection whose payout is not recorded yet (no fee quote: retried every pass), or a fault.
       ...(btcHotCheck ? { btcHotWalletEqualsPayouts: btcHotCheck.equal, btcHotWalletMinusPayouts: fBtc(btcHotCheck.difference) } : {}),
       noStuckPayouts: stuckAll.length === 0,
@@ -7517,7 +7517,8 @@ app.get('/v1/rails/bitcoin/unconfirmed', { preHandler: requireSettlx }, async (_
 
 /** Bitcoin that came for a deal and is not credited, too late or too small: SettlX's to settle with its buyer. SettlX operators. */
 app.get('/v1/rails/bitcoin/uncredited', { preHandler: requireSettlx }, async (_req, reply) => {
-  const lists = await Promise.all(bitcoinRails().map((a) => bitcoinUncreditedOf(a.network)));
+  // Every Bitcoin network, whether its rail runs now or not: the money came, and is still to be settled while it is off.
+  const lists = await Promise.all(BITCOIN_NETWORKS.map((n) => bitcoinUncreditedOf(n.network)));
   const rows = lists.flatMap((l) => l.rows);
   const references = new Map<string, string | null>();
   for (const id of new Set(rows.flatMap((r) => (r.dealId ? [r.dealId] : [])))) {
@@ -8724,6 +8725,12 @@ async function start() {
     // The hybrid switch, the published verifier and the SettlX seat's post-quantum seed: refused here, before anything
     // is served, rather than at a funding (securex/pq-deal.ts). The messages never carry a secret's value.
     checkHybridSettings(platformPqKey, platformPqCommitments);
+    // Whether the Bitcoin rail may run (rails/bitcoin/boot.ts), before BTC is offered to anyone: a wrong or missing value
+    // keeps that rail off, said at error level and asked again, and nothing else; mainnet, in this phase, stops here.
+    const railsLog = (msg: string, detail?: unknown) => app.log.info({ detail }, msg);
+    const railsAlert = (msg: string, detail?: unknown) => app.log.error({ detail }, msg);
+    const bitcoin = bitcoinGate(railsLog, railsAlert);
+    await bitcoin.current();
     // A rail whose token has fewer than 6 decimals cannot carry mirror amounts, and the EVM rails' conversions
     // assume a 6-decimal mirror token: either refused here, before anything is served.
     const startLog = {
@@ -8763,7 +8770,7 @@ async function start() {
     startCompliance(repo, (msg, detail) => app.log.info({ detail }, msg));
 
     // Deposits and withdrawals for SecureX deals, when this deployment has a rail.
-    const rails = startRails(repo, (msg, detail) => app.log.info({ detail }, msg), (msg, detail) => app.log.error({ detail }, msg));
+    const rails = startRails(repo, railsLog, railsAlert, bitcoin);
     if (rails.length) app.log.info(`rails running: ${rails.join(', ')}`);
 
     // Queued email (invitations): sent through Resend, or captured on the devnet (mail/runtime.ts).

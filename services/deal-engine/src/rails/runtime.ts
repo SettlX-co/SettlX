@@ -31,7 +31,7 @@ import { fiatTick } from '../fiat/runtime';
 import { chainDealId } from '../securex/actions';
 import { NONCE } from '../securex/nonces';
 import { platformSign } from '../securex/seats';
-import { dealPqLive, dealToken } from '../securex/runtime';
+import { dealPqLive, dealToken, securexReader } from '../securex/runtime';
 import { PERMANENT_PAYOUT_ERROR, runWithdrawals, type WithdrawalDeps, type WithdrawalRow, type WithdrawalStatus } from './withdrawals';
 import { stellarOriginId } from './fees';
 import {
@@ -44,9 +44,11 @@ import {
 import type { FeeSource } from './bitcoin/adapter';
 import { availableRailAdapters, bitcoinRailForOnePass, bitcoinReceives, configuredRail, knownRail, railAdaptersOf, type Network } from './rail-of';
 import { USD_RAIL_CURRENCY } from './rail';
-import { bitcoinRuntime, bitcoinTick, type BitcoinRuntime } from './bitcoin/tick';
+import { bitcoinAlarms, bitcoinTick, type BitcoinRuntime } from './bitcoin/tick';
+import { BitcoinGate, mirrorReads } from './bitcoin/boot';
+import { refetchSecret } from '../secrets';
 import { bitcoinWithdrawalDeps, watchBitcoinPayments, type PaymentWatchResult } from './bitcoin/payments';
-import { bitcoinPaymentStore } from './bitcoin/store';
+import { bitcoinPaymentStore, newestDepositAddress } from './bitcoin/store';
 import { bitcoinPayTxRecorder } from './bitcoin/operator';
 import type { VerifiedChain } from './bitcoin/deposits';
 import { BTC_MIRROR_DECIMALS, BTC_MIRROR_TOKEN_ENV } from './bitcoin/mirror';
@@ -485,7 +487,7 @@ export function publicPayoutDeps(repo: DealRepository, sx: Sx, log: Log, alert: 
 
 /**
  * One pass over every rail: credit and sweep deposits, then burn and pay withdrawals.
- * `bitcoin` is the Bitcoin rail as startRails read it at boot (null: no Bitcoin rail): its configuration and
+ * `bitcoin` is the Bitcoin rail its checks let run (bitcoin/boot.ts; null: none, or kept off): its configuration and
  * the mBTC mirror its deposits are minted in;
  * `alert` is the error-level log its operator alarms go to (REORGED_AFTER_CREDIT and the like).
  */
@@ -519,8 +521,10 @@ export async function railsTick(repo: DealRepository, log: Log, bitcoin: Bitcoin
     try {
       // Minted in mBTC, never through the default client (the deployment's USD mirror): D1, BTC stays BTC.
       // The recorded mirror must carry the mBTC decimals (read on chain through the same relay); until it does, no pass.
+      const passKey = stepKey('the Bitcoin pass');
       const mbtc = await mbtcClient(sx, bitcoin.mirrorToken, (m) => alert(`bitcoin ${net}: ${m}; the Bitcoin pass does not run`));
       const r = await bitcoinTick(repo, mbtc, bitcoin.cfg, log, alert, { payouts: bitcoinPayouts(repo, sx, bitcoin, log, alert) });
+      bitcoinAlarms(net).cleared(passKey);
       const d = r.deposits;
       const p = r.payouts as BitcoinPayoutsResult | undefined;
       const paidOut = p && (p.withdrawals?.burned || p.withdrawals?.paid || p.withdrawals?.failed || p.payments?.confirmed || p.payments?.reorged);
@@ -528,7 +532,7 @@ export async function railsTick(repo: DealRepository, log: Log, bitcoin: Bitcoin
         log(`rails pass: ${net}`, { ...d, sweep: r.sweep, ...(p ? { withdrawals: p.withdrawals, payments: p.payments } : {}) });
       }
     } catch (e) {
-      log(`rails pass failed: ${net}`, String(e));
+      stepFailed(bitcoinAlarms(net), net, 'the Bitcoin pass', e, log, alert);
     }
   }
   // Back-to-back suppliers: pay each DUE row from the carve-out the escrow paid into the hot wallet (b2b/supplier-pay.ts).
@@ -565,14 +569,21 @@ export async function railsTick(repo: DealRepository, log: Log, bitcoin: Bitcoin
   await reservesPass(repo, decimals, log);
 }
 
-/** Run the rails every RAILS_EVERY_MS, one pass at a time. `alert` takes what an operator must see (error level). */
-export function startRails(repo: DealRepository, log: Log, alert: Log = log): Network[] {
-  // Read at boot and NOT caught: RAILS_BITCOIN_NETWORK=bitcoin (mainnet, refused in this phase), a setting that is
-  // set but wrong, or a configured rail without its mBTC mirror (SECUREX_BTC_TOKEN, `npm run btc:token`) throws here
-  // and stops the engine; an unconfigured rail is null, and simply off, like the others.
-  const bitcoin = bitcoinRuntime();
+/** The Bitcoin rail's checks (bitcoin/boot.ts) on this process's settings, SecureX and database. */
+export function bitcoinGate(log: Log, alert: Log = log): BitcoinGate {
+  return new BitcoinGate({
+    refetch: refetchSecret, mirror: mirrorReads(securexReader, () => process.env.SECUREX_ISSUER), newestAddress: newestDepositAddress, log, alert,
+  });
+}
+
+/**
+ * Run the rails every RAILS_EVERY_MS, one pass at a time. `alert` takes what an operator must see (error level). `gate`
+ * says whether Bitcoin may run, asked by the server before it listens and by every pass until it may: a rail kept off by a
+ * wrong setting or a check that failed stops nothing else.
+ */
+export function startRails(repo: DealRepository, log: Log, alert: Log = log, gate: Pick<BitcoinGate, 'current'> = bitcoinGate(log, alert)): Network[] {
   // Runs with or without a rail: erasing closed deals needs only SecureX.
-  const rails = availableRails();
+  const rails = runningRails();
   if (!securex()) return [];
   // A rail with vaults and no stamped pair to check them against would sweep and park into whatever vault the
   // factory builds, keys the multisig chose included (final review I-1): refuse to start, naming the variables.
@@ -581,7 +592,7 @@ export function startRails(repo: DealRepository, log: Log, alert: Log = log): Ne
   const tick = async () => {
     if (running) return;
     running = true;
-    try { await railsTick(repo, log, bitcoin, alert); }
+    try { await railsTick(repo, log, await gate.current(), alert); }
     catch (e) { log('rails pass failed', String(e)); }
     finally { running = false; }
   };
