@@ -130,6 +130,16 @@ if ! ssh "$HOST" "test -f '$ROOT/pnpm-workspace.yaml'"; then
 fi
 echo "  workspace root $ROOT"
 
+# The port the engine listens on, from its own settings: asked for before anything moves, since a deploy that cannot be
+# checked must not start. Never a default: 3000 is the engine's, and may be another service's on this host.
+PORT=""
+if [ "$RESTART" = 1 ]; then
+  PORT="$(ssh "$HOST" "sed -n 's/^PORT=//p' '$TARGET/.env' 2>/dev/null | tail -1" | tr -d '"\r '"'")"
+  case "$PORT" in
+    "" | *[!0-9]*) echo "no PORT in $TARGET/.env on $HOST: the new engine's /health could not be asked. Nothing was changed." >&2; exit 1 ;;
+  esac
+fi
+
 # --- what is about to change -------------------------------------------------
 # Printed before anything moves. A deploy you cannot describe afterwards is
 # one you cannot roll back either.
@@ -144,6 +154,21 @@ STAMP="$(date +%s)"
 # failed install leaves nothing changed but them, and they are put back.
 if [ "$INSTALL" = 1 ]; then
   say "sending the lockfile and manifests, and installing from them"
+  # pnpm deletes node_modules and builds it again when it was made with another layout, or without the development
+  # dependencies: under a running engine, and leaving none if the registry then fails. Read as pnpm writes it (YAML, or JSON).
+  modules="$(ssh "$HOST" "cat '$ROOT/node_modules/.modules.yaml' 2>/dev/null" | tr -d '\r"' || true)"
+  layout="$(printf '%s\n' "$modules" | sed -n 's/^ *layoutVersion: *\([0-9]*\).*/\1/p' | head -1)"
+  included=1
+  for kind in dependencies devDependencies optionalDependencies; do
+    printf '%s\n' "$modules" | sed -n '/^ *included:/,/^ *[a-zA-Z]*Version:/p' | grep -Eq "^ *$kind: *true" || included=0
+  done
+  if [ "$layout" != 5 ] || [ "$included" != 1 ]; then
+    echo "  REFUSED: node_modules on $HOST (layout ${layout:-unknown}, not every kind of dependency installed: $([ "$included" = 1 ] && echo no || echo yes)) is one pnpm would" >&2
+    echo "  delete and build again while the engine runs from it. Stop the engine and install by hand in $ROOT:" >&2
+    echo "    corepack pnpm install --frozen-lockfile --prod=false" >&2
+    echo "  then deploy again. Nothing was changed." >&2
+    exit 1
+  fi
   # The workspace members the host has: a manifest for one it does not would make pnpm install that one too.
   members="$(cd "$here" && ls -d apps/*/package.json packages/*/package.json services/*/package.json 2>/dev/null | sed 's#/package.json$##' | tr '\n' ' ')"
   present="$(ssh "$HOST" "cd '$ROOT' && for d in $members; do if [ -f \"\$d/package.json\" ]; then echo \"\$d\"; fi; done" | tr -d '\r')"
@@ -167,9 +192,23 @@ fi
 # --- back up, then send src, drizzle and drizzle-kit's config together --------
 # drizzle.config.ts reads DATABASE_URL through the secret provider: a host left on an older copy migrates against
 # the built-in local default and fails authentication.
-ssh "$HOST" "cp -r '$TARGET/src' '$TARGET/../deal-engine-src-backup-$STAMP' 2>/dev/null || true"
-tar czf - src drizzle drizzle.config.ts | ssh "$HOST" "cd '$TARGET' && tar xzf -"
-echo "  sent src/, drizzle/ and drizzle.config.ts (previous src backed up as deal-engine-src-backup-$STAMP)"
+# The packages go in the backup with their builds: the engine imports those. No backup, no deploy.
+ENGINE="${TARGET#"$ROOT"/}"
+SRC_BACKUP="$ROOT/deploy-source-backup-$STAMP.tgz"
+saved="$ENGINE/src $ENGINE/drizzle $ENGINE/drizzle.config.ts"
+for entry in $WORKSPACE_PACKAGES; do saved="$saved ${entry%%:*}/src ${entry%%:*}/dist"; done
+if ! ssh "$HOST" "cd '$ROOT' && test -d '$ENGINE/src' && tar czf '$SRC_BACKUP' \$(ls -d $saved 2>/dev/null)"; then
+  echo "the source on $HOST could not be backed up to $SRC_BACKUP: no source was sent" >&2
+  exit 1
+fi
+# What to do when the deploy stops past this point: the source on disk is not the one that runs.
+stranded() {
+  echo "  THE NEW SOURCE IS ON $HOST AND THE OLD ENGINE STILL RUNS. If it restarts now, by itself or with the host, the new" >&2
+  echo "  source starts on what this deploy did not finish${1:+: $1}. Fix it and deploy again, or put the old one back, on the host:" >&2
+  echo "    cd '$ROOT' && rm -rf '$ENGINE/src' && tar xzf '$SRC_BACKUP'" >&2
+}
+tar czf - src drizzle drizzle.config.ts | ssh "$HOST" "cd '$TARGET' && tar xzf -" || { stranded; exit 1; }
+echo "  sent src/, drizzle/ and drizzle.config.ts (the previous source is in $SRC_BACKUP)"
 
 # --- the workspace packages, sent and REBUILT ---------------------------------
 # Rebuilt, not merely sent: the service imports their dist. A package whose
@@ -184,12 +223,13 @@ if [ "$PACKAGES" = 1 ]; then
       echo "  $name: no src at $here/$rel — skipped" >&2
       continue
     fi
-    tar czf - -C "$here/$rel" src | ssh "$HOST" "cd '$ROOT/$rel' && tar xzf -"
+    tar czf - -C "$here/$rel" src | ssh "$HOST" "cd '$ROOT/$rel' && tar xzf -" || { stranded "$name was not sent"; exit 1; }
     # pipefail: tsc's exit status, not tail's, or a failed build would pass for a good one.
     if ssh "$HOST" "set -o pipefail; cd '$ROOT/$rel' && npx tsc -b 2>&1 | tail -5"; then
       echo "  $name: sent and built"
     else
-      echo "  $name: BUILD FAILED on $HOST — the service still has the old dist" >&2
+      echo "  $name: BUILD FAILED on $HOST" >&2
+      stranded "the old build of $name, and the old database schema"
       exit 1
     fi
   done
@@ -202,7 +242,11 @@ fi
 if [ "$MIGRATE" = 1 ]; then
   say "applying migrations"
   # pipefail: drizzle-kit's exit status, not tail's, so a failed migration stops the deploy before the restart.
-  ssh "$HOST" "set -o pipefail; cd '$TARGET' && npx dotenv -e .env -- npx drizzle-kit migrate 2>&1 | tail -2"
+  ssh "$HOST" "set -o pipefail; cd '$TARGET' && npx dotenv -e .env -- npx drizzle-kit migrate 2>&1 | tail -15" || {
+    echo "  MIGRATION FAILED on $HOST. All of a run's migrations are one transaction: none of them is applied" >&2
+    stranded "the old database schema"
+    exit 1
+  }
 fi
 
 # --- restart and prove it came back ------------------------------------------
@@ -211,20 +255,18 @@ if [ "$RESTART" = 1 ]; then
   # start without them and stop, so refuse here instead. No OpenBao on the host: nothing to check.
   ssh "$HOST" 'st=$(curl -s --max-time 3 http://127.0.0.1:8200/v1/sys/seal-status) || exit 0
     case "$st" in *'"'"'"sealed":true'"'"'*) echo "OpenBao is locked: unlock it first (ops/openbao/remote unseal), then rerun"; exit 1;; esac' \
-    || { echo "  not restarted: the new code is on the host, the old process still runs"; exit 1; }
+    || { echo "  not restarted" >&2; stranded; exit 1; }
   say "restarting $UNIT"
   ssh "$HOST" "sudo systemctl restart $UNIT"
-  # Asked on the host, where the port is: 200, then 200 again from the same process once it has had time to fail. The
+  # Asked on the host: 200, then 200 again from the same process once it has had time to fail. The
   # engine refuses some settings only after it listens, and systemd starts it again: "active" says nothing of that.
-  if ssh "$HOST" "cd '$TARGET' || exit 1
-    port=\$(sed -n 's/^PORT=//p' .env 2>/dev/null | tail -1 | tr -d '\"\\r ')
-    pid() { systemctl show $UNIT -p MainPID --value; }
-    up() { [ \"\$(curl -s -o /dev/null -w '%{http_code}' --max-time 3 http://127.0.0.1:\${port:-3000}/health)\" = 200 ]; }
+  if ssh "$HOST" "pid() { systemctl show $UNIT -p MainPID --value; }
+    up() { [ \"\$(curl -s -o /dev/null -w '%{http_code}' --max-time 3 http://127.0.0.1:$PORT/health)\" = 200 ]; }
     end=\$(( \$(date +%s) + $HEALTH_SECS ))
     while [ \$(date +%s) -lt \$end ]; do
       if up; then
         was=\$(pid); sleep $STEADY_SECS
-        if up && [ \"\$(pid)\" = \"\$was\" ]; then echo \"  /health answers 200 on port \${port:-3000}, process \$was\"; exit 0; fi
+        if up && [ \"\$(pid)\" = \"\$was\" ]; then echo \"  /health answers 200 on port $PORT, process \$was\"; exit 0; fi
         echo '  it answered, then stopped or was started again'
       fi
       sleep 1
@@ -234,7 +276,7 @@ if [ "$RESTART" = 1 ]; then
   else
     echo "  $UNIT DOES NOT ANSWER /health after ${HEALTH_SECS}s: the deploy failed. Its last log lines:" >&2
     ssh "$HOST" "systemctl is-active $UNIT; journalctl -u $UNIT -n 40 --no-pager" >&2 || true
-    echo "  the previous source is deal-engine-src-backup-$STAMP beside $TARGET. Before going back to an engine without the" >&2
+    echo "  the previous source is in $SRC_BACKUP. Before going back to an engine without the" >&2
     echo "  Bitcoin rail, read docs/runbooks/bitcoin-rail.md: once a BTC deal exists, that loses money." >&2
     exit 1
   fi

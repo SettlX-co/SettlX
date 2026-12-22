@@ -29,6 +29,7 @@ setup() {
   echo old > "$H/services/deal-engine/src/server.ts"; printf 'PORT=4000\nOTHER=1\n' > "$H/services/deal-engine/.env"
   touch "$H/services/securex/dist/index.js" "$H/packages/shared/dist/index.js"
   for f in package.json pnpm-lock.yaml pnpm-workspace.yaml services/deal-engine/package.json services/securex/package.json packages/shared/package.json; do echo "old $f" > "$H/$f"; done
+  mkdir -p "$H/node_modules"; modules 5 true
   : > "$LOG"; echo 100 > "$W/pid"
   stub ssh 'shift; exec bash -c "$1"'
   stub sudo 'exec "$@"'
@@ -40,6 +41,10 @@ setup() {
   stub curl 'case "$*" in *seal-status*) echo "{\"sealed\":${SEALED:-false}}";; *:4000/health*) "$W/health";; *) printf 000;; esac'
   health 'printf 200'
 }
+# node_modules/.modules.yaml as pnpm 8 and 9 write it.
+modules() { printf 'hoistPattern:\n  - "*"\nincluded:\n  dependencies: true\n  devDependencies: %s\n  optionalDependencies: true\ninjectedDeps: {}\nlayoutVersion: %s\n' "$2" "$1" > "$H/node_modules/.modules.yaml"; }
+# Nothing on the host is other than it was.
+untouched() { [ "$(cat "$H/services/deal-engine/src/server.ts" "$H/pnpm-lock.yaml" "$H/services/deal-engine/package.json" | grep -c '^old')" = 3 ] && [ ! -s "$LOG" ]; }
 stub() { printf '#!/usr/bin/env bash\n%s\n' "$2" > "$B/$1"; chmod +x "$B/$1"; }
 health() { printf '#!/usr/bin/env bash\n%s\n' "$1" > "$W/health"; chmod +x "$W/health"; }
 deploy() { (export PATH="$B:$PATH" W H LOG DEPLOY_HEALTH_SECS="${DEPLOY_HEALTH_SECS:-4}" DEPLOY_STEADY_SECS=1; bash "$R/ops/deploy-deal-engine.sh" test-host "$@") > "$W/out" 2>&1; }
@@ -71,16 +76,38 @@ done_with
 
 echo "a build, or a migration, that fails"
 setup; BUILD_RC=1 deploy; rc=$?
+check "says the new source is on disk, what a restart would do, and how to put the old one back" eval 'says "THE NEW SOURCE IS ON test-host" && says "old database schema" && says "tar xzf .*deploy-source-backup-"'
+check "and that puts it back" eval 'eval "$(grep "rm -rf" "$W/out")" && [ "$(cat "$H/services/deal-engine/src/server.ts")" = old ] && [ -e "$H/services/securex/dist/index.js" ]'
 check "a failed build stops the deploy before the migration and the restart" eval '[ "$rc" != 0 ] && says "BUILD FAILED" && ! grep -qE "^(migrate|restart)" "$LOG"'
 done_with
 setup; MIGRATE_RC=1 deploy; rc=$?
+check "says so for a failed migration too" eval 'says "MIGRATION FAILED" && says "THE NEW SOURCE IS ON test-host" && says "tar xzf .*deploy-source-backup-"'
 check "a failed migration stops it before the restart" eval '[ "$rc" != 0 ] && grep -q "^migrate" "$LOG" && ! grep -q "^restart" "$LOG"'
+done_with
+
+echo "a host it must not touch"
+setup; stub tar 'case "$*" in *deploy-source-backup*) exit 1;; *) exec /usr/bin/tar "$@";; esac'; deploy; rc=$?
+check "no backup of the source, no source sent" eval '[ "$rc" != 0 ] && says "could not be backed up" && [ "$(cat "$H/services/deal-engine/src/server.ts")" = old ] && ! grep -qE "^(build|migrate|restart)" "$LOG"'
+done_with
+for was in "4 true" "5 false"; do
+  setup; modules $was; deploy; rc=$?
+  check "node_modules pnpm would delete and rebuild (layout and development dependencies: $was) is refused, nothing changed" eval '[ "$rc" != 0 ] && says "delete and build again" && untouched'
+  done_with
+done
+setup; rm "$H/node_modules/.modules.yaml"; deploy; rc=$?
+check "and one that does not say how it was made" eval '[ "$rc" != 0 ] && says "layout unknown" && untouched'
+done_with
+setup; echo '{"hoistPattern":["*"],' > "$H/node_modules/.modules.yaml"; printf '  "included": {\n    "dependencies": true,\n    "devDependencies": true,\n    "optionalDependencies": true\n  },\n  "layoutVersion": 5\n}\n' >> "$H/node_modules/.modules.yaml"; deploy; rc=$?
+check "the same facts written as JSON are read" [ "$rc" = 0 ]
+done_with
+setup; printf 'OTHER=1\n' > "$H/services/deal-engine/.env"; deploy; rc=$?
+check "no PORT in the engine's settings: refused, nothing changed, and 3000 is not asked" eval '[ "$rc" != 0 ] && says "no PORT in" && untouched'
 done_with
 
 echo "an engine that does not come up"
 setup; health 'printf 000'; deploy; rc=$?
 check "fails the deploy, though systemd says active" [ "$rc" != 0 ]
-check "with the journal's last lines, and where the previous source is" eval 'says "DOES NOT ANSWER /health" && says "Cannot find module" && says "deal-engine-src-backup-"'
+check "with the journal's last lines, and where the previous source is" eval 'says "DOES NOT ANSWER /health" && says "Cannot find module" && says "deploy-source-backup-"'
 check "and does not say it is live" not says "is live at"
 done_with
 
