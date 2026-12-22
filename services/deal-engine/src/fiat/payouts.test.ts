@@ -229,6 +229,19 @@ describe('fiatPayoutsTick', () => {
     expect(collects(w.calls)).toHaveLength(1);
   });
 
+  it('keeps the address open while the collection it just made is not in the logs yet, and records it on the next pass', async () => {
+    const w = world([key(), buyerKey()], { '0xSellerAddr': 1_000_000n }, 'Settled');
+    const live = w.deps.forCurrency;
+    w.deps.forCurrency = async (c) => { const f = await live(c); return f && { ...f, hotWallet: { ...f.hotWallet, collectedFrom: async () => [] } }; };
+    expect(await fiatPayoutsTick(w.deps)).toEqual({ queued: 0 });
+    expect(collects(w.calls)).toHaveLength(1);
+    expect(w.closed).not.toContain('k-seller');
+    w.deps.forCurrency = live;
+    expect(await fiatPayoutsTick(w.deps)).toEqual({ queued: 1 });
+    expect(collects(w.calls)).toHaveLength(1);
+    expect(w.closed).toContain('k-seller');
+  });
+
   it('records a collection a crash left unrecorded, without collecting again', async () => {
     const w = world([key(), buyerKey()], {});
     w.transfers.push({ from: '0xSellerAddr', ref: '0xold:3', tx: '0xold', amount: 500_000n });

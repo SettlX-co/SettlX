@@ -277,10 +277,17 @@ export async function fiatPayoutsTick(deps: FiatPayoutDeps): Promise<{ queued: n
       // Every transfer from a deal address into the hot wallet is a wire owed
       // to that party: recorded here, once, whatever pass collected it.
       // Answers how many it could not record (the address is then kept open).
-      const recordCollected = async (p: (typeof parties)[number]): Promise<number> => {
+      // `made`: the collection this pass just sent, one not recorded while the
+      // logs answered are still those of before it (rails/public-payouts.ts).
+      const recordCollected = async (p: (typeof parties)[number], made?: string): Promise<number> => {
         let unrecorded = 0;
         const known = new Set(await repo.wireCollectRefs(dealId));
-        const fresh = (await hw.collectedFrom(p.address)).filter((t) => !known.has(t.ref) && t.amount > 0n);
+        const all = await hw.collectedFrom(p.address);
+        if (made && !all.some((t) => t.tx.toLowerCase() === made.toLowerCase())) {
+          log('fiat payout: a collection is not in the logs yet; recorded on a later pass, its address kept open', { dealId, party: p.party, tx: made });
+          unrecorded++;
+        }
+        const fresh = all.filter((t) => !known.has(t.ref) && t.amount > 0n);
         for (const t of fresh) {
           const bankAccountId = stampedOf(p.party);
           if (!bankAccountId || !head.bank_id) {
@@ -365,8 +372,8 @@ export async function fiatPayoutsTick(deps: FiatPayoutDeps): Promise<{ queued: n
           once(`permit:${currency}:${p.address}`, () => log('fiat payout: the party has not given the permit to collect from their deal address', { dealId, party: m.party }));
           continue;
         }
-        await hw.collect(p.address, m.gross);
-        unrecorded.set(p.address, await recordCollected(p));
+        const made = await hw.collect(p.address, m.gross);
+        unrecorded.set(p.address, await recordCollected(p, made));
         balances.set(p.address, await sx.tokenBalance(p.address));
       }
 

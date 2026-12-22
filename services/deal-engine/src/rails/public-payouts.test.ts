@@ -186,6 +186,22 @@ describe('publicPayoutsTick', () => {
     expect(w.rows.map((r) => [r.collectRef, r.gross])).toEqual([['0xold:3', '500']]);
   });
 
+  // The end-to-end run on a chain that mines at once: the logs read just after the collection were those read just before
+  // it, the address was empty and the deal over, so it was closed and the tranche never paid.
+  it("keeps the address open while the collection it just made is not in the logs yet, and queues it on the next pass", async () => {
+    const w = world([key(), buyerKey()], { '0xSellerAddr': 1_000_000n }, 'Settled');
+    const live = w.deps.hotWallet!.collectedFrom;
+    w.deps.hotWallet!.collectedFrom = async () => [];
+    expect(await publicPayoutsTick(w.deps)).toEqual({ queued: 0 });
+    expect(collects(w.calls)).toHaveLength(1);
+    expect(w.closed).not.toContain('k-seller');
+    w.deps.hotWallet!.collectedFrom = live;
+    expect(await publicPayoutsTick(w.deps)).toEqual({ queued: 1 });
+    expect(w.rows.map((r) => [r.party, r.gross])).toEqual([['SELLER', '1000000']]);
+    expect(collects(w.calls)).toHaveLength(1);
+    expect(w.closed).toContain('k-seller');
+  });
+
   it('counts nothing when the database already holds that collection', async () => {
     const w = world([key(), buyerKey()], { '0xSellerAddr': 10n });
     w.deps.repo.publicCollectRefs = async () => [];

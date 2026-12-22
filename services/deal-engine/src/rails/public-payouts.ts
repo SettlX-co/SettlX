@@ -367,10 +367,18 @@ export async function publicPayoutsTick(deps: PublicPayoutDeps): Promise<{ queue
       // Every transfer from a deal address into the hot wallet is a payout
       // owed to that party: recorded here, once, whatever pass collected it.
       // Answers how many it could not record (the address is then kept open).
-      const recordCollected = async (p: (typeof parties)[number]): Promise<number> => {
+      // `made`: the collection this pass just sent. The logs answered may be
+      // those of before it (a node or a client a moment behind): it is then
+      // one not recorded, or an empty address would be closed over it.
+      const recordCollected = async (p: (typeof parties)[number], made?: string): Promise<number> => {
         let unrecorded = 0;
         const known = new Set([...await repo.publicCollectRefs(dealId), ...(loans ? await loans.collectRefsRepaid(dealId) : [])]);
-        const fresh = (await hw.collectedFrom(p.address)).filter((t) => !known.has(t.ref) && t.amount > 0n);
+        const all = await hw.collectedFrom(p.address);
+        if (made && !all.some((t) => t.tx.toLowerCase() === made.toLowerCase())) {
+          log('public payout: a collection is not in the logs yet; recorded on a later pass, its address kept open', { dealId, party: p.party, tx: made });
+          unrecorded++;
+        }
+        const fresh = all.filter((t) => !known.has(t.ref) && t.amount > 0n);
         // Already an account's money: never paid a second time.
         const credited = fresh.length ? await repo.dealReturnRefsAmong(fresh.map((t) => t.ref)) : new Set<string>();
         for (const t of fresh) {
@@ -520,8 +528,8 @@ export async function publicPayoutsTick(deps: PublicPayoutDeps): Promise<{ queue
           await hw.ensureIssuerApproval();
           approved.add(token);
         }
-        await hw.collect(p.address, m.gross);
-        unrecorded.set(p.address, await recordCollected(p));
+        const made = await hw.collect(p.address, m.gross);
+        unrecorded.set(p.address, await recordCollected(p, made));
         balances.set(p.address, await sx.tokenBalance(p.address));
       }
 

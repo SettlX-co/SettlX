@@ -133,7 +133,7 @@ describe('fiatTick', () => {
           collect: async (from, amount) => {
             w.balances.set(from, (w.balances.get(from) ?? 0n) - amount);
             transfers.push({ from, ref: `0xc${transfers.length}:0`, tx: `0xc${transfers.length}`, amount });
-            return 'tx';
+            return `0xc${transfers.length - 1}`;
           },
           collectedFrom: async (from) => transfers.filter((t) => t.from === from).map((t) => ({ ...t, block: 1 })),
         },
@@ -186,7 +186,7 @@ describe('fiatTick', () => {
           collect: async (from, amount) => {
             w.balances.set(from, (w.balances.get(from) ?? 0n) - amount);
             transfers.push({ from, ref: `0xr${transfers.length}:0`, tx: `0xr${transfers.length}`, amount });
-            return 'tx';
+            return `0xr${transfers.length - 1}`;
           },
           collectedFrom: async (from) => transfers.filter((t) => t.from === from).map((t) => ({ ...t, block: 1 })),
         },
@@ -274,7 +274,7 @@ describe('fiatTick', () => {
           collect: async (from, amount) => {
             w.balances.set(from, (w.balances.get(from) ?? 0n) - amount);
             transfers.push({ from, ref: `0xd${transfers.length}:0`, tx: `0xd${transfers.length}`, amount });
-            return 'tx';
+            return `0xd${transfers.length - 1}`;
           },
           collectedFrom: async (from) => transfers.filter((t) => t.from === from).map((t) => ({ ...t, block: 1 })),
         },
