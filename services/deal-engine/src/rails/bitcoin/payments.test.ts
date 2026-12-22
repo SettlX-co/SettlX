@@ -11,7 +11,7 @@ import { runWithdrawals, type WithdrawalRow } from '../withdrawals';
 import {
   STALLED_ALERT_AFTER_MS, abandonConflictedBitcoinPayment, BITCOIN_PERMANENT_MARK, MAX_WITHDRAWAL_FEE_RATE, P2PKH_DUST_SATS, P2WPKH_DUST_SATS, RBF_SEQUENCE, REPLACE_AFTER_MS,
   SATS_PER_MIRROR_UNIT, abandonUnsignedBitcoinPayment, bitcoinMinerFeeOf, bitcoinPermanentPayoutError, bitcoinWithdrawalDeps,
-  bitcoinWithdrawalSplit, findBitcoinPayment, payBitcoinWithdrawal, paymentVsize, quoteMinerFee, quoteMinerFeeSats,
+  bitcoinWithdrawalSplit, findBitcoinPayment, payBitcoinWithdrawal, paymentVsize, platformFeeOf, quoteMinerFee, quoteMinerFeeSats,
   sameSpend, watchBitcoinPayments,
   type BitcoinPaymentDeps, type BitcoinPaymentRecord, type BitcoinPaymentState, type BitcoinPaymentStore, type PaymentPatch,
 } from './payments';
@@ -20,7 +20,7 @@ const NETWORK_NAME = 'bitcoin-testnet' as const;
 const N = 2;
 const cfg: BitcoinRailConfig = {
   network: NETWORK_NAME, esploraUrls: ['https://a.test'], depositSeed: new Uint8Array(32).fill(4),
-  treasuryKey: new Uint8Array(32).fill(7), confirmations: N, maxTreasury: null,
+  treasuryKey: new Uint8Array(32).fill(7), confirmations: N, maxTreasury: null, maxPlatformFee: 2_000n,
 };
 const TREASURY = treasuryAddress(cfg);
 const TREASURY_SCRIPT = scriptOfAddress(NETWORK_NAME, TREASURY);
@@ -552,8 +552,8 @@ describe('a treasury too short to pay a burned payout', () => {
     await r.pass();
     expect(w.status).toBe('BURNED');
     expect(r.alerts).toHaveLength(1);
-    expect(r.alerts[0].m).toMatch(/treasury cannot pay a burned payout/);
-    expect(r.alerts[0].d).toEqual({ withdrawalId: w.id, treasury: TREASURY, heldSats: '109977', needSats: '110330', shortSats: '353' });
+    expect(r.alerts[0].m).toMatch(/treasury cannot pay a payout, whatever confirms/);
+    expect(r.alerts[0].d).toEqual({ withdrawalId: w.id, treasury: TREASURY, heldSats: '109977', comingSats: '0', needSats: '110130', shortSats: '153' });
     await r.pass();
     expect(r.alerts).toHaveLength(1);
     // Sent what it lacks, it pays.
@@ -561,6 +561,17 @@ describe('a treasury too short to pay a burned payout', () => {
     t.chain.mine(N);
     await r.pass();
     expect(w.status).toBe('PAID');
+  });
+
+  it('counts the credited deposits still behind an open sweep, but for those not worth sweeping (M2)', async () => {
+    const t = setup({ utxos: [50_000] });
+    const r = run(t, row(DEST.tr, 1_100n, 7n));
+    t.store.unswept = [100_000n];
+    await r.pass();
+    expect(r.alerts).toEqual([]);
+    t.store.unswept = [10_130n, 200n, 200n];
+    await r.pass();
+    expect(r.alerts.map((a) => a.d.shortSats)).toEqual(['50000']);
   });
 
   it('is not raised while a sweep or a change on its way is enough', async () => {
@@ -573,6 +584,129 @@ describe('a treasury too short to pay a burned payout', () => {
     t.chain.mine(N);
     await r.pass();
     expect([w.status, r.alerts]).toEqual(['PAID', []]);
+  });
+});
+
+describe('a treasury in too many small outputs (I1)', () => {
+  function run(t: ReturnType<typeof setup>, w: WithdrawalRow, maxPlatformFee = 2_000n) {
+    const alerts: string[] = [];
+    const burned: string[] = [];
+    const deps = bitcoinWithdrawalDeps({ ...cfg, maxPlatformFee }, {
+      mirrorToken: MBTC, sx: { withToken: () => ({ redeemWithPermit: async () => { burned.push(w.id); return { txHash: '0xburned' }; } }) }, chain: t.deps().chain, store: t.store,
+      rows: { pending: async () => (['REQUESTED', 'BURNED', 'HELD'].includes(w.status) ? [w] : []), update: async (_id, patch) => { Object.assign(w, patch); } },
+      now: () => t.clock.now, alarms: new Alarms(() => t.clock.now), alert: (m) => { alerts.push(m); },
+    });
+    return { alerts, burned, pass: () => runWithdrawals(deps) };
+  }
+  // At 1 sat/vB the quote to a P2WPKH wallet is 300 sat (two inputs and half as much again): enough for the 258 vB of three inputs, not the 315 of four.
+  const at1 = () => { const t = setup({ utxos: [120_000, 120_000, 120_000, 120_000] }); t.chain.feeRates = { '3': 1 }; return t; };
+  const quoted = (over: Partial<WithdrawalRow> = {}) => row(DEST.wpkh, 4_200n, 3n, over);
+
+  it('is why a payout is not started: nothing is burned, it is raised, and it goes once one output is large enough', async () => {
+    const t = at1();
+    const w = quoted({ status: 'REQUESTED', purpose: 'PUBLIC_PAYOUT', burnTx: null });
+    const r = run(t, w);
+    await r.pass();
+    await r.pass();
+    expect([w.status, r.burned, t.store.rows.size]).toEqual(['REQUESTED', [], 0]);
+    expect(r.alerts).toHaveLength(1);
+    expect(r.alerts[0]).toMatch(/not started, nothing of it is burned: the treasury is in too many small outputs: this payout needs 4 of them/);
+    t.chain.send({ txid: txidOf('large'), outs: [{ script: TREASURY_SCRIPT, address: TREASURY, value: 900_000 }] });
+    t.chain.mine(N);
+    expect(await r.pass()).toMatchObject({ burned: 1, paid: 1 });
+  });
+
+  it('a payout is not started on a treasury short of it either, nor when the explorer cannot say', async () => {
+    const t = setup({ utxos: [100_000] });
+    const w = row(DEST.wpkh, 5_000n, 30n, { status: 'REQUESTED', purpose: 'PUBLIC_PAYOUT', burnTx: null });
+    const r = run(t, w);
+    await r.pass();
+    expect([w.status, r.burned]).toEqual(['REQUESTED', []]);
+    const utxos = t.view.utxos;
+    t.view.utxos = async () => { throw new Error('a.test: HTTP 500'); };
+    await r.pass();
+    t.view.utxos = utxos;
+    expect([w.status, r.burned]).toEqual(['REQUESTED', []]);
+  });
+
+  it('once burned, the platform pays the miner fee above the quote: the net does not change, it is recorded, and raised', async () => {
+    const t = at1();
+    const w = quoted();
+    const net = w.net;
+    const r = run(t, w);
+    expect(await r.pass()).toMatchObject({ paid: 1 });
+    const [p] = [...t.store.rows.values()];
+    const tx = parse(p.rawTx!);
+    expect(tx.inputsLength).toBe(4);
+    expect(tx.getOutput(0).amount).toBe(net * 100n);
+    expect(w.net).toBe(net);
+    const quote = 300n;
+    expect(p.feeSats).toBeGreaterThanOrEqual(BigInt(tx.vsize));
+    expect(p.platformSats).toBe(2_000n);
+    expect(p.ceilingSats).toBe(quote + 2_000n);
+    expect(platformFeeOf(p)).toBe(p.feeSats > quote ? p.feeSats - quote : 0n);
+    expect(r.alerts).toEqual([expect.stringMatching(/the platform pays \d+ sat of miner fee above the quote of a burned payout/)]);
+    // The record still answers for its row: the next pass finds it paid and sends nothing.
+    expect(await t.pay(w)).toBe(p.txid);
+    expect(t.sent).toHaveLength(1);
+  });
+
+  it('never above the bound: refused, and raised with the setting that would allow it', async () => {
+    const t = at1();
+    const w = row(DEST.wpkh, 4_200n, 3n);
+    const r = run(t, w, 10n);
+    await r.pass();
+    expect([w.status, t.store.rows.size]).toEqual(['BURNED', 0]);
+    expect(r.alerts).toEqual([expect.stringMatching(/a burned payout cannot be paid: .*RAILS_BITCOIN_MAX_PLATFORM_FEE \(10\)/)]);
+  });
+
+  it('a payment that needs more outputs than one may spend is raised too', async () => {
+    const t = setup({ utxos: Array.from({ length: 25 }, () => 30_000) });
+    const w = row(DEST.wpkh, 7_000n, 100n);
+    const r = run(t, w);
+    await r.pass();
+    expect([w.status, t.store.rows.size]).toEqual(['BURNED', 0]);
+    expect(r.alerts).toEqual([expect.stringMatching(/more than 20 of them/)]);
+  });
+
+  it('an ordinary payout is not touched: its ceiling is its quote', async () => {
+    const t = setup();
+    const w = row(DEST.wpkh);
+    const r = run(t, w);
+    await r.pass();
+    const [p] = [...t.store.rows.values()];
+    expect([p.ceilingSats, p.platformSats, platformFeeOf(p), r.alerts]).toEqual([3_000n, 0n, 0n, []]);
+  });
+
+  it('platformFeeOf reads the version that confirmed', () => {
+    const v = { ceilingSats: 2_400n, platformSats: 2_000n, feeSats: 1_500n, txid: 'b', confirmedTxid: 'a', replaced: [{ txid: 'a', rawTx: '', feeSats: 700n }] };
+    expect(platformFeeOf(v)).toBe(300n);
+    expect(platformFeeOf({ ...v, confirmedTxid: 'b' })).toBe(1_100n);
+    expect(platformFeeOf({ ...v, confirmedTxid: null, feeSats: 350n })).toBe(0n);
+  });
+});
+
+describe('a confirmation and its row (M5)', () => {
+  it('writes the row\'s transaction before the payment is CONFIRMED, so a process dying between the two writes both again', async () => {
+    const t = setup();
+    const w = row(DEST.wpkh);
+    const txid = await t.pay(w);
+    t.chain.mine(N);
+    const written: string[] = [];
+    const recordPayTx = async (_ref: string, id: string) => { written.push(id); };
+    t.store.dieBefore = 'CONFIRMED';
+    await watchBitcoinPayments({ ...t.deps(), recordPayTx });
+    expect([written, [...t.store.rows.values()][0].state]).toEqual([[txid], 'BROADCAST']);
+    await watchBitcoinPayments({ ...t.deps(), recordPayTx });
+    expect([written, [...t.store.rows.values()][0].state]).toEqual([[txid, txid], 'CONFIRMED']);
+  });
+
+  it('a row that cannot be written leaves the payment open', async () => {
+    const t = setup();
+    await t.pay(row(DEST.wpkh));
+    t.chain.mine(N);
+    await watchBitcoinPayments({ ...t.deps(), recordPayTx: async () => { throw new Error('the database is gone'); } });
+    expect([...t.store.rows.values()][0].state).toBe('BROADCAST');
   });
 });
 

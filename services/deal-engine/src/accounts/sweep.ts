@@ -175,7 +175,11 @@ export async function accountsTick(
       // Never while a top-up of the deal is pending: a hot-wallet transfer of it may still land on this
       // address, and a closed key is never swept again (repo.openSecurexDealKeys).
       // Nor while a return waits on the deal's loan: a closed key's transfers are never read again.
-      if (over && balance === 0n && !loanWaiting && !unseen && !(isBuyer && await repo.hasPendingTopUp(k.deal_id))) {
+      // Closing: the logs once more, now that the address read empty. A collection that emptied it is in them, whichever
+      // pass made it, and is credited here before nothing reads this address again.
+      const closing = over && balance === 0n && !loanWaiting && !unseen;
+      if (closing) await creditReturns();
+      if (closing && !loanWaiting && !(isBuyer && await repo.hasPendingTopUp(k.deal_id))) {
         await repo.closeDealKey(k.id);
         closed++;
       }

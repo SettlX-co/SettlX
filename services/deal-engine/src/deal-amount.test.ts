@@ -87,7 +87,7 @@ describe('the figures derived from a deal amount', () => {
 
 it('migration 0046 is in the journal, and changes the type of nothing but the amount', () => {
   const dir = join(__dirname, '..', 'drizzle');
-  const last = JSON.parse(readFileSync(join(dir, 'meta', '_journal.json'), 'utf8')).entries.at(-1);
+  const last = JSON.parse(readFileSync(join(dir, 'meta', '_journal.json'), 'utf8')).entries.find((e: { idx: number }) => e.idx === 46);
   expect(last).toMatchObject({ idx: 46, tag: '0046_deal_amount_precision' });
   const sql = readFileSync(join(dir, `${last.tag}.sql`), 'utf8');
   expect(sql.match(/ALTER COLUMN .*/g)).toEqual(['ALTER COLUMN "total_amount" TYPE numeric;']);

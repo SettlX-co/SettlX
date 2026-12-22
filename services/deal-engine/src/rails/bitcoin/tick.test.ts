@@ -7,7 +7,7 @@ import { BITCOIN_PASS_LOCK_NAMESPACE, bitcoinAlarms, bitcoinTick } from './tick'
 
 const cfg: BitcoinRailConfig = {
   network: 'bitcoin-testnet', esploraUrls: ['https://a.test', 'https://b.test'], depositSeed: new Uint8Array(32).fill(3),
-  treasuryKey: new Uint8Array(32).fill(7), confirmations: 2, maxTreasury: null,
+  treasuryKey: new Uint8Array(32).fill(7), confirmations: 2, maxTreasury: null, maxPlatformFee: 2_000n,
 };
 
 /** A store that has nothing, and records what it was asked. */
@@ -31,6 +31,9 @@ function stores() {
     staleDust: async () => ({ count: 0, sats: 0n }),
     plan: async () => false,
     advance: async () => false,
+    recheck: async () => [],
+    place: async () => undefined,
+    abandon: async () => false,
     swept: async () => undefined,
   };
   return { asked, credits, sweeps };
@@ -124,6 +127,42 @@ describe('bitcoinTick', () => {
       () => undefined, () => undefined, { chainOf: () => good.view(), credits: behind, sweeps: s.sweeps, sql: lock(true).sql, payouts });
     expect(r.deposits?.behind).toBe(true);
     expect(ran).toBe(0);
+  });
+
+  it('raises a step that fails three passes in a row, once, and again only after it has worked (I2)', async () => {
+    const good = new FakeChain('bitcoin-testnet');
+    const s = stores();
+    const alerts: string[] = [];
+    const alarms = new Alarms();
+    let down = true;
+    const run = () => bitcoinTick({ recordDepositCredit: async () => undefined }, { issueDeposit: async () => ({ txHash: null }) }, cfg,
+      () => undefined, (m) => { alerts.push(m); }, {
+        chainOf: () => good.view(), credits: s.credits, sql: lock(true).sql, alarms,
+        sweeps: { ...s.sweeps, open: async () => { if (down) throw new Error('the database is gone'); return null; } },
+      });
+    await run(); await run();
+    expect(alerts).toEqual([]);
+    await run(); await run();
+    expect(alerts).toEqual(['bitcoin bitcoin-testnet: sweep failed 3 passes in a row: nothing of it moves until it works']);
+    down = false; await run(); down = true;
+    await run(); await run();
+    expect(alerts).toHaveLength(1);
+  });
+
+  it('a deposit pass that throws is a failed step too: nothing is swept or paid on it, and the tick answers', async () => {
+    const good = new FakeChain('bitcoin-testnet');
+    const s = stores();
+    const alerts: string[] = [];
+    const alarms = new Alarms();
+    let paid = 0;
+    const run = () => bitcoinTick({ recordDepositCredit: async () => undefined }, { issueDeposit: async () => ({ txHash: null }) }, cfg,
+      () => undefined, (m) => { alerts.push(m); }, {
+        chainOf: () => good.view(), credits: { ...s.credits, watched: async () => { throw new Error('gone'); } }, sweeps: s.sweeps, sql: lock(true).sql, alarms,
+        payouts: async () => { paid++; },
+      });
+    expect(await run()).toMatchObject({ deposits: null, sweep: null });
+    await run(); await run();
+    expect([paid, alerts]).toEqual([0, [expect.stringMatching(/deposits failed 3 passes in a row/)]]);
   });
 
   it('a withdrawal pass that throws is logged and retried next pass; the deposits stand', async () => {

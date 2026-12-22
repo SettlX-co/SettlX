@@ -8,7 +8,7 @@ import { eq, inArray, sql } from 'drizzle-orm';
 import { db, pg, schema } from '../../db/client';
 import { txidOf } from './fake-chain.fixture';
 import { bitcoinOnItsWay } from './funding-view';
-import { lastDepositTip, openSweepRow, paymentsByRef, paymentsOfDeposits, uncreditedPayments, unconfirmedPayouts } from './read-store';
+import { lastDepositTip, openSweepRow, paymentsByRef, paymentsOfDeposits, uncreditedPayments, platformFeesPaid, unconfirmedPayouts } from './read-store';
 import { bitcoinCreditStore, bitcoinPaymentStore, bitcoinSweepStore } from './store';
 import { bitcoinDepositFacts, bitcoinDepositView, bitcoinPaymentsOf } from './views';
 import type { BitcoinPaymentRecord, BitcoinPaymentState } from './payments';
@@ -107,7 +107,7 @@ suite('what the Bitcoin screens read', () => {
     withdrawals.push(wid);
     const redemptionRef = `0x${hex(label)}`;
     const r: BitcoinPaymentRecord = {
-      id: randomUUID(), network: NET, redemptionRef, withdrawalId: wid, destination: 'tb1q', netSats: 5n, ceilingSats: 5n,
+      id: randomUUID(), network: NET, redemptionRef, withdrawalId: wid, destination: 'tb1q', netSats: 5n, ceilingSats: 5n, platformSats: 0n,
       inputs: [{ txid: hex(`in-${label}`), vout: 0, sats: BIG }], changeSats: 0n, feeSats: 1n, feeRateMilli: 1n, txid: null, rawTx: null, replaced: [],
       state: 'PLANNED', version: 0, broadcastAt: null, confirmedTxid: null, blockHash: null, blockHeight: null, createdAt: new Date(),
     };
@@ -140,6 +140,19 @@ suite('what the Bitcoin screens read', () => {
     expect(views.get(planned.id)).toMatchObject({ state: 'PLANNED', txid: null, abandon: null });
     expect(views.get(held.id)).toMatchObject({ state: 'BROADCAST', txid: hex('tx-held') });
     expect(views.get('x')).toBeNull();
+  });
+
+  it('adds what the platform paid above the quotes, of the payments signed and not given up (I1)', async () => {
+    const before = await platformFeesPaid(NET);
+    const over = async (label: string, state: BitcoinPaymentState, feeSats: bigint) => {
+      const w = await payment(label, state, 'PAID');
+      await db.update(schema.bitcoinPayments).set({ ceilingSats: 2_300n, platformSats: 2_000n, feeSats }).where(eq(schema.bitcoinPayments.redemptionRef, w.redemptionRef));
+    };
+    await over('fee-sent', 'BROADCAST', 400n);
+    await over('fee-done', 'CONFIRMED', 350n);
+    await over('fee-within', 'CONFIRMED', 250n);
+    await over('fee-dead', 'ABANDONED_CONFLICTED', 900n);
+    expect(await platformFeesPaid(NET) - before).toBe(150n);
   });
 
   it('gives the open sweep and when it was planned, and none once it is over', async () => {

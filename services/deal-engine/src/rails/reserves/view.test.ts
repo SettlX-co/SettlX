@@ -43,7 +43,7 @@ describe('the reserves view', () => {
   it('formats mBTC with the mBTC decimals and the USD rails with the deployment’s, whatever those are', async () => {
     const btc = await bitcoinReserveReport({
       network: 'bitcoin-testnet', treasuryAddress: 'tb1ptreasury', chain: chain([1_350_000]),
-      backing: async () => 12_000n, owed: async () => 0n, maxTreasury: 5_000_000n,
+      backing: async () => 12_000n, owed: async () => 0n, platformFees: async () => 0n, maxTreasury: 5_000_000n,
     });
     // A USD mirror with 18 decimals: the USD rail follows it, Bitcoin never does.
     const [usd, b] = reservesView([await usdEntry(18)], [btc], 18, new Map([['stellar-testnet', 3n]]));
@@ -58,7 +58,7 @@ describe('the reserves view', () => {
   it('builds the rails map entry of a Bitcoin rail in mBTC decimals too', async () => {
     const r = await bitcoinReserveReport({
       network: 'bitcoin-testnet', treasuryAddress: 'tb1ptreasury', chain: chain([1_350_000]),
-      backing: async () => 12_000n, owed: async () => 500n, maxTreasury: null,
+      backing: async () => 12_000n, owed: async () => 500n, platformFees: async () => 0n, maxTreasury: null,
     });
     expect(bitcoinMapEntry(r, 1_000n, [{ gross: '2500' }], 0)).toMatchObject({
       network: 'bitcoin-testnet', currency: 'BTC', protected: false, hot: '0.0135', held: '0.0135', atRisk: '0.0135', owed: '0.0005',

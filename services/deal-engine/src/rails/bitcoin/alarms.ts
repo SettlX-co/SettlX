@@ -12,6 +12,27 @@
 
 export const ALERT_MIN_INTERVAL_MS = 15 * 60_000;
 
+/** A step of the pass that fails this many passes in a row is raised (stepFailed). */
+export const STEP_FAILURES_BEFORE_ALERT = 3;
+
+type Say = (msg: string, detail?: unknown) => void;
+
+/**
+ * A step of the Bitcoin pass (its deposits, its sweep, its withdrawals, the
+ * payment watch) that threw: logged and tried again next pass, and raised at
+ * error level once it has failed STEP_FAILURES_BEFORE_ALERT passes in a row: a
+ * step that always throws moves nothing, and would otherwise say so at info
+ * level for ever. `alarms.cleared(stepKey(step))` when it works.
+ */
+export const stepKey = (step: string) => `step:${step}`;
+export function stepFailed(alarms: Alarms, network: string, step: string, e: unknown, log: Say, alert: Say): void {
+  log(`bitcoin ${network}: ${step} failed, will retry`, String(e));
+  const n = alarms.failed(stepKey(step));
+  if (n >= STEP_FAILURES_BEFORE_ALERT && alarms.should(`${stepKey(step)}:raised`)) {
+    alert(`bitcoin ${network}: ${step} failed ${n} passes in a row: nothing of it moves until it works`, { error: String(e) });
+  }
+}
+
 export class Alarms {
   private readonly lastRaised = new Map<string, number>();
   private readonly failures = new Map<string, number>();

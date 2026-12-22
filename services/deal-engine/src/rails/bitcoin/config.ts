@@ -18,6 +18,8 @@ import { normalizeEsploraUrl } from './esplora';
  *                   hex or a WIF of the network
  *   CONFIRMATIONS   blocks a deposit must be buried under; default by network
  *   MAX_TREASURY    ceiling on what the treasury holds, in SATOSHIS
+ *   MAX_PLATFORM_FEE  the most miner fee the platform pays on one payout above
+ *                   what the payout's row quoted, in SATOSHIS (payments.ts choose)
  */
 export interface BitcoinRailConfig {
   network: BitcoinNetwork;
@@ -30,7 +32,17 @@ export interface BitcoinRailConfig {
   confirmations: number;
   /** Satoshis; null is no ceiling, which only a test network may run with. */
   maxTreasury: bigint | null;
+  /** Satoshis; 0 is never. */
+  maxPlatformFee: bigint;
 }
+
+/**
+ * What the platform pays of one payout's miner fee above its quote, when RAILS_BITCOIN_MAX_PLATFORM_FEE is unset: enough
+ * for the relay floor of the largest payment there is (20 inputs, about 1 230 vB) over the smallest quote, and little else.
+ */
+export const DEFAULT_MAX_PLATFORM_FEE = 2_000n;
+/** No setting goes past it: a mistyped figure must not hand the treasury to miners. */
+export const PLATFORM_FEE_LIMIT = 100_000n;
 
 /**
  * The one switch that keeps this rail off mainnet. This phase is testnet only:
@@ -57,6 +69,7 @@ const NAMES = {
   key: 'RAILS_BITCOIN_TREASURY_KEY',
   confirmations: 'RAILS_BITCOIN_CONFIRMATIONS',
   maxTreasury: 'RAILS_BITCOIN_MAX_TREASURY',
+  maxPlatformFee: 'RAILS_BITCOIN_MAX_PLATFORM_FEE',
 } as const;
 
 const HEX = /^(?:[0-9a-fA-F]{2})+$/;
@@ -167,6 +180,10 @@ export function bitcoinRailConfig(
     throw new Error(`${NAMES.maxTreasury} (in satoshis) is required on mainnet: the treasury is never held without a ceiling`);
   }
 
+  const platformRaw = env[NAMES.maxPlatformFee];
+  const maxPlatformFee = platformRaw === undefined || platformRaw === '' ? DEFAULT_MAX_PLATFORM_FEE : strictCount(NAMES.maxPlatformFee, platformRaw);
+  if (maxPlatformFee > PLATFORM_FEE_LIMIT) throw new Error(`${NAMES.maxPlatformFee} must be at most ${PLATFORM_FEE_LIMIT} satoshis, not ${platformRaw}`);
+
   return {
     network,
     esploraUrls,
@@ -174,5 +191,6 @@ export function bitcoinRailConfig(
     treasuryKey: parseTreasuryKey(keyRaw, network),
     confirmations,
     maxTreasury,
+    maxPlatformFee,
   };
 }

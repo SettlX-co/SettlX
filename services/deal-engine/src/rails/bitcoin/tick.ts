@@ -1,7 +1,7 @@
 import { pg } from '../../db/client';
 import type { DealRepository } from '../../deal.repository';
 import { withPassLock, type PassLockSql } from '../reserves';
-import { Alarms } from './alarms';
+import { Alarms, stepFailed, stepKey } from './alarms';
 import { bitcoinRailConfig, type BitcoinRailConfig } from './config';
 import { BTC_MIRROR_TOKEN_ENV, recordedBtcMirror } from './mirror';
 import { secretOrUndefined } from '../../secrets';
@@ -98,8 +98,19 @@ export async function bitcoinTick(
   }
   const chain = v.chain;
   const treasury = treasuryAddress(cfg);
+  /** One step: its failure is said (stepFailed) and leaves the next to run. */
+  const step = async <T>(name: string, run: () => Promise<T>): Promise<T | null> => {
+    try {
+      const r = await run();
+      alarms.cleared(stepKey(name));
+      return r;
+    } catch (e) {
+      stepFailed(alarms, net, name, e, log, alert);
+      return null;
+    }
+  };
   const ran = await withPassLock(deps.sql ?? pg, net, async () => {
-    const deposits = await creditBitcoinDeposits({
+    const deposits = await step('deposits', () => creditBitcoinDeposits({
       network: net, confirmations: cfg.confirmations, maxTreasury: cfg.maxTreasury, treasuryAddress: treasury,
       chain, store: deps.credits ?? bitcoinCreditStore(net),
       issueDeposit: (to, amount, origin, ref) => sx.issueDeposit(to, amount, origin, ref),
@@ -108,26 +119,14 @@ export async function bitcoinTick(
         gross: c.gross.toString(), fee: c.fee.toString(), net: c.net.toString(), mintTx: c.mintTx,
       }),
       log, alert, alarms,
-    });
-    let sweep: SweepResult | null = null;
-    if (!deposits.behind) {
-      try {
-        sweep = await sweepBitcoinDeposits({
-          network: net, confirmations: cfg.confirmations, depositSeed: cfg.depositSeed, treasuryAddress: treasury,
-          chain, store: deps.sweeps ?? bitcoinSweepStore(net), log, alert, alarms,
-        });
-      } catch (e) {
-        log(`bitcoin ${net}: sweep failed, will retry`, String(e));
-      }
-    }
-    let payouts: unknown;
-    if (deps.payouts && !deposits.behind) {
-      try {
-        payouts = await deps.payouts(chain, alarms);
-      } catch (e) {
-        log(`bitcoin ${net}: withdrawals failed, will retry`, String(e));
-      }
-    }
+    }));
+    // Whether the explorer is behind the last pass is the deposit step's to say: unsaid, nothing is swept or paid on it.
+    if (!deposits || deposits.behind) return { deposits, sweep: null, payouts: undefined };
+    const sweep = await step('sweep', () => sweepBitcoinDeposits({
+      network: net, confirmations: cfg.confirmations, depositSeed: cfg.depositSeed, treasuryAddress: treasury,
+      chain, store: deps.sweeps ?? bitcoinSweepStore(net), log, alert, alarms,
+    }));
+    const payouts = deps.payouts ? await step('withdrawals', () => deps.payouts!(chain, alarms)) ?? undefined : undefined;
     return { deposits, sweep, payouts };
   }, BITCOIN_PASS_LOCK_NAMESPACE);
   if (!ran.ran) {

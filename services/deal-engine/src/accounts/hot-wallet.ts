@@ -236,9 +236,14 @@ export async function collect(hw: HotWallet, from: string, amount: bigint): Prom
   return sent(hw, () => hw.token.transferFrom(from, hw.address, amount, GAS));
 }
 
-/** Every transfer from `from` into the hot wallet, with its block: what the ledger must have credited. */
+/**
+ * Every transfer from `from` into the hot wallet, with its block: what the ledger must have credited. Up to the head as
+ * the node says it now: asked for 'latest', ethers answers a read repeated within 250 ms with the first one's logs, which
+ * may be those of before the collection just mined (`send` is not cached, getBlockNumber is).
+ */
 export async function collectedFrom(hw: HotWallet, from: string) {
-  const logs = await hw.token.queryFilter(hw.token.filters.Transfer(from, hw.address), 0, 'latest');
+  const head = Number(await hw.provider.send('eth_blockNumber', []));
+  const logs = await hw.token.queryFilter(hw.token.filters.Transfer(from, hw.address), 0, head);
   return logs.map((l) => ({
     ref: `${l.transactionHash}:${l.index}`, tx: l.transactionHash, amount: (l as ethers.EventLog).args[2] as bigint, block: l.blockNumber,
   }));

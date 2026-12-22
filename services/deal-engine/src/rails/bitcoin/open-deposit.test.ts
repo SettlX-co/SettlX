@@ -9,7 +9,7 @@ import {
 const NETWORK = 'bitcoin-testnet' as const;
 const cfg: BitcoinRailConfig = {
   network: NETWORK, esploraUrls: ['https://a.test'], depositSeed: new Uint8Array(32).fill(5),
-  treasuryKey: new Uint8Array(32).fill(7), confirmations: 2, maxTreasury: null,
+  treasuryKey: new Uint8Array(32).fill(7), confirmations: 2, maxTreasury: null, maxPlatformFee: 2_000n,
 };
 const ORIGIN = bitcoinOriginId(NETWORK, bitcoinNetwork(NETWORK)!.genesisHash);
 

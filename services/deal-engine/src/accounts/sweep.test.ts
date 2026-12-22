@@ -9,7 +9,7 @@ const credits: Array<{ userId: string; kind: string; ref: string }> = [];
 const transfers = new Map<string, Array<{ ref: string; tx: string; amount: bigint }>>();
 const balances = new Map<string, bigint>();
 /** The logs answered are those of before the collection just made. */
-const logsBehind = { on: false };
+const logsBehind = { on: false, reads: 0 };
 
 jest.mock('../securex.service', () => ({
   securex: () => ({
@@ -29,10 +29,11 @@ jest.mock('./hot-wallet', () => ({
     transfers.set(from, [...(transfers.get(from) ?? []), { ref: `0xc:${collected.length}`, tx: '0xc', amount }]);
     return '0xc';
   },
-  collectedFrom: async (_hw: unknown, from: string) => (logsBehind.on ? [] : transfers.get(from) ?? []),
+  collectedFrom: async (_hw: unknown, from: string) => (logsBehind.on || logsBehind.reads-- > 0 ? [] : transfers.get(from) ?? []),
 }));
 jest.mock('./ledger', () => ({
-  credit: async (e: { userId: string; kind: string; ref: string }) => { credits.push(e); return true; },
+  // Once per reference, as the ledger's unique key has it: the sweep offers every transfer again on every read.
+  credit: async (e: { userId: string; kind: string; ref: string }) => (credits.some((c) => c.ref === e.ref) ? false : (credits.push(e), true)),
 }));
 const viaLoan: Array<{ userId: string; kind: string; ref: string }> = [];
 /** Refs whose loan was not seen on the deal address yet (loans/repay.ts: they wait); refs that repaid a loan, and how much. */
@@ -45,6 +46,7 @@ jest.mock('../loans/repay', () => ({
   ) => {
     viaLoan.push({ ...e, seen: hooks.delivered } as typeof e);
     if (loanWaits.has(e.ref)) return { credited: false, waiting: true };
+    if (credits.some((c) => c.ref === e.ref)) return { credited: false };
     credits.push(e);
     const amount = loanRepays.get(e.ref);
     if (!amount) return { credited: true };
@@ -114,6 +116,18 @@ describe('accountsTick', () => {
     await accountsTick(r, 6, () => {});
     expect(credits.map((c) => [c.userId, c.kind])).toEqual([['u-seller', 'DEAL_RETURN']]);
     expect(collected).toHaveLength(1);
+    expect(closed).toEqual(['k-sec-u-seller']);
+  });
+
+  it('reads the logs again after the empty balance, just before closing, and credits what is in them (M1)', async () => {
+    transfers.set('0xSecureSeller', [{ ref: '0xold:0', tx: '0xold', amount: 7n }]);
+    const closed: string[] = [];
+    const r = repo([{ ...key('sec', 'SECURE', '0xSecureSeller'), state: 'CANCELLED' }]);
+    r.closeDealKey = async (id: string) => { closed.push(id); };
+    logsBehind.reads = 1;
+    await accountsTick(r, 6, () => {});
+    logsBehind.reads = 0;
+    expect(credits.map((c) => c.ref)).toEqual(['0xold:0']);
     expect(closed).toEqual(['k-sec-u-seller']);
   });
 

@@ -22,7 +22,7 @@ const SEED = new Uint8Array(32).fill(3);
 const N = 2;
 const cfg: BitcoinRailConfig = {
   network: NETWORK, esploraUrls: ['https://a.test'], depositSeed: SEED,
-  treasuryKey: new Uint8Array(32).fill(7), confirmations: N, maxTreasury: null,
+  treasuryKey: new Uint8Array(32).fill(7), confirmations: N, maxTreasury: null, maxPlatformFee: 2_000n,
 };
 const TREASURY = taprootAddress(new Uint8Array(32).fill(9), NETWORK, 0, 0).address;
 const BUYER = '0x00000000000000000000000000000000000b0b01';

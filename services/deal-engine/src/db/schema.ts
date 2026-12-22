@@ -1409,6 +1409,9 @@ export const bitcoinSweeps = pgTable('bitcoin_sweeps', {
   amountSats: bigint('amount_sats', { mode: 'bigint' }).notNull(),
   feeSats: bigint('fee_sats', { mode: 'bigint' }).notNull(),
   state: text('state').notNull().default('PLANNED'),
+  /** Where a CONFIRMED one was last seen in the best chain (0047); null before, and once it has left it. */
+  blockHash: text('block_hash'),
+  blockHeight: integer('block_height'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => ({
@@ -1433,8 +1436,10 @@ export const bitcoinPayments = pgTable('bitcoin_payments', {
   withdrawalId: text('withdrawal_id').notNull(),
   destination: text('destination').notNull(),
   netSats: bigint('net_sats', { mode: 'bigint' }).notNull(),
-  /** The quoted miner fee: the most it may spend on miners, first or by replacement. */
+  /** The most it may spend on miners, first or by replacement: the quoted miner fee, and platform_fee_sats above it. */
   ceilingSats: bigint('ceiling_sats', { mode: 'bigint' }).notNull(),
+  /** What of the ceiling is the platform's to pay, above the quote (0047); 0 but for a burned payout its quote cannot carry. */
+  platformSats: bigint('platform_fee_sats', { mode: 'bigint' }).notNull().default(sql`0`),
   /** The treasury outputs it spends: [{ txid, vout, sats }], sats as decimal strings; the same in every version. */
   inputs: jsonb('inputs').notNull(),
   changeSats: bigint('change_sats', { mode: 'bigint' }).notNull(),

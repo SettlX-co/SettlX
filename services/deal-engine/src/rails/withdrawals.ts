@@ -78,6 +78,13 @@ export interface WithdrawalRow {
 export interface WithdrawalDeps {
   pending(): Promise<WithdrawalRow[]>;
   burn(w: WithdrawalRow): Promise<{ txHash: string | null }>;
+  /**
+   * Asked just before a row is burned: why it cannot be paid now, or null. A
+   * row that is not ready stays as it is, nothing burned, and is asked about
+   * again next pass; so is one it throws for. Only a rail that must see its
+   * coins first gives it (Bitcoin); the others burn at once.
+   */
+  ready?(w: WithdrawalRow): Promise<string | null>;
   /** Pays `net` to the destination and `fee` to the fee account; idempotent on the memo. */
   pay(w: WithdrawalRow): Promise<string>;
   /**
@@ -139,6 +146,16 @@ export async function runWithdrawals(d: WithdrawalDeps)
         await d.update(w.id, { status: 'FAILED', error: 'the signed permit expired before the withdrawal ran; nothing was taken' });
         failed++;
         continue;
+      }
+      if (d.ready) {
+        let why: string | null;
+        try { why = await d.ready(w); } catch (e) { why = `it cannot be told: ${(e as Error)?.message ?? e}`; }
+        if (why !== null) {
+          // A held one goes back to the queue: it is not its wallet, nor its burn, that it waits for.
+          if (w.status === 'HELD') await d.update(w.id, { status: 'REQUESTED', error: null });
+          log(`withdrawal ${w.id}: not started, nothing burned: ${why}`);
+          continue;
+        }
       }
       // Burned at once, while the holder's signed permit is still valid (it
       // lasts two hours; a refill from a vault can take a day). From here the

@@ -9,14 +9,14 @@ import { scriptOfAddress, type VerifiedChain } from './deposits';
 import { FakeChain, txidOf } from './fake-chain.fixture';
 import {
   MAX_SWEEP_FEE_RATE, MAX_SWEEP_INPUTS, abandonBitcoinSweep, SWEEP_TARGET_BLOCKS, UNSWEPT_ALERT_AFTER_MS, TAPROOT_INPUT_VBYTES, sweepBitcoinDeposits, treasuryAddress,
-  type SweepDeps, type SweepRecord, type SweepState, type SweepStore, type SweepUtxo,
+  type SweepBlock, type SweepDeps, type SweepRecord, type SweepState, type SweepStore, type SweepUtxo,
 } from './sweep';
 
 const NETWORK = 'bitcoin-testnet' as const;
 const N = 2;
 const cfg: BitcoinRailConfig = {
   network: NETWORK, esploraUrls: ['https://a.test'], depositSeed: new Uint8Array(32).fill(4),
-  treasuryKey: new Uint8Array(32).fill(7), confirmations: N, maxTreasury: null,
+  treasuryKey: new Uint8Array(32).fill(7), confirmations: N, maxTreasury: null, maxPlatformFee: 2_000n,
 };
 const TREASURY = treasuryAddress(cfg);
 
@@ -29,9 +29,9 @@ class MemSweeps implements SweepStore {
   constructor(private readonly events: string[]) {}
   async open() { return this.sweeps.find((s) => s.state === 'PLANNED' || s.state === 'BROADCAST') ?? null; }
   lastMinSats: bigint | null = null;
-  async candidates(limit: number, minSats: bigint) {
+  async candidates(limit: number, minSats: bigint, except: readonly string[] = []) {
     this.lastMinSats = minSats;
-    return this.credits.filter((c) => !this.claimed.has(c.depositRef) && c.sats > minSats)
+    return this.credits.filter((c) => !this.claimed.has(c.depositRef) && c.sats > minSats && !except.includes(c.depositRef))
       .sort((a, b) => (a.sats === b.sats ? 0 : a.sats > b.sats ? -1 : 1)).slice(0, limit);
   }
   async stale(before: Date, minSats: bigint, limit: number) {
@@ -50,11 +50,18 @@ class MemSweeps implements SweepStore {
     for (const i of r.inputs) this.claimed.set(i.depositRef, r.id);
     return true;
   }
-  async advance(id: string, from: SweepState, to: SweepState) {
+  readonly blocks = new Map<string, SweepBlock | null>();
+  async recheck(from: number) {
+    return this.sweeps.filter((s) => s.state === 'CONFIRMED').map((s) => ({ ...s, block: this.blocks.get(s.id) ?? null }))
+      .filter((s) => s.block === null || s.block.height >= from);
+  }
+  async place(id: string, at: SweepBlock | null) { this.blocks.set(id, at); }
+  async advance(id: string, from: SweepState, to: SweepState, at?: SweepBlock) {
     if (this.failAdvanceOnce) { this.failAdvanceOnce = false; throw new Error('the process died here'); }
     const s = this.sweeps.find((x) => x.id === id);
     if (!s || s.state !== from) return false;
     s.state = to;
+    if (at) this.blocks.set(id, at);
     return true;
   }
   async swept(r: SweepRecord) { this.sweptRefs.push({ refs: r.inputs.map((i) => i.depositRef), txid: r.txid }); }
@@ -389,5 +396,83 @@ describe('the BIP-340 verifier the sweep tests use', () => {
     expect(schnorrVerify(sig, msg, utils.pubSchnorr(new Uint8Array(32).fill(0x2b)))).toBe(false);
     const bad = Uint8Array.from(sig); bad[63] ^= 1;
     expect(schnorrVerify(bad, msg, pub)).toBe(false);
+  });
+});
+
+describe('a confirmed sweep, read again while it is shallow (I4)', () => {
+  /** A sweep confirmed N deep, and its transaction. */
+  async function confirmed() {
+    const t = setup();
+    t.credit('dep-1', 100_000);
+    t.chain.mine(N);
+    await t.pass();
+    t.chain.mine(N);
+    await t.pass();
+    const [s] = t.store.sweeps;
+    expect(s.state).toBe('CONFIRMED');
+    return { t, s };
+  }
+
+  it('keeps the block it is in, and one that left the chain is raised, sent again when no mempool has it, and mined again', async () => {
+    const { t, s } = await confirmed();
+    expect(t.store.blocks.get(s.id)).toMatchObject({ height: t.chain.height - 1 });
+    t.chain.reorg(N);
+    t.chain.drop(s.txid);
+    const sent = t.chain.broadcasts.length;
+    await t.pass();
+    expect(t.chain.broadcasts.slice(sent)).toEqual([s.rawTx]);
+    expect([s.state, t.store.blocks.get(s.id)]).toEqual(['CONFIRMED', null]);
+    expect(t.alerts.filter((a) => /a confirmed sweep left the best chain/.test(a))).toHaveLength(1);
+    // In a mempool: nothing to send, and it is still looked for however far the tip goes.
+    t.chain.mine(5, []);
+    await t.pass();
+    expect(t.chain.broadcasts).toHaveLength(sent + 1);
+    t.chain.mine(1);
+    await t.pass();
+    expect(t.store.blocks.get(s.id)).toMatchObject({ height: t.chain.height });
+  });
+
+  it('one the node refuses is raised with its reason, once per interval, and the next deposits are still swept', async () => {
+    const { t, s } = await confirmed();
+    t.chain.reorg(N);
+    t.chain.drop(s.txid);
+    t.credit('dep-2', 200_000);
+    t.chain.mine(N, [txidOf('dep-1'), txidOf('dep-2')]);
+    t.chain.rejectNext.push('bad-txns-inputs-missingorspent');
+    expect(await t.pass()).toMatchObject({ planned: true });
+    expect(t.alerts.filter((a) => /sent again as recorded and refused/.test(a))).toHaveLength(1);
+  });
+
+  it('one deep enough is not read any more', async () => {
+    const { t } = await confirmed();
+    t.chain.mine(2 * N);
+    const read: string[] = [];
+    const deps = t.deps();
+    const tx = deps.chain.tx;
+    deps.chain = { ...deps.chain, tx: async (id: string) => { read.push(id); return tx(id); } } as VerifiedChain;
+    await sweepBitcoinDeposits(deps);
+    expect(read).toEqual([]);
+  });
+});
+
+describe('a deposit whose key does not re-derive (I3)', () => {
+  it('is left out and raised; the others are swept', async () => {
+    const t = setup();
+    const bad = t.credit('dep-1', 300_000);
+    t.credit('dep-2', 100_000);
+    bad.index += 1;
+    t.chain.mine(N);
+    expect(await t.pass()).toMatchObject({ planned: true, broadcast: true });
+    expect(t.store.sweeps[0].inputs.map((i) => i.depositRef)).toEqual(['ref-dep-2']);
+    expect(t.alerts).toEqual([expect.stringMatching(/cannot be swept: its index does not derive its address/)]);
+  });
+
+  it('a whole batch of them does not hide a deposit that can be swept', async () => {
+    const t = setup();
+    const good = t.credit('dep-1', 100_000);
+    for (let i = 0; i < MAX_SWEEP_INPUTS; i++) t.store.credits.push({ ...good, depositRef: `bad-${i}`, index: good.index + 1, sats: 500_000n });
+    t.chain.mine(N);
+    await t.pass();
+    expect(t.store.sweeps[0].inputs.map((i) => i.depositRef)).toEqual(['ref-dep-1']);
   });
 });

@@ -390,6 +390,8 @@ export async function fiatPayoutsTick(deps: FiatPayoutDeps): Promise<{ queued: n
         // read: the address stays open so a later pass refunds it.
         for (const p of parties) {
           if (balances.get(p.address) !== 0n || unrecorded.get(p.address)) continue;
+          // The logs once more, now that the address read empty: what emptied it is in them (rails/public-payouts.ts).
+          if (await recordCollected(p)) continue;
           if (p.party === 'SELLER') { await repo.closeDealKey(p.key.id); continue; }
           if (!reading || reading.unissued > 0) continue;
           if (!(await repo.closeBuyerDealKey(p.key.id, dealId, reading.issued))) {

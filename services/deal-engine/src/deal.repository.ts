@@ -4328,14 +4328,29 @@ export class DealRepository {
   async createDealDeposit(input: {
     id: string; userId: string; dealId: string | null; recipient: string; network: string;
     account: string; origin: string; gross: string; fee: string; net: string; expiresAt: Date; loanId?: string | null;
-  }) {
-    const [row] = await db.insert(schema.depositIntents).values({
+  }, q: Pick<typeof db, 'insert'> = db) {
+    const [row] = await q.insert(schema.depositIntents).values({
       id: input.id, userId: input.userId, dealId: input.dealId, loanId: input.loanId ?? null, recipient: input.recipient,
       network: input.network, accountRef: input.account, origin: input.origin,
       currency: bitcoinNetwork(input.network) ? BTC.code : 'USDC',
       declaredAmount: input.gross, quotedFee: input.fee, quotedNet: input.net, expiresAt: input.expiresAt,
     }).returning();
     return row;
+  }
+
+  /**
+   * Open a Bitcoin deposit on a BTC deal, unless its buyer's address was closed: what the deposit mints there nothing would
+   * collect. The key's row is locked first, as closeBtcBuyerDealKey locks it, so one of the two always sees the other:
+   * opened first, the address stays open; closed first, this answers null and nothing is written.
+   */
+  async createBtcDealDeposit(input: Parameters<DealRepository['createDealDeposit']>[0] & { dealId: string }) {
+    return db.transaction(async (q) => {
+      const k = schema.signingKeys;
+      const keys = await q.select({ closedAt: k.closedAt }).from(k)
+        .where(and(eq(k.dealId, input.dealId), eq(k.subjectId, input.userId), eq(k.subjectKind, 'CUSTOMER'))).for('update');
+      if (!keys.some((x) => x.closedAt === null)) return null;
+      return this.createDealDeposit(input, q);
+    });
   }
 
   /**
@@ -4367,6 +4382,23 @@ export class DealRepository {
 
   async closeDealKey(id: string) {
     await db.update(schema.signingKeys).set({ closedAt: new Date() }).where(eq(schema.signingKeys.id, id));
+  }
+
+  /**
+   * Closes a BTC deal's buyer address, unless a deposit of the deal can still be minted to it (bitcoinMoneyMoving). Asked
+   * again here, with the key's row locked: a deposit being opened holds the same lock (createBtcDealDeposit), so it is
+   * either seen, or finds the address closed. True if closed.
+   */
+  async closeBtcBuyerDealKey(id: string, dealId: string): Promise<boolean> {
+    return db.transaction(async (q) => {
+      const k = schema.signingKeys;
+      const [key] = await q.select({ closedAt: k.closedAt }).from(k).where(eq(k.id, id)).for('update');
+      if (!key || key.closedAt !== null) return false;
+      // A statement of its own, after the lock: it sees what a deposit that held it wrote.
+      if ((await this.bitcoinMoneyMoving(dealId, q)).deposits > 0) return false;
+      await q.update(k).set({ closedAt: new Date() }).where(eq(k.id, id));
+      return true;
+    });
   }
 
   /** A public fiat deal's confirmed arrivals, counted (fiat/payouts.ts ArrivalReading). */
@@ -5057,8 +5089,8 @@ export class DealRepository {
    *   crediting window (with a day to spare: the window is judged at the payment's first sighting), or one with a
    *   payment seen and not final.
    */
-  async bitcoinMoneyMoving(dealId: string): Promise<{ payouts: number; deposits: number }> {
-    const rows = await db.execute(sql`
+  async bitcoinMoneyMoving(dealId: string, q: Pick<typeof db, 'execute'> = db): Promise<{ payouts: number; deposits: number }> {
+    const rows = await q.execute(sql`
       SELECT
         (SELECT count(*)::int FROM securex_withdrawals w
           WHERE w.deal_id = ${dealId} AND (w.status NOT IN ('PAID', 'FAILED', 'RETURNED')

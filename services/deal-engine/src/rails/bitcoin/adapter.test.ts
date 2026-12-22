@@ -32,7 +32,7 @@ const N = 2;
 const MBTC = '0x' + 'b7'.repeat(20);
 const cfg: BitcoinRailConfig = {
   network: NET, esploraUrls: ['https://a.test'], depositSeed: new Uint8Array(32).fill(4),
-  treasuryKey: new Uint8Array(32).fill(7), confirmations: N, maxTreasury: 5_000_000n,
+  treasuryKey: new Uint8Array(32).fill(7), confirmations: N, maxTreasury: 5_000_000n, maxPlatformFee: 2_000n,
 };
 const TREASURY = treasuryAddress(cfg);
 const TREASURY_SCRIPT = scriptOfAddress(NET, TREASURY);
@@ -327,7 +327,7 @@ describe('the Bitcoin rail in the reserve report and the rail limits', () => {
   it('reports the treasury only, every output read with utxos, all of it at risk, in mBTC: Phase A is not protected', async () => {
     const { view } = setup({ utxos: [1_000_000, 250_000], unconfirmed: [100_099] });
     const r = await bitcoinReserveReport({
-      network: NET, treasuryAddress: TREASURY, chain: view, backing: async () => 12_000n, owed: async () => 500n, maxTreasury: cfg.maxTreasury,
+      network: NET, treasuryAddress: TREASURY, chain: view, backing: async () => 12_000n, owed: async () => 500n, platformFees: async () => 0n, maxTreasury: cfg.maxTreasury,
     });
     expect(r).toMatchObject({
       network: NET, kind: 'bitcoin', currency: 'BTC', protected: false, note: PHASE_A_NOTE,
@@ -335,7 +335,7 @@ describe('the Bitcoin rail in the reserve report and the rail limits', () => {
       held: 13_500n, atRisk: 13_500n, backing: 12_000n, owed: 500n, covered: true, shortfall: 0n, vaults: [], moves: [],
     });
     const short = await bitcoinReserveReport({
-      network: NET, treasuryAddress: TREASURY, chain: view, backing: async () => 13_400n, owed: async () => 500n, maxTreasury: null,
+      network: NET, treasuryAddress: TREASURY, chain: view, backing: async () => 13_400n, owed: async () => 500n, platformFees: async () => 0n, maxTreasury: null,
     });
     expect(short).toMatchObject({ covered: false, shortfall: 400n, maxTreasurySats: null });
   });

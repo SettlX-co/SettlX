@@ -38,7 +38,7 @@ import type { DealRepository } from '../deal.repository';
 const MBTC = '0x' + 'b7'.repeat(20);
 const cfg: BitcoinRailConfig = {
   network: 'bitcoin-testnet', esploraUrls: ['https://a.test'], depositSeed: new Uint8Array(32).fill(4),
-  treasuryKey: new Uint8Array(32).fill(7), confirmations: 2, maxTreasury: null,
+  treasuryKey: new Uint8Array(32).fill(7), confirmations: 2, maxTreasury: null, maxPlatformFee: 2_000n,
 };
 
 function fakeRepo(row: { id: string; status: string; payTx: string | null } | null) {
@@ -73,6 +73,19 @@ describe('bitcoinPayouts (runtime.ts)', () => {
     }
     expect(seen.watch).toHaveLength(2);
     for (const d of seen.watch) expect(d).toMatchObject({ network: 'bitcoin-testnet', confirmations: 2, chain, store, alarms });
+  });
+
+  it('watches the payments whatever the withdrawals did, and raises withdrawals that fail three passes in a row (I2)', async () => {
+    const { repo } = fakeRepo(null);
+    // As an explorer that cannot list the treasury any more: more than 500 outputs, and electrs answers an error.
+    repo.pendingWithdrawals = async () => { throw new Error('Too many unspent transaction outputs (>500)'); };
+    const alerts: string[] = [];
+    const run = bitcoinPayouts(repo, sx, { cfg, mirrorToken: MBTC }, () => undefined, (m) => { alerts.push(m); });
+    const alarms = new Alarms();
+    const chain = new FakeChain('bitcoin-testnet').view() as VerifiedChain;
+    for (let i = 0; i < 3; i++) expect(await run(chain, alarms)).toMatchObject({ withdrawals: null, payments: { confirmed: 0 } });
+    expect(seen.watch).toHaveLength(3);
+    expect(alerts).toEqual(['bitcoin bitcoin-testnet: withdrawals failed 3 passes in a row: nothing of it moves until it works']);
   });
 
   it('approves the Issuer on the mBTC token before a public payout is burned, never on the USD one', async () => {

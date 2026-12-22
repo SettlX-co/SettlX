@@ -1,7 +1,7 @@
 /**
  * The Bitcoin rail's stores (store.ts) and the other SQL the rail added (the account
  * ledger's exclusion of Bitcoin credits, withdrawalByRedemptionRef) run against a
- * REAL Postgres with every migration applied (0000 to 0045): the unique keys, the
+ * REAL Postgres with every migration applied (0000 to 0047): the unique keys, the
  * CHECK constraints against every state the code writes, the one-open-sweep
  * partial index and how drizzle reports its refusal, the compare-and-set on
  * (state, version) under concurrent writers, the transactions that must leave
@@ -72,7 +72,7 @@ const payment = (over: Partial<BitcoinPaymentRecord> & { label: string }): Bitco
   const { label, ...rest } = over;
   return {
     id: randomUUID(), network: NET, redemptionRef: `0x${hex64(`redeem:${label}`)}`, withdrawalId: randomUUID(),
-    destination: 'tb1qdestination', netSats: 50_000n, ceilingSats: 5_000n,
+    destination: 'tb1qdestination', netSats: 50_000n, ceilingSats: 5_000n, platformSats: 0n,
     inputs: [{ txid: hex64(`treasury:${label}`), vout: 0, sats: 100_000n }],
     changeSats: 48_000n, feeSats: 2_000n, feeRateMilli: 10_000n, txid: null, rawTx: null, replaced: [],
     state: 'PLANNED', version: 0, broadcastAt: null, confirmedTxid: null, blockHash: null, blockHeight: null,
@@ -89,7 +89,7 @@ suite('Bitcoin rail SQL on a real Postgres', () => {
     const [r] = (await db.execute(sql`SELECT to_regclass('public.bitcoin_payment_claims')::text AS t,
       (SELECT count(*)::int FROM drizzle.__drizzle_migrations) AS n`)) as unknown as Array<{ t: string | null; n: number }>;
     if (!r?.t) throw new Error('the Bitcoin tables are missing: apply the migrations (npx drizzle-kit migrate) first');
-    expect(r.n).toBeGreaterThanOrEqual(45);
+    expect(r.n).toBeGreaterThanOrEqual(48);
   });
 
   afterAll(async () => {
@@ -162,7 +162,7 @@ suite('Bitcoin rail SQL on a real Postgres', () => {
     it('openBitcoinDeposit draws the next attempt when the index is another deposit\'s, re-answers it when opened again, and refuses after 8', async () => {
       const network = 'bitcoin-testnet';
       const seed = new Uint8Array(randomBytes(32));
-      const cfg = { network, esploraUrls: ['https://a.test'], depositSeed: seed, treasuryKey: new Uint8Array(32).fill(7), confirmations: 2, maxTreasury: null } as BitcoinRailConfig;
+      const cfg = { network, esploraUrls: ['https://a.test'], depositSeed: seed, treasuryKey: new Uint8Array(32).fill(7), confirmations: 2, maxTreasury: null, maxPlatformFee: 2_000n } as BitcoinRailConfig;
       const occupy = async (index: number) => {
         const id = randomUUID();
         cleanup.depositIds.push(id);
@@ -512,6 +512,11 @@ suite('Bitcoin rail SQL on a real Postgres', () => {
       expect((await sweeps.candidates(10, 6_000n)).map((x) => x.depositRef)).toEqual([big.depositRef, mid.depositRef]);
     });
 
+    it('candidates leaves out the references it is given (I3)', async () => {
+      expect((await sweeps.candidates(1, 330n, [big.depositRef])).map((x) => x.depositRef)).toEqual([mid.depositRef]);
+      expect((await sweeps.candidates(10, 330n, [big.depositRef, old.depositRef])).map((x) => x.depositRef)).toEqual([mid.depositRef, small.depositRef]);
+    });
+
     it('stale and staleDust: first seen before the date, above and at-or-below the floor', async () => {
       const before = new Date(Date.now() - 86_400_000);
       expect((await sweeps.stale(before, 330n, 10)).map((x) => x.depositRef)).toEqual([old.depositRef]);
@@ -588,6 +593,29 @@ suite('Bitcoin rail SQL on a real Postgres', () => {
       expect(open).toHaveLength(1);
       const loser = got[0] ? b : a;
       expect((await db.select({ sweep: c.sweepId }).from(c).where(eq(c.depositRef, loser.inputs[0].depositRef)))[0].sweep).toBeNull();
+    });
+
+    it('keeps the block a sweep was confirmed in, and reads again those shallow or off the chain, never the open or the deep ones (I4)', async () => {
+      const at = async (label: string, state: SweepRecord['state'], height: number | null) => {
+        const id = randomUUID();
+        await db.insert(s).values({ id, network: `${net}-re`, txid: hex64(`re:${label}`), rawTx: '02', inputs: [], amountSats: BIG, feeSats: 1n, state: 'BROADCAST' });
+        if (state !== 'BROADCAST') expect(await re.advance(id, 'BROADCAST', state, height === null ? undefined : { hash: 'ab'.repeat(32), height })).toBe(true);
+        return id;
+      };
+      cleanup.addressNets.add(`${net}-re`);
+      const re = bitcoinSweepStore(`${net}-re`);
+      const deep = await at('deep', 'CONFIRMED', 90);
+      const shallow = await at('shallow', 'CONFIRMED', 100);
+      const gone = await at('gone', 'CONFIRMED', 101);
+      await re.place(gone, null);
+      await at('open', 'BROADCAST', null);
+      const got = new Map((await re.recheck(100)).map((x) => [x.id, x.block]));
+      expect([...got.keys()].sort()).toEqual([shallow, gone].sort());
+      expect(got.get(shallow)).toEqual({ hash: 'ab'.repeat(32), height: 100 });
+      expect(got.get(gone)).toBeNull();
+      await re.place(gone, { hash: 'cd'.repeat(32), height: 105 });
+      expect((await re.recheck(103)).map((x) => [x.id, x.block?.height, x.amountSats])).toEqual([[gone, 105, BIG]]);
+      expect(deep).not.toBe(gone);
     });
 
     it('swept() writes the sweep txid on the rail credits once', async () => {
@@ -825,6 +853,39 @@ suite('Bitcoin rail SQL on a real Postgres', () => {
       expect(await claimsOf(r.id)).toEqual([]);
       // And the store's own plan can take the outputs afterwards.
       expect(await store.plan(r)).toBe('planned');
+    });
+
+    it('keeps what of the ceiling is the platform\'s, never the whole of it (I1)', async () => {
+      const r = pay('platform');
+      r.ceilingSats = 5_000n; r.platformSats = 2_000n;
+      expect(await store.plan(r)).toBe('planned');
+      expect(await store.byRef(r.redemptionRef)).toMatchObject({ ceilingSats: 5_000n, platformSats: 2_000n });
+      expect(await store.replan(r.id, { state: 'PLANNED', version: 0 }, { ceilingSats: 3_000n, platformSats: 0n, feeSats: 1_000n, inputs: r.inputs })).toBe(true);
+      expect(await store.byRef(r.redemptionRef)).toMatchObject({ ceilingSats: 3_000n, platformSats: 0n });
+      expect(pgCause(await failure(store.update(r.id, { state: 'PLANNED', version: 1 }, { platformSats: 3_000n })))).toMatchObject({ code: '23514', constraint_name: 'bitcoin_payments_platform_fee_check' });
+    });
+
+    it('unsweptSats sums the credited deposits no sweep sent yet, worth more than the floor (M2)', async () => {
+      const un = `${net}-un`;
+      cleanup.addressNets.add(un);
+      const c = schema.bitcoinDepositCredits;
+      const sweepIn = async (state: string) => {
+        const id = randomUUID();
+        await db.insert(schema.bitcoinSweeps).values({ id, network: un, txid: hex64(`un:${id}`), rawTx: '02', inputs: [], amountSats: 1n, feeSats: 1n, state });
+        return id;
+      };
+      const dep = async (label: string, sats: bigint, state: BitcoinCreditRow['state'], sweepId: string | null = null) => {
+        await db.insert(c).values({ network: un, depositRef: `un:${NET}:${label}`, address: `un:${label}`, txid: hex64(`un:${label}`), vout: 0, sats, state, lastSeenTip: 1, sweepId });
+      };
+      await dep('free', BIG, 'CREDITED');
+      await dep('minting', 1_000n, 'MINTING');
+      await dep('planned', 2_000n, 'CREDITED', await sweepIn('PLANNED'));
+      await dep('sent', 4_000n, 'CREDITED', await sweepIn('CONFIRMED'));
+      await dep('small', 100n, 'CREDITED');
+      await dep('pending', 8_000n, 'PENDING');
+      await dep('reorged', 16_000n, 'REORGED_AFTER_CREDIT');
+      expect(await bitcoinPaymentStore(un).unsweptSats(100n)).toBe(BIG + 3_000n);
+      expect(await store.unsweptSats(0n)).toBe(0n);
     });
 
     it('isDepositAddress: this network\'s deposit addresses only', async () => {

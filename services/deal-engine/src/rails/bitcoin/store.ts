@@ -1,9 +1,9 @@
-import { and, asc, desc, eq, gt, inArray, isNull, lt, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, inArray, isNull, lt, notInArray, sql } from 'drizzle-orm';
 import { db, schema } from '../../db/client';
 import { DEPOSIT_WATCH_DAYS } from '../../deal.repository';
 import type { BitcoinCreditRow, BitcoinCreditState, BitcoinCreditStore, WatchedBitcoinAddress } from './deposits';
 import type { DepositAddressRow, DepositAddressStore } from './open-deposit';
-import type { SweepRecord, SweepState, SweepStore, SweepUtxo } from './sweep';
+import type { SweepBlock, SweepRecord, SweepState, SweepStore, SweepUtxo } from './sweep';
 import type { BitcoinPaymentRecord, BitcoinPaymentState, BitcoinPaymentStore, PaymentPatch } from './payments';
 
 /**
@@ -150,12 +150,13 @@ export function bitcoinSweepStore(network: string): SweepStore {
       const [r] = await db.select().from(s).where(and(eq(s.network, network), inArray(s.state, ['PLANNED', 'BROADCAST']))).limit(1);
       return r ? toSweep(r) : null;
     },
-    async candidates(limit: number, minSats: bigint): Promise<SweepUtxo[]> {
+    async candidates(limit: number, minSats: bigint, except: readonly string[] = []): Promise<SweepUtxo[]> {
       // Worth sweeping at the current rate, largest first: outputs not worth it can never fill the batch.
       return db.select({
         depositRef: c.depositRef, address: c.address, index: a.derivationIndex, txid: c.txid, vout: c.vout, sats: c.sats, since: c.createdAt,
       }).from(c).innerJoin(a, and(eq(a.depositId, c.depositId), eq(a.address, c.address)))
-        .where(and(eq(c.network, network), eq(c.state, 'CREDITED'), isNull(c.sweepId), gt(c.sats, minSats)))
+        .where(and(eq(c.network, network), eq(c.state, 'CREDITED'), isNull(c.sweepId), gt(c.sats, minSats),
+          ...(except.length ? [notInArray(c.depositRef, [...except])] : [])))
         .orderBy(desc(c.sats), asc(c.depositRef)).limit(limit);
     },
     async stale(before: Date, minSats: bigint, limit: number): Promise<SweepUtxo[]> {
@@ -191,10 +192,19 @@ export function bitcoinSweepStore(network: string): SweepStore {
         throw e;
       }
     },
-    async advance(id: string, from: SweepState, to: SweepState) {
-      const done = await db.update(s).set({ state: to, updatedAt: new Date() })
+    async advance(id: string, from: SweepState, to: SweepState, at?: SweepBlock) {
+      const done = await db.update(s).set({ state: to, ...(at ? { blockHash: at.hash, blockHeight: at.height } : {}), updatedAt: new Date() })
         .where(and(eq(s.id, id), eq(s.state, from))).returning({ id: s.id });
       return done.length > 0;
+    },
+    async recheck(from: number) {
+      const rows = await db.select().from(s).where(and(eq(s.network, network), eq(s.state, 'CONFIRMED'),
+        sql`(${s.blockHeight} IS NULL OR ${s.blockHeight} >= ${from})`));
+      return rows.map((r) => ({ ...toSweep(r), block: r.blockHash !== null && r.blockHeight !== null ? { hash: r.blockHash, height: r.blockHeight } : null }));
+    },
+    async place(id: string, at: SweepBlock | null) {
+      await db.update(s).set({ blockHash: at?.hash ?? null, blockHeight: at?.height ?? null, updatedAt: new Date() })
+        .where(and(eq(s.id, id), eq(s.state, 'CONFIRMED')));
     },
     async abandon(id: string, from: SweepState) {
       return db.transaction(async (q) => {
@@ -223,7 +233,7 @@ export function toPayment(r: PaymentDbRow): BitcoinPaymentRecord {
   const replaced = (r.replaced as { txid: string; rawTx: string; feeSats: string }[]).map((x) => ({ txid: x.txid, rawTx: x.rawTx, feeSats: BigInt(x.feeSats) }));
   return {
     id: r.id, network: r.network, redemptionRef: r.redemptionRef, withdrawalId: r.withdrawalId, destination: r.destination,
-    netSats: r.netSats, ceilingSats: r.ceilingSats, inputs, changeSats: r.changeSats, feeSats: r.feeSats, feeRateMilli: r.feeRateMilli,
+    netSats: r.netSats, ceilingSats: r.ceilingSats, platformSats: r.platformSats, inputs, changeSats: r.changeSats, feeSats: r.feeSats, feeRateMilli: r.feeRateMilli,
     txid: r.txid, rawTx: r.rawTx, replaced, state: r.state as BitcoinPaymentState, version: r.version,
     broadcastAt: r.broadcastAt, confirmedTxid: r.confirmedTxid, blockHash: r.blockHash, blockHeight: r.blockHeight, createdAt: r.createdAt,
   };
@@ -268,7 +278,7 @@ export function bitcoinPaymentStore(network: string): BitcoinPaymentStore {
         return await db.transaction(async (q) => {
           const inserted = await q.insert(p).values({
             id: r.id, network, redemptionRef: r.redemptionRef, withdrawalId: r.withdrawalId, destination: r.destination,
-            netSats: r.netSats, ceilingSats: r.ceilingSats, changeSats: r.changeSats, feeSats: r.feeSats, feeRateMilli: r.feeRateMilli,
+            netSats: r.netSats, ceilingSats: r.ceilingSats, platformSats: r.platformSats, changeSats: r.changeSats, feeSats: r.feeSats, feeRateMilli: r.feeRateMilli,
             inputs: r.inputs.map((x) => ({ txid: x.txid, vout: x.vout, sats: x.sats.toString() })), replaced: [],
             state: 'PLANNED', version: 0, createdAt: r.createdAt,
           }).onConflictDoNothing({ target: p.redemptionRef }).returning({ id: p.id });
@@ -326,6 +336,15 @@ export function bitcoinPaymentStore(network: string): BitcoinPaymentStore {
         ${p.state} IN ('SIGNED', 'BROADCAST', 'REORGED_AFTER_PAY')
         OR (${p.state} = 'CONFIRMED' AND ${p.blockHeight} >= ${recheckFrom}))`));
       return rows.map(toPayment);
+    },
+    async unsweptSats(minSats: bigint) {
+      const c = schema.bitcoinDepositCredits;
+      const s = schema.bitcoinSweeps;
+      const [r] = await db.select({ s: sql<string>`coalesce(sum(${c.sats}), 0)::text` }).from(c).leftJoin(s, eq(s.id, c.sweepId))
+        // A sweep that was sent already shows at the treasury, in the mempool; one off the chain (REORGED) is no money coming.
+        .where(and(eq(c.network, network), inArray(c.state, ['MINTING', 'CREDITED']), gt(c.sats, minSats),
+          sql`(${c.sweepId} IS NULL OR ${s.state} = 'PLANNED')`));
+      return BigInt(r?.s ?? '0');
     },
     async isDepositAddress(address: string) {
       const [r] = await db.select({ id: a.depositId }).from(a).where(and(eq(a.network, network), eq(a.address, address))).limit(1);

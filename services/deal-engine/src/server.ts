@@ -56,6 +56,7 @@ import { bitcoinPaymentStore, bitcoinSweepStore } from './rails/bitcoin/store';
 import { bitcoinDepositFacts, bitcoinDepositView, bitcoinPaymentsOf, bitcoinSweepsOf, bitcoinUnconfirmedOf, bitcoinUncreditedOf, type BitcoinDepositView } from './rails/bitcoin/views';
 import { bitcoinFunding, bitcoinOnItsWay, bitcoinUncredited } from './rails/bitcoin/funding-view';
 import { depositProgressVisibleTo } from './rails/bitcoin/deposit-progress';
+import { platformFeesPaid } from './rails/bitcoin/read-store';
 import { BITCOIN_PASS_LOCK_NAMESPACE, bitcoinAlarms } from './rails/bitcoin/tick';
 import {
   abandonConflictedAsOperator, abandonSweepAsOperator, abandonUnsignedAsOperator, redemptionRefRefusal, sweepIdRefusal, type BitcoinOperatorDeps,
@@ -5752,13 +5753,19 @@ app.post('/v1/deals/:id/securex/deposits', { preHandler: requireAuth }, async (r
   }
   const { account, origin } = opened;
   const q = depositQuote(opened, { net: want }, units);
-  await repo.createDealDeposit({
-    id: depositId, userId: u.userId, dealId: id, recipient: pos.buyer, network, account, origin,
+  const deposit = {
+    id: depositId, userId: u.userId, dealId: id as string, recipient: pos.buyer, network, account, origin,
     gross: ethers.formatUnits(q.gross, pos.env.decimals),
     fee: ethers.formatUnits(q.fee, pos.env.decimals),
     net: ethers.formatUnits(q.net, pos.env.decimals),
     expiresAt: new Date(Date.now() + 7 * 86_400_000),
-  });
+  };
+  if (!isBtcDeal(deal)) await repo.createDealDeposit(deposit);
+  // The deal can end, and its buyer's address close, while the deposit was being prepared: the database decides which came first.
+  else if (!(await repo.createBtcDealDeposit(deposit))) {
+    const gone = depositClosedRefusal(null, new Date())!;
+    return reply.code(gone.status).send({ error: gone.error, code: gone.code });
+  }
   await repo.recordAudit(id, u.sub, 'DEPOSIT_OPENED', { network, account, amount: ethers.formatUnits(q.gross, pos.env.decimals) });
   return reply.code(201).send((await depositsView(deal, pos.env.decimals)).find((d) => d.id === depositId));
 });
@@ -7057,7 +7064,7 @@ async function bitcoinReserveOf(a: BitcoinAdapter) {
   const sx = securex()!.sx;
   return bitcoinReserveReport({
     network: a.network, treasuryAddress: a.treasury(), chain: await a.chain(),
-    backing: () => railBacking(sx, a.network), owed: () => repo.railOwed(a.network), maxTreasury: a.railConfig().maxTreasury,
+    backing: () => railBacking(sx, a.network), owed: () => repo.railOwed(a.network), platformFees: () => platformFeesPaid(a.network), maxTreasury: a.railConfig().maxTreasury,
   });
 }
 

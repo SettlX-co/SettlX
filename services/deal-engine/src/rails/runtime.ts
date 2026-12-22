@@ -50,7 +50,7 @@ import { bitcoinPaymentStore } from './bitcoin/store';
 import { bitcoinPayTxRecorder } from './bitcoin/operator';
 import type { VerifiedChain } from './bitcoin/deposits';
 import { BTC_MIRROR_DECIMALS, BTC_MIRROR_TOKEN_ENV } from './bitcoin/mirror';
-import { Alarms } from './bitcoin/alarms';
+import { Alarms, stepFailed, stepKey } from './bitcoin/alarms';
 
 /** The BTC mirror tokens read on chain as carrying the mBTC decimals (checked once per process), and the alarm's rate limit. */
 const mbtcChecked = new Set<string>();
@@ -270,7 +270,8 @@ async function approveIssuerOn(token: string): Promise<void> {
   await ensureIssuerApproval(hotWalletFor(hw, token), process.env.SECUREX_ISSUER!);
 }
 
-export interface BitcoinPayoutsResult { withdrawals: Awaited<ReturnType<typeof runWithdrawals>>; payments: PaymentWatchResult }
+/** Null for a half that failed this pass (it said so). */
+export interface BitcoinPayoutsResult { withdrawals: Awaited<ReturnType<typeof runWithdrawals>> | null; payments: PaymentWatchResult | null }
 
 /**
  * The Bitcoin rail's withdrawal side, run by bitcoinTick under its pass lock
@@ -285,19 +286,31 @@ export function bitcoinPayouts(repo: DealRepository, sx: Sx, bitcoin: BitcoinRun
   const net = cfg.network;
   return async (chain: VerifiedChain, alarms: Alarms): Promise<BitcoinPayoutsResult> => {
     const store = bitcoinPaymentStore(net);
-    const withdrawals = await runWithdrawals(bitcoinWithdrawalDeps(cfg, {
+    // Each on its own: a withdrawal run that throws (a treasury the explorer cannot list) must not leave payments already
+    // sent unwatched, nor the other way round.
+    const half = async <T>(name: string, run: () => Promise<T>): Promise<T | null> => {
+      try {
+        const r = await run();
+        alarms.cleared(stepKey(name));
+        return r;
+      } catch (e) {
+        stepFailed(alarms, net, name, e, log, alert);
+        return null;
+      }
+    };
+    const withdrawals = await half('withdrawals', () => runWithdrawals(bitcoinWithdrawalDeps(cfg, {
       mirrorToken, sx, chain, store,
       rows: { pending: pendingRows(repo, net), update: (id, patch) => repo.updateWithdrawal(id, patch) },
       beforePublicBurn: () => approveIssuerOn(mirrorToken),
       log, alert, alarms,
-    }));
-    const payments = await watchBitcoinPayments({
+    })));
+    const payments = await half('the payment watch', () => watchBitcoinPayments({
       network: net, confirmations: cfg.confirmations, treasuryKey: cfg.treasuryKey, chain, store, log, alert, alarms,
       recordPayTx: bitcoinPayTxRecorder({
         byRedemptionRef: (ref) => repo.withdrawalByRedemptionRef(ref),
         update: (id, patch) => repo.updateWithdrawal(id, patch),
       }, log, alert),
-    });
+    }));
     return { withdrawals, payments };
   };
 }
@@ -510,7 +523,7 @@ export async function railsTick(repo: DealRepository, log: Log, bitcoin: Bitcoin
       const r = await bitcoinTick(repo, mbtc, bitcoin.cfg, log, alert, { payouts: bitcoinPayouts(repo, sx, bitcoin, log, alert) });
       const d = r.deposits;
       const p = r.payouts as BitcoinPayoutsResult | undefined;
-      const paidOut = p && (p.withdrawals.burned || p.withdrawals.paid || p.withdrawals.failed || p.payments.confirmed || p.payments.reorged);
+      const paidOut = p && (p.withdrawals?.burned || p.withdrawals?.paid || p.withdrawals?.failed || p.payments?.confirmed || p.payments?.reorged);
       if (d && (d.credited || d.reorged || d.dust || d.held || d.flagged || d.budgetSpent || r.sweep?.planned || r.sweep?.confirmed || paidOut)) {
         log(`rails pass: ${net}`, { ...d, sweep: r.sweep, ...(p ? { withdrawals: p.withdrawals, payments: p.payments } : {}) });
       }

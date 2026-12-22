@@ -34,6 +34,8 @@ export interface BitcoinReserveDeps {
   backing: () => Promise<bigint>;
   /** Burned and not yet paid on this rail (repo.railOwed). */
   owed: () => Promise<bigint>;
+  /** Satoshis of miner fee the platform paid above what its payouts quoted (payments.ts platformFeeOf). */
+  platformFees: () => Promise<bigint>;
   /** RAILS_BITCOIN_MAX_TREASURY, satoshis; null for none (a test network). */
   maxTreasury: bigint | null;
 }
@@ -47,6 +49,7 @@ export async function bitcoinReserveReport(d: BitcoinReserveDeps) {
   const held = sats / SATS_PER_MIRROR_UNIT;
   const backing = await d.backing();
   const owed = await d.owed();
+  const platformFeeSats = await d.platformFees();
   // Every unit minted on this rail and every unit burned and not yet paid must be in the treasury.
   const needed = backing + owed;
   return {
@@ -57,6 +60,8 @@ export async function bitcoinReserveReport(d: BitcoinReserveDeps) {
     note: PHASE_A_NOTE,
     hot: { address: d.treasuryAddress, balance: held, target: 0n },
     treasurySats: sats,
+    // Paid out of what the treasury kept of the 0.2%: why it holds less than its deposits less its payouts and their quotes.
+    platformFeeSats,
     maxTreasurySats: d.maxTreasury,
     inflow: 0n,
     vaultCap: 0n,
@@ -81,7 +86,7 @@ export function unavailableBitcoinReserve(network: string, treasuryAddress: stri
   return {
     network, kind: 'bitcoin', currency: 'BTC', protected: false, note: PHASE_A_NOTE,
     hot: { address: treasuryAddress ?? '', balance: 0n, target: 0n },
-    treasurySats: 0n, maxTreasurySats: maxTreasury, inflow: 0n, vaultCap: 0n, vaults: [], moves: [],
+    treasurySats: 0n, platformFeeSats: 0n, maxTreasurySats: maxTreasury, inflow: 0n, vaultCap: 0n, vaults: [], moves: [],
     backing: 0n, owed: 0n, held: 0n, atRisk: 0n, covered: false, shortfall: 0n,
     unavailable: true,
   };

@@ -1,8 +1,8 @@
-import { and, asc, desc, eq, inArray, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, inArray, or, sql } from 'drizzle-orm';
 import { db, schema } from '../../db/client';
 import type { BitcoinCreditState } from './deposits';
 import type { SeenPayment } from './deposit-progress';
-import type { BitcoinPaymentRecord } from './payments';
+import { platformFeeOf, type BitcoinPaymentRecord } from './payments';
 import { toPayment, toSweep } from './store';
 import type { SweepRecord } from './sweep';
 
@@ -35,6 +35,14 @@ export async function paymentsByRef(refs: string[]): Promise<Map<string, Bitcoin
   if (!refs.length) return new Map();
   const p = schema.bitcoinPayments;
   return new Map((await db.select().from(p).where(inArray(p.redemptionRef, refs))).map((r) => [r.redemptionRef, toPayment(r)]));
+}
+
+/** Satoshis of miner fee the platform paid above the quotes of its payouts on a network: every payment signed and not given up. */
+export async function platformFeesPaid(network: string): Promise<bigint> {
+  const p = schema.bitcoinPayments;
+  const rows = await db.select().from(p).where(and(eq(p.network, network), gt(p.platformSats, 0n),
+    inArray(p.state, ['SIGNED', 'BROADCAST', 'CONFIRMED', 'REORGED_AFTER_PAY'])));
+  return rows.reduce((s, r) => s + platformFeeOf(toPayment(r)), 0n);
 }
 
 /**

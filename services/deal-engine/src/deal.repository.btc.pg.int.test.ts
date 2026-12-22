@@ -28,11 +28,12 @@ jest.setTimeout(60_000);
 
 suite("a BTC deal's money apart from the USD ones, on a real Postgres", () => {
   const repo = new DealRepository();
-  const made = { deals: [] as string[], intents: [] as string[], refs: [] as string[], withdrawals: [] as string[], payments: [] as string[], links: [] as string[] };
+  const made = { deals: [] as string[], intents: [] as string[], refs: [] as string[], withdrawals: [] as string[], payments: [] as string[], links: [] as string[], keys: [] as string[] };
 
   afterAll(async () => {
     try {
       const del = async (ids: string[], run: () => Promise<unknown>) => { if (ids.length) await run(); };
+      await del(made.keys, () => db.delete(schema.signingKeys).where(inArray(schema.signingKeys.id, made.keys)));
       await del(made.links, () => db.delete(schema.b2bSupplierPayouts).where(inArray(schema.b2bSupplierPayouts.linkId, made.links)));
       await del(made.payments, () => db.delete(schema.bitcoinPayments).where(inArray(schema.bitcoinPayments.id, made.payments)));
       await del(made.withdrawals, () => db.delete(schema.securexWithdrawals).where(inArray(schema.securexWithdrawals.id, made.withdrawals)));
@@ -169,6 +170,90 @@ suite("a BTC deal's money apart from the USD ones, on a real Postgres", () => {
     const u = await deal();
     await withdrawal(u, 'ethereum-sepolia', 5n, { status: 'PAID' });
     expect(await repo.pendingWithdrawalCount(u)).toBe(0);
+  });
+
+  describe('a deposit opened as its buyer address closes (I5)', () => {
+    const DAY = 86_400_000;
+    const parties = async (over: Record<string, unknown> = {}) => {
+      const buyerId = randomUUID();
+      const dealId = await deal({ ...BTC_DEAL, buyerId, ...over });
+      const [k] = await db.insert(schema.signingKeys).values({ subjectId: buyerId, subjectKind: 'CUSTOMER', dealId, publicKeyJwk: {} }).returning();
+      made.keys.push(k.id);
+      return { buyerId, dealId, keyId: k.id };
+    };
+    const open = (p: { buyerId: string; dealId: string }) => {
+      const id = randomUUID();
+      made.intents.push(id);
+      return repo.createBtcDealDeposit({
+        id, userId: p.buyerId, dealId: p.dealId, recipient: '0x00000000000000000000000000000000000b0b01', network: 'bitcoin-regtest', account: `it:${id}`, origin: 'o',
+        gross: '1', fee: '0', net: '1', expiresAt: new Date(Date.now() + DAY),
+      });
+    };
+    const closedAt = async (keyId: string) => (await db.select().from(schema.signingKeys).where(eq(schema.signingKeys.id, keyId)))[0].closedAt;
+    const settled = (p: Promise<unknown>) => { let done = false; void p.finally(() => { done = true; }).catch(() => {}); return () => done; };
+    const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+    it('opened first, the address stays open; closed first, the deposit is refused and nothing is written', async () => {
+      const a = await parties();
+      expect(await open(a)).toMatchObject({ dealId: a.dealId, currency: 'BTC' });
+      expect(await repo.closeBtcBuyerDealKey(a.keyId, a.dealId)).toBe(false);
+      expect(await closedAt(a.keyId)).toBeNull();
+      const b = await parties();
+      expect(await repo.closeBtcBuyerDealKey(b.keyId, b.dealId)).toBe(true);
+      expect(await open(b)).toBeNull();
+      expect(await db.select().from(schema.depositIntents).where(eq(schema.depositIntents.dealId, b.dealId))).toEqual([]);
+      expect(await repo.closeBtcBuyerDealKey(b.keyId, b.dealId)).toBe(false);
+    });
+
+    it('a deposit being written holds the close until it is, and the close then sees it', async () => {
+      const p = await parties();
+      let close!: Promise<boolean>;
+      let over!: () => boolean;
+      const id = randomUUID();
+      made.intents.push(id);
+      await db.transaction(async (q) => {
+        // As createBtcDealDeposit: the key's row, then the deposit; the commit comes after the close has started.
+        await q.select().from(schema.signingKeys).where(eq(schema.signingKeys.id, p.keyId)).for('update');
+        await q.insert(schema.depositIntents).values({
+          id, userId: p.buyerId, dealId: p.dealId, accountRef: `it:${id}`, origin: 'o', currency: 'BTC', declaredAmount: '1', quotedFee: '0', quotedNet: '1',
+          status: 'AWAITING', network: 'bitcoin-regtest', recipient: '0x00000000000000000000000000000000000b0b01', expiresAt: new Date(Date.now() + DAY),
+        } as any);
+        close = repo.closeBtcBuyerDealKey(p.keyId, p.dealId);
+        over = settled(close);
+        await wait(300);
+        expect(over()).toBe(false);
+      });
+      expect(await close).toBe(false);
+      expect(await closedAt(p.keyId)).toBeNull();
+    });
+
+    it('a close being written holds the deposit until it is, and the deposit is then refused', async () => {
+      const p = await parties();
+      let opening!: ReturnType<typeof open>;
+      await db.transaction(async (q) => {
+        await q.select().from(schema.signingKeys).where(eq(schema.signingKeys.id, p.keyId)).for('update');
+        await q.update(schema.signingKeys).set({ closedAt: new Date() }).where(eq(schema.signingKeys.id, p.keyId));
+        opening = open(p);
+        const over = settled(opening);
+        await wait(300);
+        expect(over()).toBe(false);
+      });
+      expect(await opening).toBeNull();
+    });
+
+    it('both at once, many times: never a deposit on a closed address', async () => {
+      for (let i = 0; i < 15; i++) {
+        const p = await parties();
+        const [opened, closed] = await Promise.all([open(p), repo.closeBtcBuyerDealKey(p.keyId, p.dealId)]);
+        expect([!!opened, closed]).toEqual(closed ? [false, true] : [true, false]);
+      }
+    });
+
+    it('closes over deposits that can bring nothing any more', async () => {
+      const p = await parties();
+      await intent('bitcoin-regtest', { dealId: p.dealId, createdAt: new Date(Date.now() - 40 * DAY) });
+      expect(await repo.closeBtcBuyerDealKey(p.keyId, p.dealId)).toBe(true);
+    });
   });
 
   it('counts a Bitcoin deposit while it can still be minted: opened inside the window, or with a payment not final', async () => {

@@ -23,7 +23,7 @@ const NET = 'bitcoin-testnet' as const;
 const N = 2;
 const cfg: BitcoinRailConfig = {
   network: NET, esploraUrls: ['https://a.test'], depositSeed: new Uint8Array(32).fill(4),
-  treasuryKey: new Uint8Array(32).fill(7), confirmations: N, maxTreasury: null,
+  treasuryKey: new Uint8Array(32).fill(7), confirmations: N, maxTreasury: null, maxPlatformFee: 2_000n,
 };
 const TREASURY = treasuryAddress(cfg);
 const TREASURY_SCRIPT = scriptOfAddress(NET, TREASURY);

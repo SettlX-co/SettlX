@@ -9,7 +9,7 @@ import { bitcoinAddressParams, validateBitcoinAddress } from './address';
 import { Alarms } from './alarms';
 import { RECHECK_MULTIPLE, scriptOfAddress, verifiedChain, type BitcoinChain, type Log, type VerifiedChain } from './deposits';
 import { Esplora, type Tx } from './esplora';
-import { TAPROOT_DUST_SATS, treasuryAddress } from './sweep';
+import { TAPROOT_DUST_SATS, treasuryAddress, TAPROOT_INPUT_VBYTES } from './sweep';
 
 /**
  * Paying Bitcoin withdrawals out of the treasury (design D7, D8), idempotent by
@@ -69,6 +69,15 @@ import { TAPROOT_DUST_SATS, treasuryAddress } from './sweep';
  * what the quote and the 0.2% leave over stays in the treasury as change. At
  * the ceiling, an unconfirmed payment stays pending and is raised for an
  * operator; nothing more is spent.
+ *
+ * WHAT THE PLATFORM PAYS. A quote assumes two treasury outputs. A payment that
+ * needs more of them, so many that its quote no longer covers the relay floor
+ * of its size, is not started: `ready` keeps the row unburned until the
+ * treasury's outputs are larger. One already burned is paid all the same: the
+ * platform adds to the quote, at most RAILS_BITCOIN_MAX_PLATFORM_FEE satoshis
+ * a payout, never the customer, whose net does not change. The allowance is on
+ * the record (`platformSats`), every use of it is raised, and the reserve
+ * report counts it (platformFeeOf).
  *
  * COINS. Only treasury outputs N blocks deep are spent (the sweep's outputs
  * and our own change included: never an unconfirmed one, so a replaced parent
@@ -302,8 +311,10 @@ export interface BitcoinPaymentRecord {
   withdrawalId: string;
   destination: string;
   netSats: bigint;
-  /** The quote: the most this payment may spend on miners. */
+  /** The most this payment may spend on miners: the quote, and `platformSats` above it. */
   ceilingSats: bigint;
+  /** What of the ceiling is the platform's, above the row's quote; 0 but for a burned payout the quote cannot carry. */
+  platformSats: bigint;
   inputs: PaymentInput[];
   changeSats: bigint;
   feeSats: bigint;
@@ -343,6 +354,8 @@ export interface BitcoinPaymentStore {
   abandonConflicted(id: string, from: { state: BitcoinPaymentState; version: number }): Promise<boolean>;
   /** Records the watch reads: SIGNED, BROADCAST, REORGED_AFTER_PAY, and CONFIRMED at or above `recheckFrom`. */
   active(recheckFrom: number): Promise<BitcoinPaymentRecord[]>;
+  /** Satoshis credited, worth more than `minSats` each, and still at their deposit addresses: in no sweep, or in one not sent yet. */
+  unsweptSats(minSats: bigint): Promise<bigint>;
   /** Whether `address` (canonical: lower case, as derive.ts writes them) is one of this network's deposit addresses. */
   isDepositAddress(address: string): Promise<boolean>;
 }
@@ -353,6 +366,8 @@ export interface BitcoinPaymentDeps {
   treasuryKey: Uint8Array;
   chain: VerifiedChain;
   store: BitcoinPaymentStore;
+  /** RAILS_BITCOIN_MAX_PLATFORM_FEE, satoshis; nothing above the quote when not given. */
+  maxPlatformFee?: bigint;
   log?: Log;
   alert?: Log;
   alarms?: Alarms;
@@ -452,45 +467,131 @@ export async function bitcoinTreasuryAvailableSats(d: BitcoinPaymentDeps): Promi
   return total > TAPROOT_DUST_SATS ? total - TAPROOT_DUST_SATS : 0n;
 }
 
+/** An error-level message, once per alarm interval. */
+function raise(d: BitcoinPaymentDeps, key: string, msg: string, detail: unknown): void {
+  if ((d.alarms ?? new Alarms(d.now)).should(key)) (d.alert ?? d.log ?? (() => {}))(`bitcoin ${d.network}: ${msg}`, detail);
+}
+
 /**
- * A burned payout the treasury cannot pay even once all that is on its way to it (a sweep, a payment's change) is deep
- * enough. No vault refills this rail, so nothing will move the payout until someone sends the treasury bitcoin: raised,
- * at a limited rate, where a wait for confirmations is only logged. It happens on a treasury with no float of its own:
- * the 0.2% kept of a small deposit does not cover its sweep, the payment's miner fee and the change the payment keeps.
+ * A payout the treasury cannot pay even once all that is on its way to it (a sweep, a payment's change, a credited deposit
+ * not swept yet) is deep enough. No vault refills this rail, so nothing will move the payout until someone sends the
+ * treasury bitcoin: raised, at a limited rate, where a wait for confirmations is only logged. It happens on a treasury with
+ * no float of its own: the 0.2% kept of a small deposit does not cover its sweep, the payment's miner fee and the change
+ * the payment keeps.
  */
-async function raiseTreasuryShort(d: BitcoinPaymentDeps, w: WithdrawalRow): Promise<void> {
+async function raiseTreasuryShort(d: BitcoinPaymentDeps, w: WithdrawalRow, need: bigint): Promise<void> {
   const address = treasuryAddress({ network: d.network as any, treasuryKey: d.treasuryKey });
   const held = (await d.chain.utxos(address)).reduce((s, u) => s + BigInt(u.value), 0n);
-  const need = w.gross * SATS_PER_MIRROR_UNIT + TAPROOT_DUST_SATS;
-  if (held >= need || !(d.alarms ?? new Alarms(d.now)).should(`treasury-short:${w.redemptionRef}`)) return;
-  (d.alert ?? d.log ?? (() => {}))(`bitcoin ${d.network}: the treasury cannot pay a burned payout, whatever confirms: it needs a float; send it bitcoin`, {
-    withdrawalId: w.id, treasury: address, heldSats: held.toString(), needSats: need.toString(), shortSats: (need - held).toString(),
+  if (held >= need) return;
+  // Worth sweeping at the rate of now: one that is not will never reach the treasury.
+  const rate = rateFor(await d.chain.feeEstimates(), QUOTE_TARGET_BLOCKS) ?? MIN_RELAY_FEE_RATE;
+  const coming = await d.store.unsweptSats(feeFor(TAPROOT_INPUT_VBYTES, milli(rate)));
+  if (held + coming >= need) return;
+  raise(d, `treasury-short:${w.redemptionRef}`, 'the treasury cannot pay a payout, whatever confirms: it needs a float; send it bitcoin', {
+    withdrawalId: w.id, treasury: address, heldSats: held.toString(), comingSats: coming.toString(), needSats: need.toString(),
+    shortSats: (need - held - coming).toString(),
   });
 }
 
-/** The plan of a payment: its inputs, change and fee, or a throw that can clear (the treasury short, no estimate). */
-async function choose(
-  d: BitcoinPaymentDeps, destination: string, split: BitcoinWithdrawalSplit, mine?: Set<string>,
-): Promise<Pick<BitcoinPaymentRecord, 'inputs' | 'changeSats' | 'feeSats' | 'feeRateMilli'>> {
-  const rate = rateFor(await d.chain.feeEstimates(), QUOTE_TARGET_BLOCKS);
-  if (rate === null) throw new Error('no fee estimate: the payment waits');
-  const need = split.netSats + split.minerFeeCapSats + TAPROOT_DUST_SATS;
+/** The treasury outputs a payment would spend now, largest first, and what its quote makes of them. */
+interface Coins {
+  /** PAYABLE within the quote; OVER_QUOTE when the relay floor of that many inputs is above it; TOO_MANY past MAX_PAYMENT_INPUTS; SHORT otherwise. */
+  verdict: 'PAYABLE' | 'OVER_QUOTE' | 'TOO_MANY' | 'SHORT';
+  inputs: PaymentInput[]; total: bigint; vsize: number;
+  /** The relay floor of that payment. */
+  floor: bigint;
+  /** What the outputs must hold: the net, the larger of the quote and the floor, and a dust change. */
+  need: bigint;
+}
+
+async function coinsFor(d: BitcoinPaymentDeps, destination: string, split: BitcoinWithdrawalSplit, mine?: Set<string>): Promise<Coins> {
+  const outputs = [scriptOfAddress(d.network, destination), scriptOfAddress(d.network, treasuryAddress({ network: d.network as any, treasuryKey: d.treasuryKey }))];
+  const sized = (n: number) => {
+    const vsize = paymentVsize(n, outputs);
+    const floor = feeFor(vsize, milli(MIN_RELAY_FEE_RATE));
+    return { vsize, floor, need: split.netSats + (floor > split.minerFeeCapSats ? floor : split.minerFeeCapSats) + TAPROOT_DUST_SATS };
+  };
+  const coins = await spendable(d, mine);
   const inputs: PaymentInput[] = [];
   let total = 0n;
-  for (const u of await spendable(d, mine)) {
-    if (total >= need || inputs.length >= MAX_PAYMENT_INPUTS) break;
+  for (const u of coins) {
+    if ((inputs.length && total >= sized(inputs.length).need) || inputs.length >= MAX_PAYMENT_INPUTS) break;
     inputs.push(u); total += u.sats;
   }
-  if (total < need) throw new Error(`the treasury has no ${need} sat in outputs ${d.confirmations} deep and unclaimed (in ${MAX_PAYMENT_INPUTS} inputs at most): the payment waits`);
-  const treasury = treasuryAddress({ network: d.network as any, treasuryKey: d.treasuryKey });
-  const vsize = paymentVsize(inputs.length, [scriptOfAddress(d.network, destination), scriptOfAddress(d.network, treasury)]);
-  const floor = feeFor(vsize, milli(MIN_RELAY_FEE_RATE));
-  if (split.minerFeeCapSats < floor) throw new Error(`the quoted miner fee (${split.minerFeeCapSats} sat) does not cover the relay floor of a ${inputs.length}-input payment (${floor} sat): an operator must look`);
-  let fee = feeFor(vsize, milli(rate));
-  if (fee > split.minerFeeCapSats) fee = split.minerFeeCapSats;
-  if (fee < floor) fee = floor;
-  // Selected to cover the ceiling and a dust change: the change is never under dust, whatever fee up to the ceiling.
-  return { inputs, changeSats: total - split.netSats - fee, feeSats: fee, feeRateMilli: (fee * 1000n) / BigInt(vsize) };
+  const s = sized(Math.max(inputs.length, 1));
+  const verdict = inputs.length && total >= s.need ? (s.floor > split.minerFeeCapSats ? 'OVER_QUOTE' : 'PAYABLE')
+    : coins.reduce((t, u) => t + u.sats, 0n) >= s.need ? 'TOO_MANY' : 'SHORT';
+  return { verdict, inputs, total, ...s };
+}
+
+const SMALL_OUTPUTS = 'the treasury is in too many small outputs';
+
+/**
+ * Why a payout is not started now, or null: what would pay it, within its quote, must be in the treasury before anything of
+ * it is burned. Short, it waits for what is on its way; in too many small outputs, for a larger one, and that is raised.
+ */
+async function notReady(d: BitcoinPaymentDeps, w: WithdrawalRow): Promise<string | null> {
+  const split = splitOfRow(w);
+  const c = await coinsFor(d, w.destination, split);
+  if (c.verdict === 'PAYABLE') return null;
+  if (c.verdict === 'SHORT') {
+    await raiseTreasuryShort(d, w, c.need);
+    return `the treasury has not ${c.need} sat in outputs ${d.confirmations} deep and unclaimed`;
+  }
+  const why = c.verdict === 'TOO_MANY'
+    ? `${SMALL_OUTPUTS}: this payout needs more than ${MAX_PAYMENT_INPUTS} of them`
+    : `${SMALL_OUTPUTS}: this payout needs ${c.inputs.length} of them, a miner fee of ${c.floor} sat at least, and its quote is ${split.minerFeeCapSats} sat`;
+  raise(d, `not-started:${w.redemptionRef}`, `a payout is not started, nothing of it is burned: ${why}. Send the treasury one output of ${c.need} sat or more`, {
+    withdrawalId: w.id, treasury: treasuryAddress({ network: d.network as any, treasuryKey: d.treasuryKey }),
+  });
+  return why;
+}
+
+/**
+ * The plan of a payment: its inputs, change and fee, or a throw that can clear (the treasury short, no estimate). Called for
+ * a burned payout only, so what its quote cannot carry is the platform's to pay, up to `maxPlatformFee`.
+ */
+async function choose(
+  d: BitcoinPaymentDeps, w: Pick<WithdrawalRow, 'id' | 'destination' | 'redemptionRef'>, split: BitcoinWithdrawalSplit, mine?: Set<string>,
+): Promise<Pick<BitcoinPaymentRecord, 'inputs' | 'changeSats' | 'feeSats' | 'feeRateMilli' | 'ceilingSats' | 'platformSats'>> {
+  const rate = rateFor(await d.chain.feeEstimates(), QUOTE_TARGET_BLOCKS);
+  if (rate === null) throw new Error('no fee estimate: the payment waits');
+  const c = await coinsFor(d, w.destination, split, mine);
+  const facts = { withdrawalId: w.id, redemptionRef: w.redemptionRef, inputs: c.inputs.length, quoteSats: split.minerFeeCapSats.toString() };
+  if (c.verdict === 'TOO_MANY') {
+    raise(d, `small-outputs:${w.redemptionRef}`, `a burned payout cannot be paid: ${SMALL_OUTPUTS}, it needs more than ${MAX_PAYMENT_INPUTS} of them. Send it one output of ${c.need} sat or more`, facts);
+  }
+  if (c.verdict === 'TOO_MANY' || c.verdict === 'SHORT') {
+    throw new Error(`the treasury has no ${c.need} sat in outputs ${d.confirmations} deep and unclaimed (in ${MAX_PAYMENT_INPUTS} inputs at most): the payment waits`);
+  }
+  let ceilingSats = split.minerFeeCapSats;
+  if (c.verdict === 'OVER_QUOTE') {
+    const most = d.maxPlatformFee ?? 0n;
+    const over = c.floor - split.minerFeeCapSats;
+    if (over > most) {
+      raise(d, `small-outputs:${w.redemptionRef}`, `a burned payout cannot be paid: ${SMALL_OUTPUTS}, and the relay floor of the ${c.inputs.length} it needs is ${over} sat above its quote, over RAILS_BITCOIN_MAX_PLATFORM_FEE (${most}). Send it one output of ${c.need} sat or more, or raise that setting`, facts);
+      throw new Error(`the relay floor of a ${c.inputs.length}-input payment (${c.floor} sat) is ${over} sat above the quoted miner fee, more than the platform pays (${most} sat): an operator must look`);
+    }
+    // Room for a replacement too, as far as the change allows: never under dust.
+    const room = c.total - split.netSats - TAPROOT_DUST_SATS;
+    ceilingSats = split.minerFeeCapSats + most < room ? split.minerFeeCapSats + most : room;
+  }
+  let fee = feeFor(c.vsize, milli(rate));
+  if (fee > ceilingSats) fee = ceilingSats;
+  if (fee < c.floor) fee = c.floor;
+  const platformSats = ceilingSats - split.minerFeeCapSats;
+  if (platformSats > 0n) {
+    raise(d, `platform-fee:${w.redemptionRef}`, `the platform pays ${fee - split.minerFeeCapSats} sat of miner fee above the quote of a burned payout: ${SMALL_OUTPUTS}`, { ...facts, feeSats: fee.toString(), mostSats: platformSats.toString() });
+  }
+  // The outputs cover the ceiling and a dust change: the change is never under dust, whatever fee up to the ceiling.
+  return { inputs: c.inputs, changeSats: c.total - split.netSats - fee, feeSats: fee, feeRateMilli: (fee * 1000n) / BigInt(c.vsize), ceilingSats, platformSats };
+}
+
+/** What of a payment's miner fee the platform paid above its quote: of the version that confirmed, else of the current one. */
+export function platformFeeOf(r: Pick<BitcoinPaymentRecord, 'ceilingSats' | 'platformSats' | 'feeSats' | 'txid' | 'confirmedTxid' | 'replaced'>): bigint {
+  const paid = r.replaced.find((v) => v.txid === r.confirmedTxid)?.feeSats ?? r.feeSats;
+  const over = paid - (r.ceilingSats - r.platformSats);
+  return over > 0n ? over : 0n;
 }
 
 /** Sign a PLANNED record's plan; the txid does not depend on the signatures. */
@@ -598,18 +699,18 @@ export async function payBitcoinWithdrawal(d: BitcoinPaymentDeps, w: WithdrawalR
   const now = d.now ?? Date.now;
   for (let round = 0; round < 6; round++) {
     let r = await d.store.byRef(w.redemptionRef);
-    if (r && (r.destination !== w.destination || r.netSats !== split.netSats || r.ceilingSats !== split.minerFeeCapSats)) {
+    if (r && (r.destination !== w.destination || r.netSats !== split.netSats || r.ceilingSats - r.platformSats !== split.minerFeeCapSats)) {
       throw new Error(`bitcoin payment of ${w.redemptionRef}: its record does not match the withdrawal row; nothing is sent: an operator must look`);
     }
     if (!r || GIVEN_UP_STATES.includes(r.state)) {
       // Nothing signed exists for this reference: the only place a payment is planned.
       const refusal = await bitcoinDestinationError(d, w.destination, split.netSats);
       if (refusal) throw new PermanentBitcoinPayoutError(refusal);
-      const plan = await choose(d, w.destination, split);
+      const plan = await choose(d, w, split);
       if (!r) {
         const rec: BitcoinPaymentRecord = {
           id: randomUUID(), network: d.network, redemptionRef: w.redemptionRef, withdrawalId: w.id,
-          destination: w.destination, netSats: split.netSats, ceilingSats: split.minerFeeCapSats, ...plan,
+          destination: w.destination, netSats: split.netSats, ...plan,
           txid: null, rawTx: null, replaced: [], state: 'PLANNED', version: 0, broadcastAt: null,
           confirmedTxid: null, blockHash: null, blockHeight: null, createdAt: new Date(now()),
         };
@@ -629,7 +730,7 @@ export async function payBitcoinWithdrawal(d: BitcoinPaymentDeps, w: WithdrawalR
       const mine = new Set(r.inputs.map((u) => outpoint(u.txid, u.vout)));
       const live = new Set((await spendable(d, mine)).map((u) => outpoint(u.txid, u.vout)));
       if (!r.inputs.every((u) => live.has(outpoint(u.txid, u.vout)))) {
-        const plan = await choose(d, w.destination, split, mine);
+        const plan = await choose(d, w, split, mine);
         await d.store.replan(r.id, { state: 'PLANNED', version: r.version }, plan);
         continue;
       }
@@ -695,11 +796,13 @@ export async function watchBitcoinPayments(d: PaymentWatchDeps): Promise<Payment
       const from = { state: r.state, version: r.version };
       if (r.state === 'BROADCAST' || r.state === 'REORGED_AFTER_PAY') {
         if (deep) {
+          // The row's transaction first: a process that dies between the two finds the payment still open and writes both
+          // again; the other way round, a replaced payment would leave its row naming the version that never confirmed.
+          if (d.recordPayTx) await d.recordPayTx(r.redemptionRef, deep.txid);
           if (await d.store.update(r.id, from, { state: 'CONFIRMED', confirmedTxid: deep.txid, blockHash: deep.hash, blockHeight: deep.height })) {
             res.confirmed++;
             const again = r.state === 'REORGED_AFTER_PAY';
             (again ? alert : log)(`bitcoin ${net}: payment ${again ? 'confirmed again after a reorg' : 'confirmed'}`, { redemptionRef: r.redemptionRef, txid: deep.txid });
-            if (d.recordPayTx) await d.recordPayTx(r.redemptionRef, deep.txid);
           }
           continue;
         }
@@ -729,6 +832,7 @@ export async function watchBitcoinPayments(d: PaymentWatchDeps): Promise<Payment
         const mined = await minedVersion(d, seen);
         if (mined) {
           if (mined.txid !== r.confirmedTxid || mined.hash !== r.blockHash) {
+            if (mined.txid !== r.confirmedTxid && d.recordPayTx) await d.recordPayTx(r.redemptionRef, mined.txid);
             await d.store.update(r.id, from, { confirmedTxid: mined.txid, blockHash: mined.hash, blockHeight: mined.height });
           }
           continue;
@@ -971,11 +1075,11 @@ export function bitcoinOrigin(network: string): string {
  * anything is burned, and the rail's own permanent errors.
  */
 export function bitcoinWithdrawalDeps(
-  cfg: Pick<BitcoinRailConfig, 'network' | 'confirmations' | 'treasuryKey'>, o: BitcoinWithdrawalOptions,
+  cfg: Pick<BitcoinRailConfig, 'network' | 'confirmations' | 'treasuryKey' | 'maxPlatformFee'>, o: BitcoinWithdrawalOptions,
 ): WithdrawalDeps {
   if (!/^0x[0-9a-fA-F]{40}$/.test(o.mirrorToken ?? '')) throw new Error('a Bitcoin withdrawal burns the mBTC mirror: its token address is required');
   const d: BitcoinPaymentDeps = {
-    network: cfg.network, confirmations: cfg.confirmations, treasuryKey: cfg.treasuryKey,
+    network: cfg.network, confirmations: cfg.confirmations, treasuryKey: cfg.treasuryKey, maxPlatformFee: cfg.maxPlatformFee,
     chain: o.chain, store: o.store, log: o.log, alert: o.alert, alarms: o.alarms ?? new Alarms(o.now), now: o.now,
   };
   const origin = bitcoinOrigin(cfg.network);
@@ -989,15 +1093,21 @@ export function bitcoinWithdrawalDeps(
         w.holder, w.gross, origin, w.redemptionRef, w.permitDeadline, w.permitSignature, w.permitValue ?? w.gross,
       );
     },
+    ready: (w) => notReady(d, w),
     pay: (w) => payBitcoinWithdrawal(d, w),
     treasuryBalance: async (w) => {
       const free = (await bitcoinTreasuryAvailableSats(d)) / SATS_PER_MIRROR_UNIT;
+      if (!w || free >= w.gross) return free;
       // A row whose payment is already planned holds its coins (claimed): it is never "waiting for a refill".
-      if (w) {
-        const r = await d.store.byRef(w.redemptionRef);
-        if (r && !GIVEN_UP_STATES.includes(r.state) && free < w.gross) return w.gross;
-        if (free < w.gross) await raiseTreasuryShort(d, w);
-      }
+      const r = await d.store.byRef(w.redemptionRef);
+      if (r && !GIVEN_UP_STATES.includes(r.state)) return w.gross;
+      // The payment takes the net, the miner fee and a dust change, not the 0.2% kept: whether the outputs carry that is
+      // `coinsFor`'s to say. Enough of them, too small or too many, is no wait for a refill either: the payment says why.
+      let split: BitcoinWithdrawalSplit;
+      try { split = splitOfRow(w); } catch { return w.gross; } // refused for good by the payer, which names the reason
+      const c = await coinsFor(d, w.destination, split);
+      if (c.verdict !== 'SHORT') return w.gross;
+      await raiseTreasuryShort(d, w, c.need);
       return free;
     },
     canReceive: async (w) => {

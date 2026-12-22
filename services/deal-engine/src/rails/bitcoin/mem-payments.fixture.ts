@@ -57,6 +57,9 @@ export class MemPayments implements BitcoinPaymentStore {
     return [...this.rows.values()].filter((r) => ['SIGNED', 'BROADCAST', 'REORGED_AFTER_PAY'].includes(r.state)
       || (r.state === 'CONFIRMED' && (r.blockHeight ?? 0) >= recheckFrom)).map(clone);
   }
+  /** Credited deposits not swept, in satoshis each. */
+  unswept: bigint[] = [];
+  async unsweptSats(minSats: bigint) { return this.unswept.filter((s) => s > minSats).reduce((a, b) => a + b, 0n); }
   async isDepositAddress(address: string) { return this.deposits.has(address); }
 }
 

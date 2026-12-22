@@ -330,6 +330,13 @@
       "when": 1794301200000,
       "tag": "0046_deal_amount_precision",
       "breakpoints": true
+    },
+    {
+      "idx": 47,
+      "version": "7",
+      "when": 1794387600000,
+      "tag": "0047_bitcoin_review",
+      "breakpoints": true
     }
   ]
 }

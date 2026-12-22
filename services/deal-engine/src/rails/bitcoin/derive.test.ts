@@ -15,7 +15,7 @@ const SEED = mnemonicToSeedSync(MNEMONIC);
 function cfg(network: BitcoinRailConfig['network'] = 'bitcoin', seed: Uint8Array = SEED): BitcoinRailConfig {
   return {
     network, esploraUrls: ['https://esplora.example'], depositSeed: seed,
-    treasuryKey: new Uint8Array(32).fill(7), confirmations: 1, maxTreasury: null,
+    treasuryKey: new Uint8Array(32).fill(7), confirmations: 1, maxTreasury: null, maxPlatformFee: 2_000n,
   };
 }
 

@@ -263,6 +263,19 @@ describe('fiatPayoutsTick', () => {
     expect(w.closed).toContain('k-seller');
   });
 
+  it('reads the logs again after the empty balance, just before closing (M1)', async () => {
+    const w = world([key(), buyerKey()], {}, 'Settled');
+    w.transfers.push({ from: '0xSellerAddr', ref: '0xold:0', tx: '0xold', amount: 1_000_000n });
+    const live = w.deps.forCurrency;
+    let reads = 0;
+    w.deps.forCurrency = async (c) => {
+      const f = await live(c);
+      return f && { ...f, hotWallet: { ...f.hotWallet, collectedFrom: async (from) => (from === '0xSellerAddr' && ++reads === 1 ? [] : f.hotWallet.collectedFrom(from)) } };
+    };
+    expect(await fiatPayoutsTick(w.deps)).toEqual({ queued: 1 });
+    expect(w.rows.map((r) => [r.party, r.collectRef])).toEqual([['SELLER', '0xold:0']]);
+  });
+
   it('records a collection a crash left unrecorded, without collecting again', async () => {
     const w = world([key(), buyerKey()], {});
     w.transfers.push({ from: '0xSellerAddr', ref: '0xold:3', tx: '0xold', amount: 500_000n });

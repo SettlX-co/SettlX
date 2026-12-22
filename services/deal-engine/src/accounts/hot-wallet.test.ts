@@ -62,14 +62,18 @@ describe('a hot-wallet send that fails before it is broadcast', () => {
 
 describe('what the back-to-back sweep asks of the hot wallet', () => {
   it('answers each collected transfer with the block it was mined in', async () => {
+    const asked: unknown[][] = [];
     const hw = {
       address: '0x' + 'a1'.repeat(20),
+      provider: { send: async (method: string) => { asked.push([method]); return '0x4e'; } },
       token: {
         filters: { Transfer: () => ({}) },
-        queryFilter: async () => [{ transactionHash: '0xt', index: 3, blockNumber: 77, args: ['0xa', '0xb', 5n] }],
+        queryFilter: async (_f: unknown, from: unknown, to: unknown) => { asked.push([from, to]); return [{ transactionHash: '0xt', index: 3, blockNumber: 77, args: ['0xa', '0xb', 5n] }]; },
       },
     } as unknown as HotWallet;
     expect(await collectedFrom(hw, '0xa')).toEqual([{ ref: '0xt:3', tx: '0xt', amount: 5n, block: 77 }]);
+    // Up to the head the node says now, never 'latest': ethers would answer a repeated read from its cache.
+    expect(asked).toEqual([['eth_blockNumber'], [0, 78]]);
   });
 
   it('a send is pending while the pending nonce is above the latest', async () => {

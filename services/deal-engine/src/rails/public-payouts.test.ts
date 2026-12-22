@@ -126,6 +126,7 @@ function world(keys: PublicDealKey[], balances: Record<string, bigint>, escrowSt
       },
       dealReturnRefsAmong: async (refs) => new Set(refs.filter((r) => dealReturns.has(r))),
       closeDealKey: async (id) => { closed.push(id); },
+      closeBtcBuyerDealKey: async () => { throw new Error('asked of a BTC deal only'); },
       recordAudit: async (dealId, _a, type, payload) => { audits.push({ dealId, type, payload }); },
       bitcoinMoneyMoving: async () => { throw new Error('asked of a BTC deal only'); },
     },
@@ -219,6 +220,28 @@ describe('publicPayoutsTick', () => {
     expect(w.rows.map((r) => [r.party, r.gross])).toEqual([['SELLER', '1000000']]);
     expect(collects(w.calls)).toHaveLength(1);
     expect(w.closed).toContain('k-seller');
+  });
+
+  // The logs one pass behind for good: the pass after the collection made none, and read an empty address.
+  it('reads the logs again after the empty balance, just before closing: a collection found then is recorded first (M1)', async () => {
+    const w = world([key(), buyerKey()], {}, 'Settled');
+    w.transfers.push({ from: '0xSellerAddr', ref: '0xold:0', tx: '0xold', amount: 700n });
+    const live = w.deps.hotWallet!.collectedFrom;
+    let reads = 0;
+    w.deps.hotWallet!.collectedFrom = async (from) => (from === '0xSellerAddr' && ++reads === 1 ? [] : live(from));
+    expect(await publicPayoutsTick(w.deps)).toEqual({ queued: 1 });
+    expect(w.rows.map((r) => [r.party, r.gross])).toEqual([['SELLER', '700']]);
+    expect(w.closed).toContain('k-seller');
+  });
+
+  it('and one that cannot be recorded keeps the address open (M1)', async () => {
+    const w = world([key({ seller_payout_wallet: null }), buyerKey({ seller_payout_wallet: null })], {}, 'Settled');
+    w.transfers.push({ from: '0xSellerAddr', ref: '0xold2:0', tx: '0xold2', amount: 700n });
+    const live = w.deps.hotWallet!.collectedFrom;
+    let reads = 0;
+    w.deps.hotWallet!.collectedFrom = async (from) => (from === '0xSellerAddr' && ++reads === 1 ? [] : live(from));
+    await publicPayoutsTick(w.deps);
+    expect(w.closed).toEqual(['k-buyer']);
   });
 
   it('counts nothing when the database already holds that collection', async () => {

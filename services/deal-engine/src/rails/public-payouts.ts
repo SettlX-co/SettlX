@@ -219,6 +219,8 @@ export interface PublicPayoutDeps {
     /** Which of these transfer refs the account ledger holds as DEAL_RETURN credits. */
     dealReturnRefsAmong(refs: string[]): Promise<Set<string>>;
     closeDealKey(id: string): Promise<void>;
+    /** Closes a BTC deal's buyer address unless a deposit of the deal can still be minted to it, decided as it closes. True if closed. */
+    closeBtcBuyerDealKey(id: string, dealId: string): Promise<boolean>;
     recordAudit(dealId: string | null, actor: string, eventType: string, payload: unknown): Promise<unknown>;
     /** A BTC deal's payouts not confirmed on Bitcoin yet, and its deposits that can still be minted (deal.repository.ts). */
     bitcoinMoneyMoving(dealId: string): Promise<{ payouts: number; deposits: number }>;
@@ -543,7 +545,16 @@ export async function publicPayoutsTick(deps: PublicPayoutDeps): Promise<{ queue
         const payoutsMoving = btc ? (await repo.bitcoinMoneyMoving(dealId)).payouts : 0;
         for (const p of parties) {
           if (payoutsMoving || (p.party === 'BUYER' && depositsMoving)) continue;
-          if (balances.get(p.address) === 0n && !unrecorded.get(p.address)) await repo.closeDealKey(p.key.id);
+          if (balances.get(p.address) !== 0n || unrecorded.get(p.address)) continue;
+          // The logs once more, now that the address read empty: a collection that emptied it is in them, whichever pass
+          // made it. One found now is recorded, and an address it could not be recorded for stays open; a BTC one's payout
+          // is not over either.
+          const before = queued;
+          if (await recordCollected(p) || (btc && queued > before)) continue;
+          // A BTC deal's buyer: only if no deposit was opened meanwhile, decided as it closes (closeBtcBuyerDealKey).
+          if (btc && p.party === 'BUYER') {
+            if (!(await repo.closeBtcBuyerDealKey(p.key.id, dealId))) log('public payout: a deposit was opened as the buyer address was closing; kept open', { dealId });
+          } else await repo.closeDealKey(p.key.id);
         }
       }
     } catch (e) {

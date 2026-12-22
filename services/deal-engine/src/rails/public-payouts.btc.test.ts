@@ -27,7 +27,7 @@ const USD = '0x' + 'd5'.repeat(20);
 const MBTC = '0x' + 'b7'.repeat(20);
 const cfg: BitcoinRailConfig = {
   network: NET, esploraUrls: ['https://a.test'], depositSeed: new Uint8Array(32).fill(4),
-  treasuryKey: new Uint8Array(32).fill(7), confirmations: N, maxTreasury: null,
+  treasuryKey: new Uint8Array(32).fill(7), confirmations: N, maxTreasury: null, maxPlatformFee: 2_000n,
 };
 const TREASURY = treasuryAddress(cfg);
 const TREASURY_SCRIPT = scriptOfAddress(NET, TREASURY);
@@ -50,7 +50,7 @@ const key = (over: Partial<PublicDealKey> = {}): PublicDealKey => ({
 /** Both mirrors on one SecureX, the escrow that moves them, the database's rows and a Bitcoin chain. */
 function world(over: Partial<PublicDealKey> = {}, extra: PublicDealKey[] = []) {
   const clock = { now: Date.parse('2026-12-22T00:00:00Z') };
-  const state = { escrow: 'Created', released: null as number | null, rail: true, depositsMoving: 0 };
+  const state = { depositAsItCloses: false, escrow: 'Created', released: null as number | null, rail: true, depositsMoving: 0 };
   const bal = new Map<string, bigint>();
   const at = (token: string, a: string) => bal.get(`${token}:${a}`) ?? 0n;
   /** Every token a balance was read or a transfer made in. */
@@ -111,6 +111,7 @@ function world(over: Partial<PublicDealKey> = {}, extra: PublicDealKey[] = []) {
       collectRefOwner: async (ref) => { const r = rows.find((x) => x.collectRef === ref); return r ? { dealId: r.dealId, heldBy: 'PUBLIC_PAYOUT' as const } : null; },
       dealReturnRefsAmong: async () => new Set(),
       closeDealKey: async (id) => { closed.push(id); },
+      closeBtcBuyerDealKey: async (id) => { if (state.depositAsItCloses) return false; closed.push(id); return true; },
       recordAudit: async (_d, _a, type, payload) => { audits.push({ type, payload }); },
       bitcoinMoneyMoving: async (d) => ({
         payouts: rows.filter((r) => r.dealId === d && !(r.status === 'PAID' && [...payments.rows.values()].some((p) => p.redemptionRef === r.redemptionRef && p.state === 'CONFIRMED'))).length,
