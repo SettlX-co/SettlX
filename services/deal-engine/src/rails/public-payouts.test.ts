@@ -126,7 +126,9 @@ function world(keys: PublicDealKey[], balances: Record<string, bigint>, escrowSt
       dealReturnRefsAmong: async (refs) => new Set(refs.filter((r) => dealReturns.has(r))),
       closeDealKey: async (id) => { closed.push(id); },
       recordAudit: async (dealId, _a, type, payload) => { audits.push({ dealId, type, payload }); },
+      bitcoinMoneyMoving: async () => { throw new Error('asked of a BTC deal only'); },
     },
+    inDealToken: async () => null,
     sx: {
       tokenBalance: async (a) => bal.get(a) ?? 0n,
       readDeal: async () => ({ state: escrowState }),

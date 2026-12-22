@@ -3,6 +3,8 @@ import { moneyAuditTarget } from '../b2b/view';
 import { bitcoinNetwork } from '@settlx/shared';
 import { walletValidForChain } from '../modes';
 import { isBtcDeal } from '../modes-guards';
+import { CurrencyTokenMissingError } from '../fiat/banks';
+import { Alarms } from './bitcoin/alarms';
 import { withdrawNet } from './fees';
 import { withdrawalAmounts, type Redemption } from './rail';
 
@@ -44,6 +46,20 @@ import { withdrawalAmounts, type Redemption } from './rail';
  * holds (a payout row, or its loan's repayment: collectRefOwner) is never
  * paid out or repaid from, whichever party's address it left: the alarm
  * above is raised before anything is recorded.
+ *
+ * A DEAL IN BTC runs through the same pass in its own token: the balances, the
+ * permit, the collection and its log are read and made in mBTC (deps.inDealToken),
+ * and the row goes to the Bitcoin payer with the miner fee quoted now. What
+ * differs, always towards keeping the money where it is:
+ *   - a deal whose token cannot be told (its rail is off), or whose currency
+ *     and chain do not go together, is left alone, its keys open;
+ *   - a payout that does not cover the miner fee and the dust limit now, or for
+ *     which no fee can be quoted, stays on the deal address and is tried again
+ *     every pass (fees move), with an error-level alert at a limited rate;
+ *   - an address is closed only once every payout of the deal is confirmed on
+ *     Bitcoin (a row is PAID at its broadcast), and the buyer's only once no
+ *     deposit of the deal can still be minted to it;
+ *   - no loan is asked about it: loans are in USD and refuse it.
  */
 
 export type PayoutPurpose = 'PUBLIC_PAYOUT' | 'PUBLIC_REFUND';
@@ -172,6 +188,20 @@ export interface PublicPayoutRow {
   purpose: PayoutPurpose; milestoneSeq: number | null; reason: RefundReason | null; collectRef: string;
 }
 
+/** The hot wallet, in one mirror token. */
+export interface PayoutHotWallet {
+  address: string;
+  /** Let the Issuer burn from the hot wallet (once per token, ever): the payer burns a public payout with no permit. */
+  ensureIssuerApproval(): Promise<void>;
+  canCollect(owner: string): Promise<boolean>;
+  collect(from: string, amount: bigint): Promise<string>;
+  /** Every transfer from `from` into the hot wallet, keyed `tx:logIndex`, with the block it was mined in. */
+  collectedFrom(from: string): Promise<Array<{ ref: string; tx: string; amount: bigint; block: number }>>;
+}
+
+/** SecureX, in one mirror token. */
+export interface PayoutChain { tokenBalance(address: string): Promise<bigint>; readDeal(id: string): Promise<{ state: string }> }
+
 export interface PublicPayoutDeps {
   repo: {
     openSecurexDealKeys(): Promise<PublicDealKey[]>;
@@ -188,18 +218,18 @@ export interface PublicPayoutDeps {
     dealReturnRefsAmong(refs: string[]): Promise<Set<string>>;
     closeDealKey(id: string): Promise<void>;
     recordAudit(dealId: string | null, actor: string, eventType: string, payload: unknown): Promise<unknown>;
+    /** A BTC deal's payouts not confirmed on Bitcoin yet, and its deposits that can still be minted (deal.repository.ts). */
+    bitcoinMoneyMoving(dealId: string): Promise<{ payouts: number; deposits: number }>;
   };
-  sx: { tokenBalance(address: string): Promise<bigint>; readDeal(id: string): Promise<{ state: string }> };
-  /** The SecureX hot wallet; null on a deployment without one (nothing is done). */
-  hotWallet: {
-    address: string;
-    /** Let the Issuer burn from the hot wallet (once, ever): the payer burns a public payout with no permit. */
-    ensureIssuerApproval(): Promise<void>;
-    canCollect(owner: string): Promise<boolean>;
-    collect(from: string, amount: bigint): Promise<string>;
-    /** Every transfer from `from` into the hot wallet, keyed `tx:logIndex`, with the block it was mined in. */
-    collectedFrom(from: string): Promise<Array<{ ref: string; tx: string; amount: bigint; block: number }>>;
-  } | null;
+  /** SecureX in the USD mirror. */
+  sx: PayoutChain;
+  /** The SecureX hot wallet in the USD mirror; null on a deployment without one (nothing is done). */
+  hotWallet: PayoutHotWallet | null;
+  /**
+   * The two above in the deal's own token (securex/runtime.ts dealToken: mBTC for a BTC deal), or null for a deal in the
+   * USD mirror. Throws CurrencyTokenMissingError while the token cannot be told: the deal is then left alone.
+   */
+  inDealToken(deal: PublicDealKey): Promise<{ token: string; sx: PayoutChain; hotWallet: PayoutHotWallet } | null>;
   /** The deal address a key controls. */
   addressOf(jwk: unknown): string | null;
   /** publicWalletReceives, wired to the live Stellar and Bitcoin rails, for a payout of `gross` (mirror units). */
@@ -222,8 +252,19 @@ export interface PublicPayoutDeps {
     collectRefsRepaid(dealId: string): Promise<string[]>;
   };
   log: (msg: string, detail?: unknown) => void;
+  /** Error level: a BTC deal's money held. `log` when not given. */
+  alert?: (msg: string, detail?: unknown) => void;
+  /** What limits those alerts to one each per HELD_ALERT_EVERY_MS; the process's own when not given. */
+  alarms?: Alarms;
   now?: () => number;
 }
+
+/**
+ * How often a BTC deal's held money is raised again. Longer than the rail's own alarms: a leftover too small for
+ * Bitcoin to carry can stay held for good, and it is not an incident.
+ */
+export const HELD_ALERT_EVERY_MS = 60 * 60_000;
+const heldAlarms = new Alarms(Date.now, HELD_ALERT_EVERY_MS);
 
 const CLOSED_ON_CHAIN = new Set(['Settled', 'Refunded', 'Shredded']);
 /** A payout burns from the hot wallet, which has approved the Issuer: no permit expires. */
@@ -257,22 +298,19 @@ export function publicPayoutNonce(collectRef: string): bigint {
  * deal address once its deal is over and it is empty.
  */
 export async function publicPayoutsTick(deps: PublicPayoutDeps): Promise<{ queued: number }> {
-  const hw = deps.hotWallet;
-  if (!hw) return { queued: 0 };
-  const { repo, sx, log } = deps;
+  if (!deps.hotWallet) return { queued: 0 };
+  const usd = { token: null, sx: deps.sx, hotWallet: deps.hotWallet };
+  const { repo, log } = deps;
+  const alarms = deps.alarms ?? heldAlarms;
+  const held = (key: string, msg: string, detail: unknown) => { if (alarms.should(key)) (deps.alert ?? log)(msg, detail); };
   const now = deps.now ?? (() => Date.now());
   let queued = 0;
 
-  let approved = false;
+  /** The tokens (null: the USD mirror) the Issuer is known approved on this pass. */
+  const approved = new Set<string | null>();
   const byDeal = new Map<string, PublicDealKey[]>();
   for (const k of await repo.openSecurexDealKeys()) {
     if (k.privacy !== 'PUBLIC' || k.rail !== 'CRYPTO') continue;
-    // This pass reads and collects the hot wallet's USD token: a BTC deal's address holds mBTC, which it would not see,
-    // and would close the address as empty. Left alone, its keys open, until the pass is per token.
-    if (isBtcDeal(k)) {
-      once(`btc:${k.deal_id}`, () => log('public payout: a BTC deal is not paid out yet; its money stays on its deal addresses', { dealId: k.deal_id }));
-      continue;
-    }
     byDeal.set(k.deal_id, [...(byDeal.get(k.deal_id) ?? []), k]);
   }
 
@@ -280,6 +318,26 @@ export async function publicPayoutsTick(deps: PublicPayoutDeps): Promise<{ queue
     try {
       const head = keys[0];
       const chain = head.chain ?? '';
+      const btc = isBtcDeal(head);
+      // A row burns and pays in the token of its network: a deal in the other currency would be converted one for one.
+      if (btc !== !!bitcoinNetwork(chain)) {
+        held(`chain:${dealId}`, "public payout: ALARM, the deal's currency and its chain do not go together; nothing read or moved, its addresses kept open", { dealId, currency: head.currency ?? null, chain });
+        continue;
+      }
+      let own: Awaited<ReturnType<PublicPayoutDeps['inDealToken']>>;
+      try {
+        own = await deps.inDealToken(head);
+      } catch (e) {
+        if (!(e instanceof CurrencyTokenMissingError)) throw e;
+        held(`token:${dealId}`, 'public payout: the token of a deal cannot be told now (a BTC deal, its rail off); left alone, retried every pass', { dealId, chain, error: e.message });
+        continue;
+      }
+      if (btc && !own) {
+        held(`token:${dealId}`, 'public payout: no token of its own for a BTC deal; left alone, never read in the USD token', { dealId, chain });
+        continue;
+      }
+      const { token, sx, hotWallet: hw } = own ?? usd;
+      const loans = btc ? undefined : deps.loans;
       const partyOf = (k: PublicDealKey): 'SELLER' | 'BUYER' | null =>
         k.buyer_id && k.subject_id === k.buyer_id ? 'BUYER' : k.seller_id && k.subject_id === k.seller_id ? 'SELLER' : null;
       const destinationOf = (party: 'SELLER' | 'BUYER') =>
@@ -311,7 +369,7 @@ export async function publicPayoutsTick(deps: PublicPayoutDeps): Promise<{ queue
       // Answers how many it could not record (the address is then kept open).
       const recordCollected = async (p: (typeof parties)[number]): Promise<number> => {
         let unrecorded = 0;
-        const known = new Set([...await repo.publicCollectRefs(dealId), ...(deps.loans ? await deps.loans.collectRefsRepaid(dealId) : [])]);
+        const known = new Set([...await repo.publicCollectRefs(dealId), ...(loans ? await loans.collectRefsRepaid(dealId) : [])]);
         const fresh = (await hw.collectedFrom(p.address)).filter((t) => !known.has(t.ref) && t.amount > 0n);
         // Already an account's money: never paid a second time.
         const credited = fresh.length ? await repo.dealReturnRefsAmong(fresh.map((t) => t.ref)) : new Set<string>();
@@ -333,10 +391,10 @@ export async function publicPayoutsTick(deps: PublicPayoutDeps): Promise<{ queue
           // A financed deal's buyer repays SettlX first from what comes back (spec §2.6); only the rest is refunded.
           // Never a seller's payout, a back-to-back sale's trader's included.
           let toLoan = 0n;
-          if (p.party === 'BUYER' && deps.loans) {
+          if (p.party === 'BUYER' && loans) {
             let repaid: bigint | 'waiting';
             try {
-              repaid = await deps.loans.repayFromReturn(dealId, t.ref, t.amount, p.address);
+              repaid = await loans.repayFromReturn(dealId, t.ref, t.amount, p.address);
             } catch (e) {
               once(`loan-failed:${dealId}:${t.ref}`, () => log('public payout: repaying the loan from a collection failed; not refunded yet, retried every pass', { dealId, ref: t.ref, error: String(e) }));
               unrecorded++;
@@ -357,7 +415,16 @@ export async function publicPayoutsTick(deps: PublicPayoutDeps): Promise<{ queue
             unrecorded++;
             continue;
           }
-          const ref = await deps.redemption(chain, destination, gross, t.ref);
+          let ref: Redemption | null;
+          try {
+            ref = await deps.redemption(chain, destination, gross, t.ref);
+          } catch (e) {
+            if (!btc) throw e;
+            // Collected, and no miner fee it covers can be quoted any more: it waits in the hot wallet for the next pass.
+            held(`unquoted:${t.ref}`, 'public payout: a BTC collection held in the hot wallet, not queued: its payment cannot be quoted now; retried every pass', { dealId, party: p.party, ref: t.ref, amount: gross.toString(), error: String((e as Error)?.message ?? e) });
+            unrecorded++;
+            continue;
+          }
           if (!ref) {
             once(`norail:${dealId}:${chain}`, () => log('public payout: this deployment has no rail for the deal chain', { dealId, chain }));
             unrecorded++;
@@ -398,6 +465,9 @@ export async function publicPayoutsTick(deps: PublicPayoutDeps): Promise<{ queue
       const unrecorded = new Map<string, number>();
       for (const p of parties) unrecorded.set(p.address, await recordCollected(p));
 
+      const over = cancelled || (onChain !== null && CLOSED_ON_CHAIN.has(onChain));
+      // Read before the balances: a deposit that can no longer be minted now is in the balance read next, or nowhere.
+      const depositsMoving = btc && over ? (await repo.bitcoinMoneyMoving(dealId)).deposits : 0;
       const buyerStillFunding = !(cancelled || (onChain !== null && onChain !== 'Created' && onChain !== 'None'));
       const balances = new Map<string, bigint>();
       for (const p of parties) balances.set(p.address, await sx.tokenBalance(p.address));
@@ -417,17 +487,27 @@ export async function publicPayoutsTick(deps: PublicPayoutDeps): Promise<{ queue
         const p = m.party === 'SELLER' ? seller! : buyer!;
         const receives = await deps.canReceive(m.network, m.destination, m.gross);
         if (receives === null) {
+          if (btc) {
+            held(`unknown:${dealId}:${m.party}`, 'public payout: a BTC payout held on the deal address: no miner fee can be quoted now, or the rail cannot be asked; retried every pass', { dealId, party: m.party, gross: m.gross.toString() });
+            continue;
+          }
           once(`unknown:${dealId}:${m.party}`, () => log('public payout: cannot tell now whether the wallet can receive (or no rail for the chain); retried every pass', { dealId, party: m.party }));
           continue;
         }
         if (!receives) {
           // Left on the deal address, where it is still the party's: retried
-          // every pass, and the deal is marked once for the operators.
+          // every pass, and the deal is marked once for the operators. A BTC
+          // one is said again at a limited rate: the fee it waits on moves.
+          if (btc) {
+            held(`blocked:${dealId}:${m.party}`, 'public payout: a BTC payout held on the deal address: it does not cover the miner fee and the dust limit now, or its wallet can never be paid; retried every pass', { dealId, party: m.party, gross: m.gross.toString() });
+          }
           once(`blocked:${dealId}:${m.party}:${m.destination}`, () => {
             log('public payout: the stamped wallet cannot receive; left on the deal address', { dealId, party: m.party });
             void audited(m.party, 'PUBLIC_PAYOUT_BLOCKED', {
               party: m.party, network: m.network, destination: m.destination, gross: m.gross.toString(),
-              reason: 'the wallet cannot receive on this chain (address, on Stellar the account and its USDC trustline, on Bitcoin an amount under the dust limit)',
+              reason: btc
+                ? 'held, tried again every few seconds: the amount does not cover the Bitcoin miner fee of now and the least the network pays to this type of address, or the wallet cannot be paid on this network'
+                : 'the wallet cannot receive on this chain (address, on Stellar the account and its USDC trustline, on Bitcoin an amount under the dust limit)',
             }).catch(() => {});
           });
           continue;
@@ -436,18 +516,20 @@ export async function publicPayoutsTick(deps: PublicPayoutDeps): Promise<{ queue
           once(`permit:${p.address}`, () => log('public payout: the party has not given the permit to collect from their deal address', { dealId, party: m.party }));
           continue;
         }
-        if (!approved) {
+        if (!approved.has(token)) {
           await hw.ensureIssuerApproval();
-          approved = true;
+          approved.add(token);
         }
         await hw.collect(p.address, m.gross);
         unrecorded.set(p.address, await recordCollected(p));
         balances.set(p.address, await sx.tokenBalance(p.address));
       }
 
-      const over = cancelled || (onChain !== null && CLOSED_ON_CHAIN.has(onChain));
       if (over) {
+        // A BTC payout is PAID at its broadcast, and over once it is confirmed: asked now, this pass's rows included.
+        const payoutsMoving = btc ? (await repo.bitcoinMoneyMoving(dealId)).payouts : 0;
         for (const p of parties) {
+          if (payoutsMoving || (p.party === 'BUYER' && depositsMoving)) continue;
           if (balances.get(p.address) === 0n && !unrecorded.get(p.address)) await repo.closeDealKey(p.key.id);
         }
       }

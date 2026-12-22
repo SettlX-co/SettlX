@@ -25,7 +25,8 @@ export interface BitcoinWithdrawalRows {
  * The payment watch's `recordPayTx`: the version that confirmed is the row's
  * pay_tx (a replacement may be the one). A row that went STUCK while its
  * payment was signed (the runner gave up on a node that kept refusing a
- * broadcast) or that an operator put back to BURNED is PAID once it confirms.
+ * broadcast; HELD, for a public payout) or that an operator put back to BURNED
+ * is PAID once it confirms.
  * A RETURNED row whose payment confirms was paid twice: raised, not changed.
  */
 export function bitcoinPayTxRecorder(rows: BitcoinWithdrawalRows, log: Log, alert: Log = log) {
@@ -39,7 +40,7 @@ export function bitcoinPayTxRecorder(rows: BitcoinWithdrawalRows, log: Log, aler
       if (w.payTx !== txid) await rows.update(w.id, { payTx: txid });
       return;
     }
-    if (w.status === 'STUCK' || w.status === 'BURNED') {
+    if (w.status === 'STUCK' || w.status === 'HELD' || w.status === 'BURNED') {
       await rows.update(w.id, { status: 'PAID', payTx: txid, error: null });
       log(`bitcoin ${w.network}: a ${w.status} withdrawal's payment confirmed: PAID`, { withdrawalId: w.id, txid });
       return;

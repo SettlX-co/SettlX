@@ -43,6 +43,7 @@ import { startMail } from './mail/runtime';
 import { mailConfig } from './mail/sender';
 import { LOGGER_OPTIONS, redactedNotFound } from './log-redact';
 import { errorReply } from './error-reply';
+import { dealDepositRail, pickRail } from './rails/deal-rail';
 import { startRails, availableRails, dealRails, publicPayoutDeps, RAILS_EVERY_MS, runningRails, type Network } from './rails/runtime';
 import { BitcoinAdapter } from './rails/bitcoin/adapter';
 import { bitcoinMapEntry, bitcoinReserveReport, unavailableBitcoinReserve } from './rails/bitcoin/reserve';
@@ -5489,10 +5490,9 @@ function bigintsAsStrings(v: unknown) {
 
 const DEVNET_CHAIN_ID = 90210n;
 
-/** Which rail a request names, among `have` (the USD rails, or a deal's own: dealRails); the first of them when it names none. */
-function railNetwork(asked: unknown, have: Network[] = availableRails()): Network | null {
-  if (asked === undefined || asked === null || asked === '') return have[0] ?? null;
-  return have.includes(asked as Network) ? (asked as Network) : null;
+/** Which USD rail a request names (accounts, loans, secure withdrawals): a deal's deposit picks among its own currency's (rails/deal-rail.ts). */
+function railNetwork(asked: unknown): Network | null {
+  return pickRail(asked, availableRails());
 }
 
 /**
@@ -5628,15 +5628,11 @@ app.post('/v1/deals/:id/securex/deposits', { preHandler: requireAuth }, async (r
   if (deal.rail === 'FIAT') return reply.code(409).send({ error: 'this deal is paid by bank wire: its page shows the wire', code: 'DEPOSIT_WRONG_CHAIN' });
   if (refusePublicFunding(reply, deal)) return;
   // A public deal is funded on its own chain: that is the default, and any other is refused.
-  const askedNetwork = (req.body as any)?.network;
-  const noneAsked = askedNetwork === undefined || askedNetwork === null || askedNetwork === '';
-  const wanted = deal.privacy === 'PUBLIC' && noneAsked ? deal.chain : askedNetwork;
-  if (depositChainRefused(deal, String(wanted ?? ''))) {
-    return reply.code(409).send({ error: `this deal is funded on ${deal.chain} only`, code: 'DEPOSIT_WRONG_CHAIN' });
-  }
+  const rail = dealDepositRail(deal, (req.body as any)?.network);
+  if ('code' in rail && rail.code === 'DEPOSIT_WRONG_CHAIN') return reply.code(409).send(rail);
   if (!(await screenBeforeFunding(reply, deal))) return;
-  const network = railNetwork(wanted, dealRails(deal));
-  if (!network) return reply.code(409).send({ error: 'deposits are not available on this deployment', code: 'RAIL_UNAVAILABLE' });
+  if ('code' in rail) return reply.code(409).send(rail);
+  const { network } = rail;
   const pos = await fundingPosition(deal);
   if (!pos.buyer) return reply.code(409).send({ error: 'register your key for this deal first', code: 'DEAL_KEY_REQUIRED' });
   if (pos.shortfall === 0n) return reply.code(409).send({ error: 'your deal address already holds what the deal needs' });

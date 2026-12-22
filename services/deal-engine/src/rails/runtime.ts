@@ -16,10 +16,11 @@ import { payDueSuppliers, withTimeout } from '../b2b/supplier-pay';
 import { liveSupplierPayDeps, liveUnrecordedDeps } from '../b2b/supplier-pay-live';
 import { RELEASE_READ_TIMEOUT_MS, unrecordedReleases, watchUnrecordedReleases } from '../b2b/unrecorded';
 import { settleClosedDealTopUps } from '../securex/top-up-reconcile';
-import { canCollect, collect, collectedFrom, ensureIssuerApproval, hotWallet, hotWalletFor } from '../accounts/hot-wallet';
+import { canCollect, collect, collectedFrom, ensureIssuerApproval, hotWallet, hotWalletFor, type HotWallet } from '../accounts/hot-wallet';
 import { keyAddress } from '../securex/seats';
 import {
-  isPublicPurpose, publicPayoutNonce, publicPayoutsTick, publicRedemptionSeed, publicWalletReceives, type PublicPayoutDeps,
+  isPublicPurpose, publicPayoutNonce, publicPayoutsTick, publicRedemptionSeed, publicWalletReceives,
+  type PayoutHotWallet, type PublicPayoutDeps,
 } from './public-payouts';
 import { forgetDeal } from '../accounts/ledger';
 import { loanDeliveredTo, LoanReturnWaitingError, repayFromPublicReturn } from '../loans/repay';
@@ -30,7 +31,7 @@ import { fiatTick } from '../fiat/runtime';
 import { chainDealId } from '../securex/actions';
 import { NONCE } from '../securex/nonces';
 import { platformSign } from '../securex/seats';
-import { dealPqLive } from '../securex/runtime';
+import { dealPqLive, dealToken } from '../securex/runtime';
 import { PERMANENT_PAYOUT_ERROR, runWithdrawals, type WithdrawalDeps, type WithdrawalRow, type WithdrawalStatus } from './withdrawals';
 import { stellarOriginId } from './fees';
 import {
@@ -53,6 +54,23 @@ import { Alarms } from './bitcoin/alarms';
 /** The BTC mirror tokens read on chain as carrying the mBTC decimals (checked once per process), and the alarm's rate limit. */
 const mbtcChecked = new Set<string>();
 const mbtcAlarms = new Alarms();
+
+/** The relay in the recorded BTC mirror, once it is read carrying the mBTC decimals (once per process and token); a throw until then. */
+async function mbtcClient(sx: Sx, token: string, alert: (msg: string) => void = () => {}): Promise<Sx> {
+  const mbtc = sx.withToken(token);
+  const key = token.toLowerCase();
+  if (!mbtcChecked.has(key)) {
+    const decimals = await mbtc.tokenDecimals();
+    if (decimals !== BTC_MIRROR_DECIMALS) {
+      if (mbtcAlarms.should(`decimals:${key}`)) {
+        alert(`${BTC_MIRROR_TOKEN_ENV} ${token} carries ${decimals} decimals, not ${BTC_MIRROR_DECIMALS}: it is not the mBTC mirror`);
+      }
+      throw new Error('the recorded BTC mirror is not mBTC');
+    }
+    mbtcChecked.add(key);
+  }
+  return mbtc;
+}
 
 export type { Network };
 
@@ -371,18 +389,30 @@ export async function eraseTick(repo: DealRepository, sx: Sx, log: Log) {
   if (p.erased) log('purchase erase pass', p);
 }
 
-/** The public payout pass (rails/public-payouts.ts), wired to the live hot wallet, SecureX and rails. */
-export function publicPayoutDeps(repo: DealRepository, sx: Sx, log: Log): PublicPayoutDeps {
+/**
+ * The public payout pass (rails/public-payouts.ts), wired to the live hot wallet, SecureX and rails: in the USD mirror,
+ * and for a deal in BTC in the mBTC one (inDealToken), the hot wallet's same key and nonce counter in both.
+ */
+export function publicPayoutDeps(repo: DealRepository, sx: Sx, log: Log, alert: Log = log): PublicPayoutDeps {
   const hw = hotWallet();
+  const chainIn = (client: Sx) => ({ tokenBalance: (a: string) => client.tokenBalance(a), readDeal: (id: string) => client.readDeal(id) });
+  const walletIn = (h: HotWallet): PayoutHotWallet => ({
+    address: h.address,
+    ensureIssuerApproval: () => ensureIssuerApproval(h, process.env.SECUREX_ISSUER!),
+    canCollect: (owner) => canCollect(h, owner),
+    collect: (from, amount) => collect(h, from, amount),
+    collectedFrom: (from) => collectedFrom(h, from),
+  });
   return {
     repo,
-    sx: { tokenBalance: (a) => sx.tokenBalance(a), readDeal: (id) => sx.readDeal(id) },
-    hotWallet: hw && {
-      address: hw.address,
-      ensureIssuerApproval: () => ensureIssuerApproval(hw, process.env.SECUREX_ISSUER!),
-      canCollect: (owner) => canCollect(hw, owner),
-      collect: (from, amount) => collect(hw, from, amount),
-      collectedFrom: (from) => collectedFrom(hw, from),
+    sx: chainIn(sx),
+    hotWallet: hw && walletIn(hw),
+    inDealToken: async (deal) => {
+      const token = await dealToken(repo, deal);
+      if (!token) return null;
+      if (!hw) throw new Error('this deployment has no hot wallet');
+      // Nothing is collected in a token the Bitcoin pass would refuse to burn.
+      return { token, sx: chainIn(await mbtcClient(sx, token, alert)), hotWallet: walletIn(hotWalletFor(hw, token)) };
     },
     addressOf: (jwk) => keyAddress(jwk as any),
     canReceive: publicReceives,
@@ -410,6 +440,7 @@ export function publicPayoutDeps(repo: DealRepository, sx: Sx, log: Log): Public
       collectRefsRepaid: (dealId) => collectRefsRepaid(dealId),
     },
     log,
+    alert,
   };
 }
 
@@ -448,19 +479,8 @@ export async function railsTick(repo: DealRepository, log: Log, bitcoin: Bitcoin
     const net = bitcoin.cfg.network;
     try {
       // Minted in mBTC, never through the default client (the deployment's USD mirror): D1, BTC stays BTC.
-      const mbtc = sx.withToken(bitcoin.mirrorToken);
       // The recorded mirror must carry the mBTC decimals (read on chain through the same relay); until it does, no pass.
-      const token = bitcoin.mirrorToken.toLowerCase();
-      if (!mbtcChecked.has(token)) {
-        const decimals = await mbtc.tokenDecimals();
-        if (decimals !== BTC_MIRROR_DECIMALS) {
-          if (mbtcAlarms.should(`decimals:${token}`)) {
-            alert(`bitcoin ${net}: ${BTC_MIRROR_TOKEN_ENV} ${bitcoin.mirrorToken} carries ${decimals} decimals, not ${BTC_MIRROR_DECIMALS}: it is not the mBTC mirror; the Bitcoin pass does not run`);
-          }
-          throw new Error('the recorded BTC mirror is not mBTC');
-        }
-        mbtcChecked.add(token);
-      }
+      const mbtc = await mbtcClient(sx, bitcoin.mirrorToken, (m) => alert(`bitcoin ${net}: ${m}; the Bitcoin pass does not run`));
       const r = await bitcoinTick(repo, mbtc, bitcoin.cfg, log, alert, { payouts: bitcoinPayouts(repo, sx, bitcoin, log, alert) });
       const d = r.deposits;
       const p = r.payouts as BitcoinPayoutsResult | undefined;
@@ -492,8 +512,8 @@ export async function railsTick(repo: DealRepository, log: Log, bitcoin: Bitcoin
     await accountsTick(repo, decimals, log, (dealId) => settleClosedDealTopUps(repo, dealId, (m, d) => log(m, d)));
   } catch (e) { log('accounts pass failed', String(e)); }
   // Public deals: what they released or returned goes to the parties' own
-  // wallets on the deal's chain, queued for the payer above (next pass).
-  try { await publicPayoutsTick(publicPayoutDeps(repo, sx, log)); } catch (e) { log('public payouts pass failed', String(e)); }
+  // wallets on the deal's chain, queued for the payer above (next pass). A BTC deal's in mBTC, for the Bitcoin payer.
+  try { await publicPayoutsTick(publicPayoutDeps(repo, sx, log, alert)); } catch (e) { log('public payouts pass failed', String(e)); }
   // Deal loans: overdue loans (hourly), loans their deal left behind or whose transfer never landed, deposits minted
   // to the lender wallet, repayments moved from the hot wallet to it.
   try { await loansTick(liveLoansTickDeps(repo, log)); } catch (e) { log('loans pass failed', String(e)); }

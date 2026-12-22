@@ -243,8 +243,8 @@ describe('recordPayTx: the version that confirmed, on its withdrawal row', () =>
     return r;
   };
 
-  it('moves a row that went STUCK while its payment was signed, or was put back to BURNED, to PAID', async () => {
-    for (const status of ['STUCK', 'BURNED']) {
+  it('moves a row that went STUCK (HELD, a public payout) while its payment was signed, or was put back to BURNED, to PAID', async () => {
+    for (const status of ['STUCK', 'HELD', 'BURNED']) {
       const r = rows(status);
       await bitcoinPayTxRecorder(r, () => undefined)('0xref', 'tx-confirmed');
       expect(r.rows.get('w-1')).toMatchObject({ status: 'PAID', payTx: 'tx-confirmed', error: null });
