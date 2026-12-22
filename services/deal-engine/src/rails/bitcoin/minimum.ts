@@ -85,3 +85,39 @@ function enoughPrice(feeBps: number, least: bigint): bigint {
   const share = BigInt(BUFFER_BPS - feeBps);
   return ((least + 1n) * 10_000n + share - 1n) / share;
 }
+
+/**
+ * What is asked again when the seller accepts a BTC deal, on one quote taken now (a miner fee can rise after the deal was
+ * created): its smallest tranche to the seller's wallet, then all it can owe the buyer: the smallest refund, and what is
+ * left of the guaranty fund, with the code and the figures of the creation (refundsTooSmall).
+ */
+export async function acceptTooSmall(
+  deal: { totalAmount: string; feeBps: number; buyerRefundWallet: string | null }, smallest: { tranche: bigint; refund: bigint },
+  sellerWallet: string, minimum: (address: string) => Promise<BitcoinMinimum>,
+): Promise<{ status: number; code: string; error: string } | null> {
+  const toSeller = await payoutTooSmall(smallest.tranche, 'TRANCHE', () => minimum(sellerWallet));
+  if (toSeller) return toSeller;
+  // The buyer's wallet may be of a type that takes more.
+  const buyerWallet = deal.buyerRefundWallet;
+  if (!buyerWallet) return null;
+  return await payoutTooSmall(smallest.refund, 'REFUND', () => minimum(buyerWallet)) ?? refundsTooSmall(deal, () => minimum(buyerWallet));
+}
+
+/**
+ * Why a deposit of `want` that does not complete the funding is refused, or null: were the deal cancelled then, what the
+ * buyer has paid in must be payable back to them. Only what is credited counts (`balance`): an open deposit may never be
+ * paid. When those already open (`onItsWay`) would make this one enough, the refusal says so, since it clears by itself.
+ */
+export async function partDepositTooSmall(
+  p: { balance: bigint; onItsWay: bigint; want: bigint; toFund: bigint }, minimum: () => Promise<BitcoinMinimum>,
+): Promise<{ status: number; code: string; error: string } | null> {
+  if (p.balance + p.want >= p.toFund) return null;
+  const refusal = await payoutTooSmall(p.balance + p.want, 'DEPOSIT', minimum);
+  if (refusal?.code !== 'BTC_AMOUNT_TOO_SMALL' || p.onItsWay <= 0n) return refusal;
+  const then = p.balance + p.onItsWay + p.want;
+  if (then < p.toFund && await payoutTooSmall(then, 'DEPOSIT', minimum)) return refusal;
+  return {
+    ...refusal,
+    error: `${refusal.error}. Deposits already open bring ${btc(p.onItsWay)} more and are not credited yet: this amount can be brought once they are`,
+  };
+}

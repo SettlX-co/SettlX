@@ -1108,8 +1108,9 @@ its own token.
 - *Amounts that can be paid.* The escrow takes the platform fee out of the guaranty fund and
   returns the rest to the buyer at the end, so at creation the rest must be zero or enough
   for Bitcoin to carry to their wallet (`refundsTooSmall`); at acceptance so must the
-  smallest tranche, and the smallest refund; and a deposit that does not complete the
-  funding must be worth returning. All are `409 BTC_AMOUNT_TOO_SMALL` with the figures.
+  smallest tranche and the smallest refund, and the rest of the fund again, since a miner
+  fee can rise in between (`acceptTooSmall`); and a deposit that does not complete the
+  funding must be worth returning (`partDepositTooSmall`). All are `409 BTC_AMOUNT_TOO_SMALL` with the figures.
   Nothing else takes from the fund: inspections and top-ups refuse a BTC deal, as loans and
   back-to-back do (`CURRENCY_NOT_SUPPORTED`).
 - *Closed late.* A row is `PAID` at its broadcast, so a BTC deal's addresses close only once
