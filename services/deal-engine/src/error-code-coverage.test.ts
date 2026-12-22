@@ -55,6 +55,12 @@ const MESSAGE_IS_ENOUGH: Record<string, string> = {
   CURRENCY_CHAIN_MISMATCH:
     'A 409 when a deal is created in BTC on a USD chain, or in USD on Bitcoin. The app offers only the chains the engine '
     + 'lists for USD, so only a client of the API sends one; the sentence says which chain the currency does not go with.',
+  CURRENCY_TOKEN_MISSING:
+    'A 409 on any step of a deal whose mirror token cannot be resolved here (its rail is off, or its currency has no '
+    + 'token). Nothing was done; the sentence says which currency, and only SettlX can put the rail back.',
+  BTC_AMOUNT_TOO_SMALL:
+    'A 409 when a BTC deal is created or accepted with a payment under what Bitcoin can carry to that wallet now. The '
+    + 'sentence gives the amount, the least it must be and what makes it up; the remedy is another amount.',
   VAULT_SHARE_NOT_PQ:
     'A 400 when a vault arrives with a recovery share not sealed with ML-KEM-768. The current app always seals, '
     + 'so only a stale cached bundle sends one; the sentence says to reload, which is the whole remedy.',
@@ -89,7 +95,7 @@ const LITERAL_CODE_SOURCES = [
   join(__dirname, 'b2b', 'refusals.ts'), join(__dirname, 'b2b', 'routes.ts'), join(__dirname, 'loans', 'funding-gate.ts'),
   join(__dirname, 'loans', 'routes.ts'), join(__dirname, 'loans', 'refusals.ts'), join(__dirname, 'loans', 'interest.ts'),
   join(__dirname, 'loans', 'store.ts'), join(__dirname, 'counterparties', 'invites.ts'),
-  join(__dirname, 'counterparties', 'routes.ts'),
+  join(__dirname, 'counterparties', 'routes.ts'), join(__dirname, 'error-reply.ts'), join(__dirname, 'rails', 'bitcoin', 'minimum.ts'),
 ];
 const MODES = join(__dirname, 'modes.ts');
 

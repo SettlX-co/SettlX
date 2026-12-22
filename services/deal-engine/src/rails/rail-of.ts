@@ -1,10 +1,11 @@
-import { BITCOIN_NETWORKS, BTC, EVM_CHAINS, type EvmNetwork, type TokenUnits } from '@settlx/shared';
+import { BITCOIN_NETWORKS, EVM_CHAINS, type EvmNetwork, type TokenUnits } from '@settlx/shared';
 import { stellarRail, type StellarRail } from './stellar';
 import { evmRail, type EvmRail } from './evm';
 import { EvmAdapter } from './evm-adapter';
 import { STELLAR_BLOCK_SECONDS, StellarAdapter } from './stellar-adapter';
 import { BitcoinAdapter, currentBitcoinRuntime } from './bitcoin/adapter';
-import { availableRailAdapters, configuredRail, knownRail, railAdaptersOf, railFor, registerRail, type Network, type RailDescription } from './rail';
+import type { BitcoinMinimum } from './bitcoin/minimum';
+import { availableRailAdapters, configuredRail, knownRail, railFor, registerRail, type Network, type RailDescription } from './rail';
 
 export { availableRailAdapters, configuredRail, knownRail, railAdaptersOf, railCurrency, railFor, registerRail } from './rail';
 export type { KnownNetwork, Network, RailAdapter, RailDescription, RailKind } from './rail';
@@ -77,16 +78,23 @@ function bitcoinRail(network: string): BitcoinAdapter | null {
   return a instanceof BitcoinAdapter ? a : null;
 }
 
-/** The mBTC mirror of the Bitcoin rail this deployment runs (SECUREX_BTC_TOKEN, bitcoin/mirror.ts recordedBtcMirror); null while none runs. */
-export function runningBtcMirror(): string | null {
-  return railAdaptersOf(BTC.code)[0]?.mirrorToken?.() ?? null;
+/** The mBTC mirror (SECUREX_BTC_TOKEN, bitcoin/mirror.ts recordedBtcMirror) of the Bitcoin rail of `network`; null while that rail does not run here. */
+export function btcMirrorOn(network: string | null): string | null {
+  return network ? bitcoinRail(network)?.mirrorToken() ?? null : null;
 }
 
 /** Why a wallet stamped on a deal can never be paid on a Bitcoin network (BitcoinAdapter.destinationRefusal); throws with no such rail here. */
-export async function bitcoinWalletRefusal(network: string, address: string, gross?: bigint): Promise<string | null> {
+export async function bitcoinWalletRefusal(network: string, address: string): Promise<string | null> {
   const rail = bitcoinRail(network);
   if (!rail) throw new Error(`this deployment has no ${network} rail`);
-  return rail.destinationRefusal(address, gross);
+  return rail.destinationRefusal(address);
+}
+
+/** The least a payout to `address` can be on a Bitcoin network now (BitcoinAdapter.minimumPayout); throws with no such rail here, or no quote. */
+export async function bitcoinMinimumOn(network: string, address: string): Promise<BitcoinMinimum> {
+  const rail = bitcoinRail(network);
+  if (!rail) throw new Error(`this deployment has no ${network} rail`);
+  return rail.minimumPayout(address);
 }
 
 /** What publicWalletReceives asks of a Bitcoin network, for a payout of `gross`; null for any other network, or with no such rail here. */

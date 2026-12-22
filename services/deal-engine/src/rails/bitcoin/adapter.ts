@@ -8,6 +8,7 @@ import { verifiedChain, type BitcoinChain, type VerifiedChain } from './deposits
 import { Esplora } from './esplora';
 import { openBitcoinDeposit, type DepositAddressStore } from './open-deposit';
 import { withdrawNet } from '../fees';
+import { bitcoinMinimumPayout, type BitcoinMinimum } from './minimum';
 import { treasuryAddress } from './sweep';
 import {
   bitcoinDestinationError, bitcoinOrigin, bitcoinPermanentPayoutError, bitcoinTreasuryAvailableSats, bitcoinWithdrawalSplit,
@@ -220,6 +221,11 @@ export class BitcoinAdapter implements RailAdapter {
     const bad = this.validateDestination(destination);
     if (bad) return bad;
     return this.ownRefusal(destination, gross === undefined ? dustLimitSats(this.network, destination) : withdrawNet(gross) * SATS_PER_MIRROR_UNIT);
+  }
+
+  /** The least a payout to `destination` can be now (minimum.ts); a throw while no miner fee can be quoted. */
+  async minimumPayout(destination: string): Promise<BitcoinMinimum> {
+    return bitcoinMinimumPayout(this.network, destination, await quoteMinerFee(this.cfg(), destination, 0n, { chain: await this.chain() }));
   }
 
   /**

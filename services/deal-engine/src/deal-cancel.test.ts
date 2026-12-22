@@ -1,4 +1,5 @@
-import { cancelActor, cancelRefusal, finaliseUnderWay, fundingClaimRefusal } from './deal-cancel';
+import { cancelActor, cancelRefusal, finaliseUnderWay, fundingClaimRefusal, permitBeforeCancel } from './deal-cancel';
+import { CurrencyTokenMissingError } from './fiat/banks';
 
 const buyer = { role: 'CUSTOMER', userId: 'u-buyer' };
 const seller = { role: 'CUSTOMER', userId: 'u-seller' };
@@ -87,5 +88,23 @@ describe('fundingClaimRefusal: who may start funding a deal', () => {
     expect(fundingClaimRefusal({ state: 'ACTIVE', context: {} })).toContain('ACCEPTED');
     expect(fundingClaimRefusal({ state: 'ACCEPTED', context: { escrowFunded: true } })).toContain('funded');
     expect(fundingClaimRefusal({ state: 'ACCEPTED', context: { fundingClaimed: true } })).toContain('already being funded');
+  });
+});
+
+describe("the buyer's permit on a cancel, when the deal's token cannot be resolved", () => {
+  const missing = async (): Promise<boolean> => { throw new CurrencyTokenMissingError('BTC'); };
+  it('is asked as before while the token resolves: its answer stands, and no deposit is looked for', async () => {
+    const holds = jest.fn(async () => true);
+    expect(await permitBeforeCancel(async () => true, holds)).toBe(true);
+    expect(await permitBeforeCancel(async () => false, holds)).toBe(false);
+    expect(holds).not.toHaveBeenCalled();
+  });
+  it('is not asked of a deal nothing was paid into: the buyer may leave it', async () => {
+    expect(await permitBeforeCancel(missing, async () => false)).toBe(true);
+  });
+  it('stays asked once money came in, which only the permit gives back; and no other failure is passed over', async () => {
+    await expect(permitBeforeCancel(missing, async () => true)).rejects.toBeInstanceOf(CurrencyTokenMissingError);
+    await expect(permitBeforeCancel(async () => { throw new Error('rpc down'); }, async () => false)).rejects.toThrow('rpc down');
+    await expect(permitBeforeCancel(missing, async () => { throw new Error('db down'); })).rejects.toThrow('db down');
   });
 });

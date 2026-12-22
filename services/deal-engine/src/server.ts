@@ -6,7 +6,7 @@ import { isPublicPurpose, publicWalletReceives } from './rails/public-payouts';
 import { buyerStillFunding as stillFunding, dealDepositProgressRefusal, heldReasonOf, isWaitingForWallet, splitStuckAndHeld } from './rails/public-views';
 import { dealKeyLocked, dealKeyRegistrationRefusal, dealPqRegistrationRefusal } from './deal-key-registration';
 import { checkHybridSettings, pqVerifierSetting } from './securex/pq-deal';
-import { cancelActor, cancelRefusal, finaliseUnderWay } from './deal-cancel';
+import { cancelActor, cancelRefusal, finaliseUnderWay, permitBeforeCancel } from './deal-cancel';
 import { recordMilestoneReleased, type MilestoneReleasedDeps } from './milestone-released';
 import {
   hotWallet, hotWalletFor, hotBalance, ensureIssuerApproval, canCollect, collectedFrom, returnPermitPayload, applyReturnPermit,
@@ -42,17 +42,19 @@ import { startCompliance, readCompliance, complianceAccessLog, complianceEnabled
 import { startMail } from './mail/runtime';
 import { mailConfig } from './mail/sender';
 import { LOGGER_OPTIONS, redactedNotFound } from './log-redact';
+import { errorReply } from './error-reply';
 import { startRails, availableRails, dealRails, publicPayoutDeps, RAILS_EVERY_MS, runningRails, type Network } from './rails/runtime';
 import { BitcoinAdapter } from './rails/bitcoin/adapter';
 import { bitcoinMapEntry, bitcoinReserveReport, unavailableBitcoinReserve } from './rails/bitcoin/reserve';
 import { bitcoinPaymentRequest } from './rails/bitcoin/fees';
+import { payoutTooSmall } from './rails/bitcoin/minimum';
 import { reservesView } from './rails/reserves/view';
 import { bitcoinPaymentStore, bitcoinSweepStore } from './rails/bitcoin/store';
 import { BITCOIN_PASS_LOCK_NAMESPACE, bitcoinAlarms } from './rails/bitcoin/tick';
 import {
   abandonConflictedAsOperator, abandonSweepAsOperator, abandonUnsignedAsOperator, type BitcoinOperatorDeps,
 } from './rails/bitcoin/operator';
-import { bitcoinReceives, bitcoinWalletRefusal, blockSecondsOf, hotBalanceOf, knownRail, maxPerWithdrawalOf, originOf, railBackingOf, railFor, railUnitsOf } from './rails/rail-of';
+import { bitcoinMinimumOn, bitcoinReceives, bitcoinWalletRefusal, blockSecondsOf, hotBalanceOf, knownRail, maxPerWithdrawalOf, originOf, railBackingOf, railFor, railUnitsOf } from './rails/rail-of';
 import { depositQuote, withdrawalAmounts, type DepositWant, type OpenedDeposit, type Redemption } from './rails/rail';
 import { reserveDrivers, reservePolicy, reserveReport, reservesPass, sumByMovable, vaultHoldings, withPassLock } from './rails/reserves';
 import { checkEvmTokens, checkMirrorDecimals, depositWallet, devnetMintTo, evmRail, evmRails, recentLogs, tokenUnitsOf } from './rails/evm';
@@ -184,6 +186,8 @@ const app = Fastify({
   ...(TRUST_PROXY_HOPS > 0 ? { trustProxy: TRUST_PROXY_HOPS } : {}),
 });
 app.setNotFoundHandler(redactedNotFound);
+// A deal whose token cannot be resolved says so; every other error is Fastify's own reply (error-reply.ts).
+app.setErrorHandler(errorReply);
 
 // Cross-site deployments (frontend and API on different registrable domains, e.g.
 // Vercel + a bare API host) need sameSite:'none'+secure — which only works over HTTPS.
@@ -1630,12 +1634,14 @@ app.post('/v1/deals', { schema: createDealSchema, preHandler: requireAuth }, asy
     return reply.code(409).send({ error: checked.refusal.message, code: checked.refusal.code });
   }
   const btcDeal = isBtcDeal(checked.stamp);
-  // A Stellar refund wallet must exist and trust USDC, a Bitcoin one must not be SettlX's own nor too small a payee for
-  // the price, or no refund can ever reach it.
-  if (checked.stamp.chain && checked.stamp.buyerRefundWallet && await refuseWalletCannotReceive(
-    reply, checked.stamp.chain, checked.stamp.buyerRefundWallet,
-    btcDeal ? displayToBase(String(b.totalAmount), BTC.mirrorDecimals) : undefined,
-  )) return;
+  // A Stellar refund wallet must exist and trust USDC, a Bitcoin one must not be SettlX's own, or no refund can ever
+  // reach it; and a price in BTC must be one Bitcoin can pay back to it.
+  if (checked.stamp.chain && checked.stamp.buyerRefundWallet) {
+    if (await refuseWalletCannotReceive(reply, checked.stamp.chain, checked.stamp.buyerRefundWallet)) return;
+    if (btcDeal && await refuseTooSmall(
+      reply, checked.stamp.chain, checked.stamp.buyerRefundWallet, displayToBase(String(b.totalAmount), BTC.mirrorDecimals), 'PRICE',
+    )) return;
+  }
   // A fiat deal is stamped with the bank holding its currency now, and is in
   // that currency from end to end (the deal page names EUR, not USDC).
   const fiatCcy = checked.stamp.rail === 'FIAT' ? await repo.fiatCurrency(checked.stamp.currency!) : null;
@@ -2627,11 +2633,12 @@ app.post('/v1/deals/:id/accept', { preHandler: requireAuth }, async (req, reply)
     sellerPayoutWallet: typeof body.sellerPayoutWallet === 'string' ? body.sellerPayoutWallet.trim() : undefined,
   });
   if (!accepted.ok) return reply.code(409).send({ error: accepted.refusal.message, code: accepted.refusal.code });
-  // A Stellar payout wallet must exist and trust USDC, a Bitcoin one must take the smallest tranche, or nothing can ever
-  // be paid to it.
-  if (deal.chain && accepted.stamp.sellerPayoutWallet && await refuseWalletCannotReceive(
-    reply, deal.chain, accepted.stamp.sellerPayoutWallet, isBtcDeal(deal) ? await smallestTranche(deal) : undefined,
-  )) return;
+  // A Stellar payout wallet must exist and trust USDC, a Bitcoin one must not be SettlX's own, or nothing can ever be
+  // paid to it; and every tranche of a BTC deal must be one Bitcoin can carry there, its miner fee counted.
+  if (deal.chain && accepted.stamp.sellerPayoutWallet) {
+    if (await refuseWalletCannotReceive(reply, deal.chain, accepted.stamp.sellerPayoutWallet)) return;
+    if (isBtcDeal(deal) && await refuseTooSmall(reply, deal.chain, accepted.stamp.sellerPayoutWallet, await smallestTranche(deal), 'TRANCHE')) return;
+  }
   // On SecureX, accepting IS the seller's signature on activation: the
   // escrow activates on buyer and seller alone, and this is the seller's
   // moment to give theirs. Accepting moves no money: funding comes at
@@ -2735,10 +2742,14 @@ app.post('/v1/deals/:id/cancel', { preHandler: requireAuth }, async (req, reply)
   // A public deal refunds the buyer's deal address on to their refund wallet
   // (crypto) or, by a wire order, their refund bank account (fiat): the hot
   // wallet must be allowed to collect from it. Only the buyer can sign that;
-  // an operator's cancel leaves it to the buyer to give it.
-  if (actor === 'BUYER' && deal!.privacy === 'PUBLIC' && chainOf(deal!) === 'securex' && hotWallet()
-    && await dealKeyAddress(u.userId, id)
-    && !(await gatePartyPermit(reply, deal, u.userId, 'BUYER', ((req.body as any) ?? {}).refundPermit))) return;
+  // an operator's cancel leaves it to the buyer to give it. Not asked while the
+  // deal's token cannot be resolved and nothing was paid in (permitBeforeCancel).
+  const buyerAddress = actor === 'BUYER' && deal!.privacy === 'PUBLIC' && chainOf(deal!) === 'securex' && hotWallet()
+    ? await dealKeyAddress(u.userId, id) : null;
+  if (buyerAddress && !(await permitBeforeCancel(
+    () => gatePartyPermit(reply, deal, u.userId, 'BUYER', ((req.body as any) ?? {}).refundPermit),
+    async () => await repo.addressHasCreditedDeposit(buyerAddress) || (await repo.arrivalsForDeal(id)).length > 0,
+  ))) return;
   try { await repo.cancelDeal(id, actor === 'BUYER' ? 'buyer' : 'settlx'); }
   catch (e: any) {
     if (String(e?.message) === 'DEAL_NOT_CANCELLABLE') {
@@ -2794,13 +2805,12 @@ async function smallestTranche(deal: any): Promise<bigint> {
 /**
  * A refund or payout wallet that cannot be paid on its chain: 409
  * WALLET_CANNOT_RECEIVE. Horizon (or our Bitcoin rail) failing to answer is
- * not the wallet's fault: 503 RAIL_UNAVAILABLE. `payout` is the least the
- * wallet would be paid, in mirror units: on Bitcoin an output under the dust
- * limit cannot be sent. Returns true when it has answered.
+ * not the wallet's fault: 503 RAIL_UNAVAILABLE. Returns true when it has
+ * answered.
  */
-async function refuseWalletCannotReceive(reply: any, chain: string, wallet: string, payout?: bigint): Promise<boolean> {
+async function refuseWalletCannotReceive(reply: any, chain: string, wallet: string): Promise<boolean> {
   let cannot;
-  try { cannot = await walletReceives(chain, wallet, stellarTrusts, (address) => bitcoinWalletRefusal(chain, address, payout)); }
+  try { cannot = await walletReceives(chain, wallet, stellarTrusts, (address) => bitcoinWalletRefusal(chain, address)); }
   catch (e: any) {
     reply.log?.warn?.({ err: e?.message, chain }, 'could not check that a wallet can receive');
     reply.code(503).send({
@@ -2813,6 +2823,14 @@ async function refuseWalletCannotReceive(reply: any, chain: string, wallet: stri
   }
   if (!cannot) return false;
   reply.code(409).send({ error: cannot.message, code: cannot.code });
+  return true;
+}
+
+/** A payment of a BTC deal Bitcoin could not carry to `wallet` (rails/bitcoin/minimum.ts). Returns true when it has answered. */
+async function refuseTooSmall(reply: any, chain: string, wallet: string, amount: bigint, what: 'PRICE' | 'TRANCHE'): Promise<boolean> {
+  const refusal = await payoutTooSmall(amount, what, () => bitcoinMinimumOn(chain, wallet));
+  if (!refusal) return false;
+  reply.code(refusal.status).send({ error: refusal.error, code: refusal.code });
   return true;
 }
 

@@ -5,7 +5,7 @@ import { credit, debit, entryAmount, entryTransfer, recordEntryTransfer, type Le
 import { securex } from '../securex.service';
 import type { DealRepository } from '../deal.repository';
 import { dealTokenOf } from '../fiat/banks';
-import { runningBtcMirror } from '../rails/rail-of';
+import { btcMirrorOn } from '../rails/rail-of';
 import { fundDealFromAccount } from '../accounts/deal-fund';
 import { disburseLoan, loanStillToPayIn } from '../loans/disburse';
 import { liveDisburseDeps } from '../loans/live';
@@ -63,9 +63,9 @@ export async function securexEnv(token?: string | null): Promise<SecurexEnv> {
 
 /** A deal's mirror token: null for a crypto deal in USD (the USDC mirror), mBTC for a BTC one, its currency's token for a fiat one. */
 export async function dealToken(
-  repo: DealRepository, deal: { rail?: string | null; currency?: string | null; privacy?: string | null },
+  repo: DealRepository, deal: { rail?: string | null; currency?: string | null; privacy?: string | null; chain?: string | null },
 ): Promise<string | null> {
-  return dealTokenOf(deal, async (c) => (await repo.fiatCurrency(c))?.token ?? null, runningBtcMirror);
+  return dealTokenOf(deal, async (c) => (await repo.fiatCurrency(c))?.token ?? null, btcMirrorOn);
 }
 
 export function dealKeyLookup(repo: DealRepository) {

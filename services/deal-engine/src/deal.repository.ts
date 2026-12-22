@@ -5,7 +5,7 @@ import type { PurchaseLine } from './b2b/purchase';
 import { purchaseCancelRefusal, saleAcceptRefusal, type SupplierChannel } from './b2b/lifecycle';
 import type { SupplierPayContext } from './b2b/supplier-pay';
 import { moneyAuditTarget } from './b2b/view';
-import { transition, DealState, DealEvent, DealContext } from '@settlx/shared';
+import { BTC, bitcoinNetwork, transition, DealState, DealEvent, DealContext } from '@settlx/shared';
 import { computeHash } from './audit';
 import { keys, tokenDigest, blindIndex, sealRow, openRow, openRows, setDealSecrets, encryptField, decryptField, type DealSecrets } from './crypto';
 import { deleteBlob } from './blob-store';
@@ -568,11 +568,13 @@ export class DealRepository {
   // pair are actually set (real durations, never a fabricated/default one).
   // ---------------------------------------------------------------------
 
+  /** Deals by state. `totalAmount` leaves out the deals in BTC, summed apart in `btcTotalAmount`: BTC is never counted as dollars. */
   async kpiDealVolume() {
     const byState = await db.select({
       state: schema.deals.state,
       count: sql<number>`count(*)::int`,
-      totalAmount: sql<string>`coalesce(sum(${schema.deals.totalAmount}), 0)::text`,
+      totalAmount: sql<string>`coalesce(sum(${schema.deals.totalAmount}) filter (where ${schema.deals.currency} IS DISTINCT FROM 'BTC'), 0)::text`,
+      btcTotalAmount: sql<string>`coalesce(sum(${schema.deals.totalAmount}) filter (where ${schema.deals.currency} = 'BTC'), 0)::text`,
     }).from(schema.deals).groupBy(schema.deals.state);
 
     const avgSecs = async (to: any, from: any) => {
@@ -4313,14 +4315,15 @@ export class DealRepository {
   // RAILS: deposits that fund a SecureX deal, and withdrawals from one
   // =========================================================================
 
-  /** Open a deposit for a deal. `id` is chosen by the caller: it names the deposit account's key. */
+  /** Open a deposit, in its rail's currency. `id` is chosen by the caller: it names the deposit account's key. */
   async createDealDeposit(input: {
     id: string; userId: string; dealId: string | null; recipient: string; network: string;
     account: string; origin: string; gross: string; fee: string; net: string; expiresAt: Date; loanId?: string | null;
   }) {
     const [row] = await db.insert(schema.depositIntents).values({
       id: input.id, userId: input.userId, dealId: input.dealId, loanId: input.loanId ?? null, recipient: input.recipient,
-      network: input.network, accountRef: input.account, origin: input.origin, currency: 'USDC',
+      network: input.network, accountRef: input.account, origin: input.origin,
+      currency: bitcoinNetwork(input.network) ? BTC.code : 'USDC',
       declaredAmount: input.gross, quotedFee: input.fee, quotedNet: input.net, expiresAt: input.expiresAt,
     }).returning();
     return row;

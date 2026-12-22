@@ -248,6 +248,15 @@ describe('the Bitcoin adapter: withdrawals', () => {
     expect(await adapter.canPay(DEST, 5_000n)).toBeNull();
   });
 
+  it('quotes the least a payout to an address can be, and has none while no miner fee can be quoted', async () => {
+    const { adapter, chain } = setup();
+    const { gross, minerFee } = await adapter.minimumPayout(DEST);
+    expect(minerFee).toBe(12n);
+    expect([await adapter.canPay(DEST, gross - 1n), await adapter.canPay(DEST, gross)]).toEqual([false, true]);
+    chain.feeRates = {};
+    await expect(adapter.minimumPayout(DEST)).rejects.toThrow(/no miner fee can be quoted/);
+  });
+
   it('a row written with its quote is paid; one written with the 0.2% alone is refused for good after its burn', async () => {
     const { adapter, view, payments } = setup();
     const prepared = await adapter.prepareWithdrawal(DEST, 5_000n) as any;

@@ -63,11 +63,12 @@ export function currencyRemovalRefusal(code: string, c: { inUse: boolean; token:
  * deal while no Bitcoin rail runs, or one that is not public.
  */
 export class CurrencyTokenMissingError extends Error {
-  /** Thrown out of a route, Fastify answers 409 with the message: a refusal, not a 500. */
+  /** Thrown out of a route, it is answered 409 with the message and this code (error-reply.ts): a refusal, not a 500. */
   readonly statusCode = 409;
+  readonly code = 'CURRENCY_TOKEN_MISSING';
   constructor(readonly currency: string | null) {
     super(currency === BTC.code
-      ? 'this BTC deal cannot settle on SecureX: only a public one does, on a deployment that runs a Bitcoin rail with its mBTC mirror'
+      ? 'this BTC deal cannot settle on SecureX: only a public one does, while the Bitcoin rail of its network runs here'
       : currency
       ? `no mirror token is recorded for ${currency}: this fiat deal cannot settle on SecureX`
       : 'this fiat deal has no currency: it cannot settle on SecureX');
@@ -78,15 +79,15 @@ export class CurrencyTokenMissingError extends Error {
 /**
  * null: the deployment's USDC mirror (a crypto deal in USD). A fiat deal: its
  * currency's token; a public BTC deal: the mBTC mirror of the Bitcoin rail
- * that runs (`btcMirror`); or CurrencyTokenMissingError, never the USDC mirror.
+ * of its own chain, while it runs (`btcMirror`); or CurrencyTokenMissingError, never the USDC mirror.
  */
 export async function dealTokenOf(
-  deal: { rail?: string | null; currency?: string | null; privacy?: string | null },
+  deal: { rail?: string | null; currency?: string | null; privacy?: string | null; chain?: string | null },
   tokenOfCurrency: (code: string) => Promise<string | null>,
-  btcMirror: () => string | null = () => null,
+  btcMirror: (chain: string | null) => string | null = () => null,
 ): Promise<string | null> {
   if (isBtcDeal(deal)) {
-    const mirror = deal.privacy === 'PUBLIC' ? btcMirror() : null;
+    const mirror = deal.privacy === 'PUBLIC' ? btcMirror(deal.chain ?? null) : null;
     if (!mirror) throw new CurrencyTokenMissingError(BTC.code);
     return mirror;
   }

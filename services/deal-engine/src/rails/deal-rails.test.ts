@@ -4,7 +4,7 @@ import { checkCreate, type Party } from '../modes';
 import { depositNetworksFor } from '../modes-guards';
 import type { DealRepository } from '../deal.repository';
 import { dealToken } from '../securex/runtime';
-import { bitcoinReceives, bitcoinWalletRefusal, runningBtcMirror } from './rail-of';
+import { bitcoinReceives, bitcoinWalletRefusal, btcMirrorOn } from './rail-of';
 import { availableRails, dealRails, runningRails } from './runtime';
 
 const MBTC = '0x' + 'b7'.repeat(20);
@@ -57,9 +57,15 @@ describe("a deal's rails, by its currency", () => {
 
 describe("a deal's mirror token, by its currency", () => {
   it('is mBTC for a BTC deal and the USDC mirror (null) for a USD crypto one', async () => {
-    expect(runningBtcMirror()).toBe(MBTC);
+    expect(btcMirrorOn('bitcoin-regtest')).toBe(MBTC);
+    expect(btcMirrorOn('ethereum-sepolia')).toBeNull();
+    expect(btcMirrorOn(null)).toBeNull();
     expect(await dealToken(repo, btc)).toBe(MBTC);
     expect(await dealToken(repo, usd)).toBeNull();
+  });
+
+  it('is refused for a BTC deal on another Bitcoin network than the one that runs', async () => {
+    await expect(dealToken(repo, { ...btc, chain: 'bitcoin-testnet' })).rejects.toMatchObject({ name: 'CurrencyTokenMissingError' });
   });
 
   it('is refused for a BTC deal once no Bitcoin rail runs, though the mirror is still recorded', async () => {
