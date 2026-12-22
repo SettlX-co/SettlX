@@ -1,6 +1,7 @@
 import { BTC, MIRROR_DECIMALS } from '@settlx/shared';
 import { tokenArgs, tokenAdminKey } from '../../fiat/deploy-token';
 import { BTC_MIRROR_TOKEN_ENV, btcMirrorArgs, recordedBtcMirror } from './deploy-mirror';
+import { deployEnv } from './deploy-mirror';
 
 const ADDR = '0x5FbDB2315678afecb367f032d93F642f64180aa3';
 
@@ -24,4 +25,13 @@ it('reads the recorded mirror from the deployment environment, and refuses a val
 it('uses the fiat script\'s token admin rule: the registrar key stands in only on the devnet', () => {
   expect(tokenAdminKey({ SECUREX_CHAIN_ID: '90210', SECUREX_REGISTRAR_KEY: 'relay' }).devnetFallback).toBe(true);
   expect(() => tokenAdminKey({ SECUREX_CHAIN_ID: '777', SECUREX_REGISTRAR_KEY: 'relay' })).toThrow(/SECUREX_TOKEN_ADMIN_KEY/);
+});
+
+describe('deployEnv', () => {
+  it('reads the two keys through the secret provider, not the environment: on the devnet they are only in OpenBao', () => {
+    const secrets: Record<string, string> = { SECUREX_REGISTRAR_KEY: '0xkey' };
+    const env = deployEnv({ SECUREX_CHAIN_ID: '90210', SECUREX_RPC: 'http://x' }, (n) => secrets[n]);
+    expect(env).toMatchObject({ SECUREX_CHAIN_ID: '90210', SECUREX_RPC: 'http://x', SECUREX_REGISTRAR_KEY: '0xkey' });
+    expect(tokenAdminKey(env)).toEqual({ key: '0xkey', devnetFallback: true });
+  });
 });

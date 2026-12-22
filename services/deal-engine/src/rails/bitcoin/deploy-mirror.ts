@@ -5,6 +5,7 @@ import { ethers } from 'ethers';
 import { BTC, MIRROR_DECIMALS } from '@settlx/shared';
 import { awaitReceipt, makeProvider } from '@settlx/securex';
 import { tokenAdminKey } from '../../fiat/deploy-token';
+import { secretOrUndefined } from '../../secrets';
 
 /**
  * Deploy the BTC mirror token on SecureX: `npm run btc:token`.
@@ -79,8 +80,19 @@ export async function deployBtcMirror(d: DeployBtcMirror): Promise<{ address: st
   return { address, symbol, decimals };
 }
 
+/** The plain configuration, with the two keys read through the secret provider, as fiat/deploy-token.ts reads them. */
+export function deployEnv(
+  env: Record<string, string | undefined> = process.env, secret: (name: string) => string | undefined = secretOrUndefined,
+): Record<string, string | undefined> {
+  return {
+    ...env,
+    SECUREX_TOKEN_ADMIN_KEY: secret('SECUREX_TOKEN_ADMIN_KEY'),
+    SECUREX_REGISTRAR_KEY: secret('SECUREX_REGISTRAR_KEY'),
+  };
+}
+
 async function main() {
-  const env = process.env;
+  const env = deployEnv();
   for (const k of ['SECUREX_RPC', 'SECUREX_CHAIN_ID', 'SECUREX_ISSUER']) if (!env[k]) throw new Error(`${k} is not set`);
   const existing = recordedBtcMirror(env);
   if (existing) { console.log(`this deployment already has its BTC mirror ${existing} (${BTC_MIRROR_TOKEN_ENV})`); return; }
