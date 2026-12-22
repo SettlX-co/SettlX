@@ -91,6 +91,9 @@ it('migration 0046 is in the journal, and changes the type of nothing but the am
   expect(last).toMatchObject({ idx: 46, tag: '0046_deal_amount_precision' });
   const sql = readFileSync(join(dir, `${last.tag}.sql`), 'utf8');
   expect(sql.match(/ALTER COLUMN .*/g)).toEqual(['ALTER COLUMN "total_amount" TYPE numeric;']);
+  // Before it asks for the lock, a bound on waiting for it: the site's queries queue behind the wait.
+  expect(sql.indexOf("SET LOCAL lock_timeout = '5s';")).toBeGreaterThan(-1);
+  expect(sql.indexOf('SET LOCAL lock_timeout')).toBeLessThan(sql.indexOf('ALTER TABLE'));
   // No USING, no cast: a cast to a scale would rewrite the strings parties signed.
   expect(sql.replace(/^--(?!>).*$/gm, '')).not.toMatch(/USING|::|UPDATE/i);
 });
