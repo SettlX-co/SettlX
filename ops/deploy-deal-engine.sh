@@ -45,8 +45,30 @@
 # repo root is two levels up from services/deal-engine, which is a fact about
 # the workspace layout rather than about this host.
 #
+# ## And what they are installed from
+#
+# Source that imports a package the host does not have starts with "module not
+# found", and only then: the first deploy of the Bitcoin rail would have been
+# one (modes.ts imports @scure/btc-signer). So the lockfile and the workspace's
+# manifests are sent too, first of all, and installed from as they are
+# (--frozen-lockfile), before a line of the source changes: an install that
+# fails puts the old manifests back and leaves the host as it was. pnpm is the
+# one the root package.json names, through corepack: the host's own is version
+# 8, and refuses this lockfile.
+#
+# ## The order, and what counts as up
+#
+#   dependencies, source, packages, migrations, restart, health
+#
+# Migrations are applied before the new engine starts, never after. Up is not
+# "active": a process that exits a second after it starts was active too. It is
+# GET /health answering 200, and still answering, from the same process, a few
+# seconds later. Otherwise this fails, with the journal's last lines.
+#
+# Its logic is tested without a host by ops/deploy-deal-engine.test.sh.
+#
 # Usage:
-#   ops/deploy-deal-engine.sh [ssh-host] [--no-migrate] [--no-restart] [--no-packages]
+#   ops/deploy-deal-engine.sh [ssh-host] [--no-migrate] [--no-restart] [--no-packages] [--no-install]
 #
 set -euo pipefail
 
@@ -59,11 +81,13 @@ UNIT="settlx-deal-engine"
 MIGRATE=1
 RESTART=1
 PACKAGES=1
+INSTALL=1
 for arg in "$@"; do
   case "$arg" in
     --no-migrate) MIGRATE=0 ;;
     --no-restart) RESTART=0 ;;
     --no-packages) PACKAGES=0 ;;
+    --no-install) INSTALL=0 ;;
   esac
 done
 
@@ -74,6 +98,10 @@ WORKSPACE_PACKAGES="packages/shared:@settlx/shared services/securex:@settlx/secu
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$here/services/deal-engine"
+
+# How long the engine may take to answer after a restart, and how long it must then keep answering.
+HEALTH_SECS="${DEPLOY_HEALTH_SECS:-120}"
+STEADY_SECS="${DEPLOY_STEADY_SECS:-10}"
 
 say() { printf '\n\033[1m%s\033[0m\n' "$*"; }
 
@@ -106,13 +134,39 @@ echo "  workspace root $ROOT"
 # Printed before anything moves. A deploy you cannot describe afterwards is
 # one you cannot roll back either.
 REV="$(git rev-parse --short HEAD 2>/dev/null || echo 'not-a-repo')"
-DIRTY="$(git status --porcelain -- . 2>/dev/null | head -1)"
+DIRTY="$(git status --porcelain -- . 2>/dev/null | head -1 || true)"
 say "deploying $REV${DIRTY:+ (WITH UNCOMMITTED CHANGES)}"
+
+STAMP="$(date +%s)"
+
+# --- the dependencies: lockfile and manifests, backed up, sent, installed ------
+# First, while the source on the host is still the one that runs: more packages than it needs do it no harm, and a
+# failed install leaves nothing changed but them, and they are put back.
+if [ "$INSTALL" = 1 ]; then
+  say "sending the lockfile and manifests, and installing from them"
+  # The workspace members the host has: a manifest for one it does not would make pnpm install that one too.
+  members="$(cd "$here" && ls -d apps/*/package.json packages/*/package.json services/*/package.json 2>/dev/null | sed 's#/package.json$##' | tr '\n' ' ')"
+  present="$(ssh "$HOST" "cd '$ROOT' && for d in $members; do if [ -f \"\$d/package.json\" ]; then echo \"\$d\"; fi; done" | tr -d '\r')"
+  manifests="package.json pnpm-lock.yaml pnpm-workspace.yaml"
+  for d in $present; do manifests="$manifests $d/package.json"; done
+  BACKUP="$ROOT/deploy-manifests-backup-$STAMP.tgz"
+  # Not "|| true": without this copy a failed install could not be undone.
+  ssh "$HOST" "cd '$ROOT' && tar czf '$BACKUP' $manifests"
+  # shellcheck disable=SC2086  # a list of paths this repository names, without spaces
+  tar czf - -C "$here" $manifests | ssh "$HOST" "cd '$ROOT' && tar xzf -"
+  # --prod=false: the engine runs under tsx and migrates with drizzle-kit, both development dependencies.
+  if ssh "$HOST" "set -o pipefail; cd '$ROOT' && corepack pnpm install --frozen-lockfile --prod=false --filter '@settlx/deal-engine...' 2>&1 | tail -15"; then
+    echo "  installed ($(echo "$manifests" | wc -w | tr -d ' ') files; the previous ones are in $BACKUP)"
+  else
+    echo "  INSTALL FAILED on $HOST: putting the previous lockfile and manifests back; no source was sent, the old engine still runs" >&2
+    ssh "$HOST" "cd '$ROOT' && tar xzf '$BACKUP'" || echo "  and they could NOT be put back: unpack $BACKUP in $ROOT by hand" >&2
+    exit 1
+  fi
+fi
 
 # --- back up, then send src, drizzle and drizzle-kit's config together --------
 # drizzle.config.ts reads DATABASE_URL through the secret provider: a host left on an older copy migrates against
 # the built-in local default and fails authentication.
-STAMP="$(date +%s)"
 ssh "$HOST" "cp -r '$TARGET/src' '$TARGET/../deal-engine-src-backup-$STAMP' 2>/dev/null || true"
 tar czf - src drizzle drizzle.config.ts | ssh "$HOST" "cd '$TARGET' && tar xzf -"
 echo "  sent src/, drizzle/ and drizzle.config.ts (previous src backed up as deal-engine-src-backup-$STAMP)"
@@ -131,7 +185,8 @@ if [ "$PACKAGES" = 1 ]; then
       continue
     fi
     tar czf - -C "$here/$rel" src | ssh "$HOST" "cd '$ROOT/$rel' && tar xzf -"
-    if ssh "$HOST" "cd '$ROOT/$rel' && npx tsc -b 2>&1 | tail -5"; then
+    # pipefail: tsc's exit status, not tail's, or a failed build would pass for a good one.
+    if ssh "$HOST" "set -o pipefail; cd '$ROOT/$rel' && npx tsc -b 2>&1 | tail -5"; then
       echo "  $name: sent and built"
     else
       echo "  $name: BUILD FAILED on $HOST — the service still has the old dist" >&2
@@ -159,12 +214,28 @@ if [ "$RESTART" = 1 ]; then
     || { echo "  not restarted: the new code is on the host, the old process still runs"; exit 1; }
   say "restarting $UNIT"
   ssh "$HOST" "sudo systemctl restart $UNIT"
-  sleep 4
-  STATE="$(ssh "$HOST" "systemctl is-active $UNIT" | tr -d '\r')"
-  echo "  $STATE"
-  if [ "$STATE" != "active" ]; then
-    echo "service did not come back — last log lines:" >&2
-    ssh "$HOST" "journalctl -u $UNIT -n 15 --no-pager | tail -15" >&2
+  # Asked on the host, where the port is: 200, then 200 again from the same process once it has had time to fail. The
+  # engine refuses some settings only after it listens, and systemd starts it again: "active" says nothing of that.
+  if ssh "$HOST" "cd '$TARGET' || exit 1
+    port=\$(sed -n 's/^PORT=//p' .env 2>/dev/null | tail -1 | tr -d '\"\\r ')
+    pid() { systemctl show $UNIT -p MainPID --value; }
+    up() { [ \"\$(curl -s -o /dev/null -w '%{http_code}' --max-time 3 http://127.0.0.1:\${port:-3000}/health)\" = 200 ]; }
+    end=\$(( \$(date +%s) + $HEALTH_SECS ))
+    while [ \$(date +%s) -lt \$end ]; do
+      if up; then
+        was=\$(pid); sleep $STEADY_SECS
+        if up && [ \"\$(pid)\" = \"\$was\" ]; then echo \"  /health answers 200 on port \${port:-3000}, process \$was\"; exit 0; fi
+        echo '  it answered, then stopped or was started again'
+      fi
+      sleep 1
+    done
+    exit 1"; then
+    :
+  else
+    echo "  $UNIT DOES NOT ANSWER /health after ${HEALTH_SECS}s: the deploy failed. Its last log lines:" >&2
+    ssh "$HOST" "systemctl is-active $UNIT; journalctl -u $UNIT -n 40 --no-pager" >&2 || true
+    echo "  the previous source is deal-engine-src-backup-$STAMP beside $TARGET. Before going back to an engine without the" >&2
+    echo "  Bitcoin rail, read docs/runbooks/bitcoin-rail.md: once a BTC deal exists, that loses money." >&2
     exit 1
   fi
 fi
