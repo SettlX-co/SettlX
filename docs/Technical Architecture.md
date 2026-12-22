@@ -923,9 +923,14 @@ between this and mainnet is `docs/Mainnet-Readiness.md`, section H.
 - *BTC stays BTC.* The platform keeps no price for BTC and never converts it. A deposit
   mints the mBTC mirror (`SECUREX_BTC_TOKEN`, deployed by `npm run btc:token`, its
   address recorded in the environment and an audit row), a withdrawal burns it. No
-  Bitcoin deposit is ever minted in the USD mirror: the engine stops at boot if the rail
-  is configured without a valid, different `SECUREX_BTC_TOKEN`, and the first pass
-  refuses a token whose decimals are not 6.
+  Bitcoin deposit is ever minted in the USD mirror: the rail stays off without a valid,
+  different `SECUREX_BTC_TOKEN` that carries 6 decimals and that the Issuer can mint.
+- *On, or off and loud.* Before the engine listens, and every minute until it holds,
+  `boot.ts` checks the rail's settings, its token on SecureX, and that the seed derives the
+  newest address on record. Anything missing or wrong keeps the rail off: BTC is offered to
+  nobody, a BTC deal is left alone, the reason is an error-level message repeated every 15
+  minutes, and the other rails run. Only `RAILS_BITCOIN_NETWORK=bitcoin` stops the engine.
+  How to turn it on, stop it and answer its alarms is `docs/runbooks/bitcoin-rail.md`.
 - *The mirror and the rounding.* mBTC has 6 decimals like every mirror, so one mirror
   unit is 100 satoshis. What comes in is rounded down to 100 satoshis (the rest stays
   where it landed, like a fee) and the 0.2% is then taken on the mirror amount,
@@ -1030,7 +1035,9 @@ deleted. `HELD` waits for room under `RAILS_BITCOIN_MAX_TREASURY`.
   deposit's derived key and paid by the platform. The sweep record is written before the
   broadcast (`PLANNED`, `BROADCAST`, `CONFIRMED`, and `ABANDONED` by an operator); at most
   one sweep is open per network, enforced by a partial unique index, and an open sweep is
-  only ever sent again as recorded, never rebuilt.
+  only ever sent again as recorded, never rebuilt. A confirmed one is read again for 2 x N
+  blocks: gone from the chain, it is raised and sent again as recorded. A deposit whose
+  index does not derive its address is left out and raised, and the others are swept.
 
 ### A withdrawal
 
@@ -1046,6 +1053,8 @@ record. The withdrawal runner is the one the other rails use; only its payment d
   receives exactly `net` x 100 satoshis; the miner fee is only a ceiling on what the
   payment may spend, and what is not spent stays in the treasury as change. A row
   written without the quote is refused for good by the payer after its burn.
+- *Ready before the burn.* Nothing of a payout is burned until the treasury's outputs, N
+  deep and unclaimed, can pay it within its quote. Until then it waits as `REQUESTED`.
 - *The burn.* The runner burns the gross from the hot wallet in mBTC
   (`redeemWithPermit` through `sx.withToken(mirrorToken)`); a public payout first has the
   Issuer approved on the mBTC token. The row is `PAID` once a node has the payment
@@ -1086,11 +1095,18 @@ returned to the ledger while its payment can still confirm, a double pay.
 `ABANDONED_CONFLICTED` needs the chain's proof: every version unknown to every backend
 and an input spent N deep, in a block on the best chain, by another transaction.
 
-- *The treasury needs a float.* A payout waits, burned, until treasury outputs N deep cover
-  its gross and one dust output. Nothing refills this rail, and the 0.2% kept of a small
+- *The treasury needs a float.* A payout waits until treasury outputs N deep cover its net,
+  its miner fee and one dust output. Nothing refills this rail, and the 0.2% kept of a small
   deposit does not cover its sweep and that change: a payout the treasury cannot pay
-  whatever confirms is raised at error level (`raiseTreasuryShort`) until someone sends it
-  bitcoin.
+  whatever confirms, credited deposits not swept yet included, is raised at error level
+  (`raiseTreasuryShort`) until someone sends it bitcoin.
+- *Many small outputs.* A quote assumes two treasury outputs. A payout that needs so many
+  that its quote is under the relay floor is not started, and that is raised. One already
+  burned (its outputs were spent by another in between) is paid all the same: the platform
+  adds to the quote, at most `RAILS_BITCOIN_MAX_PLATFORM_FEE` satoshis (2 000 unless set,
+  never above 100 000), and the payee still gets the row's `net`. The allowance is on the
+  payment (`platform_fee_sats`), each use is raised, and the reserve report counts what was
+  paid (`platformFeeSats`). Consolidating the treasury is still to be built.
 - *A Bitcoin payout is never returned to the ledger.* There is no BTC ledger, and the
   return would re-mint in the USD mirror, so a STUCK Bitcoin payout is retried (an
   operator can first abandon its payment) and `returnStuckPayout` refuses it.
@@ -1122,7 +1138,8 @@ its own token.
 - *Closed late.* A row is `PAID` at its broadcast, so a BTC deal's addresses close only once
   every payout is `CONFIRMED`, and the buyer's only once no Bitcoin deposit of the deal can
   still be minted to it (31 days after the last was opened, or later with a payment not
-  final).
+  final). A deposit being opened and that address closing lock the same row, so one always
+  sees the other.
 - *Sums.* Every sum of base units names its mirror (`rails/mirror-currency.ts`): the public
   payouts in the hot wallet and the public reserve answer a USD figure without any Bitcoin
   row, and a BTC figure of their own; the loan deposits and the back-to-back carve-outs
@@ -1149,7 +1166,9 @@ withdrawals and watches the payments; the sweep and the payouts are skipped whil
 explorer's tip is behind the previous pass's. The operator's abandons take the same lock and answer
 `BITCOIN_PASS_RUNNING` rather than wait. A pass reads the addresses opened in the last
 30 days, those with a payment not final, and the older ones round-robin, within a budget
-of 150 reads or 5 seconds, so this rail cannot hold up the others.
+of 150 reads or 5 seconds, so its reads cannot hold up the others; an explorer that hangs still does, about 10 seconds a
+pass for each URL. Each step (deposits, sweep, withdrawals, the payment watch) fails on its
+own, and one that fails three passes in a row is raised.
 
 ### Custody, the reports and the operators
 
