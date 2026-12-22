@@ -118,7 +118,8 @@ const isAnswer = (x: BitcoinWithdrawalRow | OperatorAnswer): x is OperatorAnswer
  * signed was stored, payments.ts abandonUnsignedBitcoinPayment): its coins
  * are released and findPayment then says unpaid, so it can be retried or
  * returned. Only for a STUCK row: a row the runner still works on keeps its
- * plan.
+ * plan. A HELD one (a public payout) is such a row: it is retried every few
+ * minutes from its plan, and planned again in place when its coins are gone.
  */
 export function abandonUnsignedAsOperator(d: BitcoinOperatorDeps, redemptionRef: string): Promise<OperatorAnswer> {
   if (!REDEMPTION_REF.test(redemptionRef)) return Promise.resolve(BAD_REF);
@@ -137,7 +138,8 @@ export const CONFLICTED_ERROR = 'the Bitcoin payment can never confirm (proven a
  * Give up a signed payment the chain proves can never confirm (payments.ts
  * abandonConflictedBitcoinPayment) and move its withdrawal to STUCK, so an
  * operator can retry it (paid afresh) or return it. Only for a row that is
- * PAID (Bitcoin rows are PAID at broadcast), BURNED or already STUCK.
+ * PAID (Bitcoin rows are PAID at broadcast), BURNED or already STUCK, or HELD
+ * (a public payout, where an account's is STUCK).
  *
  * The payment is abandoned first and its row patched second; if the patch
  * fails (or the process dies between them), calling it again finds the
@@ -146,7 +148,7 @@ export const CONFLICTED_ERROR = 'the Bitcoin payment can never confirm (proven a
 export function abandonConflictedAsOperator(d: BitcoinOperatorDeps, redemptionRef: string): Promise<OperatorAnswer> {
   if (!REDEMPTION_REF.test(redemptionRef)) return Promise.resolve(BAD_REF);
   return locked(d, async () => {
-    const w = await rowOf(d, redemptionRef, ['PAID', 'BURNED', 'STUCK']);
+    const w = await rowOf(d, redemptionRef, ['PAID', 'BURNED', 'HELD', 'STUCK']);
     if (isAnswer(w)) return w;
     const deps = { ...d.payments(await d.chain()), log: d.log, alert: d.alert };
     const record = await deps.store.byRef(redemptionRef);
@@ -154,7 +156,7 @@ export function abandonConflictedAsOperator(d: BitcoinOperatorDeps, redemptionRe
       return { status: 409, body: { error: `the payment record names withdrawal ${record.withdrawalId}, not ${w.id}: nothing was changed`, code: 'NOT_ABANDONED', abandoned: false } };
     }
     // Re-run safe: the payment was already proven dead and abandoned (a run whose row update failed, or a second
-    // press). Its row is moved to STUCK now if it still says PAID or BURNED; once STUCK, nothing changes.
+    // press). Its row is moved to STUCK now if it still says PAID, BURNED or HELD; once STUCK, nothing changes.
     if (record?.state === 'ABANDONED_CONFLICTED') {
       if (w.status !== 'STUCK') await d.rows.update(w.id, { status: 'STUCK', error: CONFLICTED_ERROR });
       return {

@@ -84,6 +84,16 @@ export function depositChainRefused(deal: { privacy?: string | null; chain?: str
   return deal.privacy === 'PUBLIC' && network !== deal.chain;
 }
 
+/**
+ * A deposit is not opened on a deal that is over: its escrow is closed (a new deposit would read as the whole price still
+ * missing), or its buyer's deal address was closed. The passes no longer read a closed address, so what a payment mints
+ * there would stay there.
+ */
+export function depositClosedRefusal(onChain: string | null, keyClosedAt: Date | null): { status: 409; code: 'DEAL_CLOSED'; error: string } | null {
+  if (!keyClosedAt && !['Settled', 'Refunded', 'Shredded'].includes(onChain ?? '')) return null;
+  return { status: 409, code: 'DEAL_CLOSED', error: 'this deal is over: nothing more can be paid into it' };
+}
+
 /** The rails a deal may be funded through, among those of its currency (`available`): a public deal's own chain, or all of them. */
 export function depositNetworksFor<N extends string>(deal: { privacy?: string | null; chain?: string | null }, available: readonly N[]): N[] {
   return deal.privacy === 'PUBLIC' ? available.filter((n) => n === deal.chain) : [...available];

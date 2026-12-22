@@ -87,6 +87,19 @@ export interface BitcoinAdapterDeps {
   newRef?: () => string;
 }
 
+/** Where a miner fee's rate is read: an explorer already verified, asked for once by whoever quotes several payouts. */
+export type FeeSource = () => Promise<Pick<VerifiedChain, 'feeEstimates'>>;
+
+/** What a payout to a stamped wallet meets now (BitcoinAdapter.payability). */
+export type Payability =
+  | 'PAYABLE'
+  /** The address can never be paid: another network's, or one of our own. */
+  | 'WALLET'
+  /** The amount does not cover the miner fee quoted now and the dust limit. */
+  | 'MINER_FEE'
+  /** No miner fee can be quoted now: the explorer does not answer, or the rate is above the cap. */
+  | 'NO_FEE_QUOTE';
+
 /** The stores, read when first used: they import the database client, which rail-of.ts must not load. */
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const stores = (): typeof import('./store') => require('./store');
@@ -133,6 +146,18 @@ export class BitcoinAdapter implements RailAdapter {
     const v = await verifiedChain(cfg.network, cfg.esploraUrls, this.deps.chainOf ?? ((urls) => new Esplora(urls)));
     if (!v.chain) throw new Error(`no Esplora URL answers the ${cfg.network} genesis block`);
     return v.chain;
+  }
+
+  /**
+   * One explorer view for a whole pass (or request): its URLs are verified once and its fee estimates read once, a
+   * failure included, so any number of payouts asked about cost one verification, and a dead explorer one timeout.
+   */
+  feesForOnePass(): FeeSource {
+    let source: ReturnType<FeeSource> | undefined;
+    return () => (source ??= this.chain().then((chain) => {
+      let rates: ReturnType<VerifiedChain['feeEstimates']> | undefined;
+      return { feeEstimates: () => (rates ??= chain.feeEstimates()) };
+    }));
   }
 
   private paymentStore(): BitcoinPaymentStore {
@@ -229,18 +254,25 @@ export class BitcoinAdapter implements RailAdapter {
     return bitcoinMinimumPayout(this.network, destination, await quoteMinerFee(this.cfg(), destination, 0n, { chain: await this.chain() }));
   }
 
+  /** What stands between a payout of `gross` and a stamped wallet now, the wallet's own fault told apart from the fee's. */
+  async payability(destination: string, gross: bigint, fees: FeeSource = () => this.chain()): Promise<Payability> {
+    if (await this.destinationRefusal(destination)) return 'WALLET';
+    if (await this.destinationRefusal(destination, gross)) return 'MINER_FEE';
+    let minerFee: bigint;
+    try { minerFee = await quoteMinerFee(this.cfg(), destination, gross, { chain: await fees() }); } catch { return 'NO_FEE_QUOTE'; }
+    const net = withdrawNet(gross) - minerFee;
+    return net > 0n && (await this.ownRefusal(destination, net * SATS_PER_MIRROR_UNIT)) === null ? 'PAYABLE' : 'MINER_FEE';
+  }
+
   /**
    * Whether a payout of `gross` to a stamped wallet can be paid now, its miner
    * fee counted; null when that cannot be told (no fee quote to be had now).
    * Asked before the money is collected, so what cannot be paid stays put.
    */
-  async canPay(destination: string, gross?: bigint): Promise<boolean | null> {
-    if (await this.destinationRefusal(destination, gross)) return false;
-    if (gross === undefined) return true;
-    let minerFee: bigint;
-    try { minerFee = await quoteMinerFee(this.cfg(), destination, gross, { chain: await this.chain() }); } catch { return null; }
-    const net = withdrawNet(gross) - minerFee;
-    return net > 0n && (await this.ownRefusal(destination, net * SATS_PER_MIRROR_UNIT)) === null;
+  async canPay(destination: string, gross?: bigint, fees?: FeeSource): Promise<boolean | null> {
+    if (gross === undefined) return (await this.destinationRefusal(destination)) === null;
+    const p = await this.payability(destination, gross, fees);
+    return p === 'NO_FEE_QUOTE' ? null : p === 'PAYABLE';
   }
 
   /**
@@ -251,17 +283,17 @@ export class BitcoinAdapter implements RailAdapter {
    * deposit addresses, or no quote to be had now (no estimate, a rate above
    * the cap).
    */
-  async quoteWithdrawal(destination: string, amount: bigint, chain?: VerifiedChain): Promise<BitcoinWithdrawalSplit | string> {
+  async quoteWithdrawal(destination: string, amount: bigint, fees: FeeSource = () => this.chain()): Promise<BitcoinWithdrawalSplit | string> {
     const bad = this.validateDestination(destination);
     if (bad) return bad;
-    const d = await this.paymentDeps(chain);
+    const chain = await fees();
     let split: BitcoinWithdrawalSplit;
     try {
-      split = bitcoinWithdrawalSplit(amount, await quoteMinerFee(this.cfg(), destination, amount, { chain: d.chain }));
+      split = bitcoinWithdrawalSplit(amount, await quoteMinerFee(this.cfg(), destination, amount, { chain }));
     } catch (e) {
       return (e as Error).message;
     }
-    return (await bitcoinDestinationError(d, destination, split.netSats)) ?? split;
+    return (await this.ownRefusal(destination, split.netSats)) ?? split;
   }
 
   async prepareWithdrawal(destination: string, amount: bigint): Promise<Redemption | string> {
@@ -277,8 +309,8 @@ export class BitcoinAdapter implements RailAdapter {
    * destination that cannot be paid throws: the payout is not recorded and
    * the pass tries again (the wallet stamped on a deal does not change).
    */
-  async publicRedemption(destination: string, gross: bigint, seed: string): Promise<Redemption> {
-    const split = await this.quoteWithdrawal(destination, gross);
+  async publicRedemption(destination: string, gross: bigint, seed: string, _nonce?: bigint, fees?: FeeSource): Promise<Redemption> {
+    const split = await this.quoteWithdrawal(destination, gross, fees);
     if (typeof split === 'string') throw new Error(`a Bitcoin payout to ${destination} cannot be quoted: ${split}`);
     return { redemptionRef: seed, payoutNonce: null, fee: split.fee, net: split.net, minerFee: split.minerFee };
   }

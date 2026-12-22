@@ -57,7 +57,8 @@ import { BITCOIN_PASS_LOCK_NAMESPACE, bitcoinAlarms } from './rails/bitcoin/tick
 import {
   abandonConflictedAsOperator, abandonSweepAsOperator, abandonUnsignedAsOperator, type BitcoinOperatorDeps,
 } from './rails/bitcoin/operator';
-import { bitcoinMinimumOn, bitcoinReceives, bitcoinWalletRefusal, blockSecondsOf, btcMirrorOn, hotBalanceOf, knownRail, maxPerWithdrawalOf, originOf, railBackingOf, railFor, railUnitsOf } from './rails/rail-of';
+import { btcAmountsWaiting, type HeldAmount } from './rails/btc-waiting';
+import { bitcoinMinimumOn, bitcoinRailForOnePass, bitcoinWalletRefusal, blockSecondsOf, btcMirrorOn, hotBalanceOf, knownRail, maxPerWithdrawalOf, originOf, railBackingOf, railFor, railUnitsOf } from './rails/rail-of';
 import { depositQuote, withdrawalAmounts, type DepositWant, type OpenedDeposit, type Redemption } from './rails/rail';
 import { reserveDrivers, reservePolicy, reserveReport, reservesPass, sumByMovable, vaultHoldings, withPassLock } from './rails/reserves';
 import { checkEvmTokens, checkMirrorDecimals, depositWallet, devnetMintTo, evmRail, evmRails, recentLogs, tokenUnitsOf } from './rails/evm';
@@ -105,7 +106,7 @@ import {
   parseMode, parseRails, normaliseCurrency, fundingBlocked, accountRefused,
   publicOffSecurex, depositChainRefused, depositNetworksFor, permitRequired, accountMayFund, mustWaitForDeposit, dealWithdrawalRefused,
   INVITED_SELLER, secureInvitePending, parseBankAccount, UUID_RE, modeChangeBlock, acceptRefusedInState,
-  legacyLifecycleRefused, isBtcDeal,
+  legacyLifecycleRefused, isBtcDeal, depositClosedRefusal,
   parseSeenAt, verifyBlockedByKyc,
 } from './modes-guards';
 import { registerInspectionRoutes } from './inspections/routes';
@@ -1869,13 +1870,20 @@ app.get('/v1/deals/:id', { preHandler: requireAuth }, async (req, reply) => {
  * known not to receive counts: a Horizon that does not answer is nobody's
  * fault, and the buyer's address is not counted while it is still being
  * funded (that money is the deposit, not a refund).
+ *
+ * `held` is a BTC deal's money that waits on something else than the wallet:
+ * the miner fee, or a quote of it (rails/btc-waiting.ts), wherever it is.
  */
-async function publicMoneyWaitingForWallet(deal: any): Promise<Array<{ party: 'SELLER' | 'BUYER'; amount: string }>> {
+async function publicMoneyWaiting(deal: any): Promise<{
+  forWallet: Array<{ party: 'SELLER' | 'BUYER'; amount: string }>;
+  held: Array<{ party: 'SELLER' | 'BUYER'; amount: string; reason: HeldAmount['reason'] }>;
+}> {
+  const none = { forWallet: [], held: [] };
   const cfg = securex();
-  if (!cfg || deal.privacy !== 'PUBLIC' || deal.rail !== 'CRYPTO' || !deal.chain) return [];
+  if (!cfg || deal.privacy !== 'PUBLIC' || deal.rail !== 'CRYPTO' || !deal.chain) return none;
   try {
     // In the deal's own token: a BTC deal's address holds mBTC.
-    const { sx, env } = await dealChain(deal);
+    const { sx, env, hw } = await dealChain(deal);
     const onChain = deal.escrowContractId ? (await sx.readDeal(deal.escrowContractId)).state : null;
     const funding = stillFunding(onChain, deal.state);
     const waiting: Array<{ party: 'SELLER' | 'BUYER'; amount: string }> = [];
@@ -1883,19 +1891,35 @@ async function publicMoneyWaitingForWallet(deal: any): Promise<Array<{ party: 'S
       { party: 'SELLER' as const, userId: deal.sellerId, wallet: deal.sellerPayoutWallet },
       { party: 'BUYER' as const, userId: deal.buyerId, wallet: deal.buyerRefundWallet },
     ];
+    if (isBtcDeal(deal)) {
+      const btc = bitcoinRailForOnePass(deal.chain);
+      if (!btc || !hw) return none;
+      const holders = [];
+      for (const p of parties) {
+        if (!p.userId || !p.wallet || (p.party === 'BUYER' && funding)) continue;
+        const holder = await dealKeyAddress(p.userId, deal.id);
+        if (holder) holders.push({ party: p.party, wallet: p.wallet as string, holder });
+      }
+      const w = await btcAmountsWaiting(holders, {
+        balance: (a) => sx.tokenBalance(a), collected: (a) => collectedFrom(hw, a), recorded: new Set(await repo.publicCollectRefs(deal.id)),
+        payability: (to, gross) => btc.rail.payability(to, gross, btc.fees),
+      });
+      const f = (v: bigint) => ethers.formatUnits(v, env.decimals);
+      return { forWallet: w.wallet.map((x) => ({ ...x, amount: f(x.amount) })), held: w.held.map((x) => ({ ...x, amount: f(x.amount) })) };
+    }
     for (const p of parties) {
       if (!p.userId || !p.wallet || (p.party === 'BUYER' && funding)) continue;
       const holder = await dealKeyAddress(p.userId, deal.id);
       if (!holder) continue;
       const balance = await sx.tokenBalance(holder);
-      const receives = balance === 0n ? null : await publicWalletReceives(deal.chain, p.wallet, stellarTrusts, bitcoinReceives(deal.chain, balance));
+      const receives = balance === 0n ? null : await publicWalletReceives(deal.chain, p.wallet, stellarTrusts);
       if (!isWaitingForWallet({ party: p.party, wallet: p.wallet, holds: balance > 0n, receives, buyerStillFunding: funding })) continue;
       waiting.push({ party: p.party, amount: ethers.formatUnits(balance, env.decimals) });
     }
-    return waiting;
+    return { forWallet: waiting, held: [] };
   } catch (e: any) {
     app.log.warn({ err: e?.message, dealId: deal.id }, 'could not tell what a public deal has waiting for a wallet');
-    return [];
+    return none;
   }
 }
 
@@ -1921,12 +1945,16 @@ app.get('/v1/deals/:id/payouts', { preHandler: requireAuth }, async (req, reply)
   // On a back-to-back sale the end buyer sees their own refunds only (b2b/view.ts hidesSellerMoney).
   const hide = hidesSellerMoney(viewerOf((req as any).user, deal), deal.b2bRole);
   const shown = hide ? rows.filter((w) => w.party === 'BUYER') : rows;
+  const waiting = await publicMoneyWaiting(deal);
   return reply.send({
     network: deal.chain ?? null,
     // What the amounts below are in, when not dollars.
     ...(isBtcDeal(deal) ? { currency: BTC.code } : {}),
     withdrawFeeBps: Number(WITHDRAW_FEE_BPS),
-    waitingForWallet: (await publicMoneyWaitingForWallet(deal)).filter((w) => !hide || w.party === 'BUYER'),
+    waitingForWallet: waiting.forWallet.filter((w) => !hide || w.party === 'BUYER'),
+    // A BTC deal's amounts the Bitcoin miner fee holds, not anyone's wallet: MINER_FEE (too small for it now) or
+    // NO_FEE_QUOTE (none to be had now). Tried again every pass.
+    ...(isBtcDeal(deal) ? { heldAmounts: waiting.held.filter((w) => !hide || w.party === 'BUYER') } : {}),
     payouts: shown.map((w) => ({
       id: w.id, purpose: w.purpose, party: w.party, milestoneSeq: w.milestoneSeq, reason: w.reason, network: w.network, destination: w.destination,
       gross: f(w.gross), fee: f(w.fee), net: f(w.net), status: w.status, payTx: w.payTx, error: w.error,
@@ -5632,6 +5660,12 @@ app.post('/v1/deals/:id/securex/deposits', { preHandler: requireAuth }, async (r
   // A fiat deal is funded by wire only, never by a crypto deposit.
   if (deal.rail === 'FIAT') return reply.code(409).send({ error: 'this deal is paid by bank wire: its page shows the wire', code: 'DEPOSIT_WRONG_CHAIN' });
   if (refusePublicFunding(reply, deal)) return;
+  // Nor is a deal over on the escrow, or whose buyer's address was closed: what a deposit mints there, nothing collects.
+  const closed = depositClosedRefusal(
+    deal.escrowContractId ? (await securex()!.sx.readDeal(deal.escrowContractId)).state : null,
+    (await repo.dealSigningKey(u.userId, id))?.closedAt ?? null,
+  );
+  if (closed) return reply.code(closed.status).send({ error: closed.error, code: closed.code });
   // A public deal is funded on its own chain: that is the default, and any other is refused.
   const rail = dealDepositRail(deal, (req.body as any)?.network);
   if ('code' in rail && rail.code === 'DEPOSIT_WRONG_CHAIN') return reply.code(409).send(rail);

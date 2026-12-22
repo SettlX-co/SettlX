@@ -61,6 +61,9 @@ const MESSAGE_IS_ENOUGH: Record<string, string> = {
   BTC_AMOUNT_TOO_SMALL:
     'A 409 when a BTC deal is created or accepted with a payment under what Bitcoin can carry to that wallet now. The '
     + 'sentence gives the amount, the least it must be and what makes it up; the remedy is another amount.',
+  DEAL_CLOSED:
+    'A 409 when a deposit is opened on a deal that is over. The app shows no deposit form then, so only a page left open '
+    + 'or a client of the API sends one; nothing was opened, and the sentence says the deal is over.',
   VAULT_SHARE_NOT_PQ:
     'A 400 when a vault arrives with a recovery share not sealed with ML-KEM-768. The current app always seals, '
     + 'so only a stale cached bundle sends one; the sentence says to reload, which is the whole remedy.',

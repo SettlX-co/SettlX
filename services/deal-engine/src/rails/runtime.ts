@@ -41,7 +41,8 @@ import {
   depositEvent, evmOriginId, evmRails, forwardReceived, payEvmWithdrawal, payoutFloat, railVar,
   sweepEscrow, tokenUnitsOf, type EvmRail,
 } from './evm';
-import { availableRailAdapters, bitcoinReceives, configuredRail, knownRail, railAdaptersOf, type Network } from './rail-of';
+import type { FeeSource } from './bitcoin/adapter';
+import { availableRailAdapters, bitcoinRailForOnePass, bitcoinReceives, configuredRail, knownRail, railAdaptersOf, type Network } from './rail-of';
 import { USD_RAIL_CURRENCY } from './rail';
 import { bitcoinRuntime, bitcoinTick, type BitcoinRuntime } from './bitcoin/tick';
 import { bitcoinWithdrawalDeps, watchBitcoinPayments, type PaymentWatchResult } from './bitcoin/payments';
@@ -129,11 +130,11 @@ function pendingRows(repo: DealRepository, network: Network) {
  * account" reads as no, an outage as "cannot tell" (null). On Bitcoin the
  * rail says it, for a payout of `gross` (BitcoinAdapter.canPay).
  */
-function publicReceives(chain: string, address: string, gross?: bigint): Promise<boolean | null> {
+function publicReceives(chain: string, address: string, gross?: bigint, fees?: FeeSource): Promise<boolean | null> {
   // No rail for the chain here: nothing could pay it, so nothing is collected.
   if (!configuredRail(chain)) return Promise.resolve(null);
   const stellar = stellarRail();
-  return publicWalletReceives(chain, address, stellar ? (a) => receivesAsset(stellar, a) : null, bitcoinReceives(chain, gross));
+  return publicWalletReceives(chain, address, stellar ? (a) => receivesAsset(stellar, a) : null, bitcoinReceives(chain, gross, fees));
 }
 
 function withdrawalDeps(repo: DealRepository, sx: Sx, network: Network, origin: string, log: Log) {
@@ -402,6 +403,13 @@ export async function eraseTick(repo: DealRepository, sx: Sx, log: Log) {
  */
 export function publicPayoutDeps(repo: DealRepository, sx: Sx, log: Log, alert: Log = log): PublicPayoutDeps {
   const hw = hotWallet();
+  // One view of each Bitcoin explorer for the whole pass, which waits on this one: with several balances waiting and an
+  // explorer that does not answer, one timeout and "no quote this pass", not one per balance.
+  const bitcoin = new Map<string, ReturnType<typeof bitcoinRailForOnePass>>();
+  const bitcoinOn = (network: string) => {
+    if (!bitcoin.has(network)) bitcoin.set(network, bitcoinRailForOnePass(network));
+    return bitcoin.get(network) ?? null;
+  };
   const chainIn = (client: Sx) => ({ tokenBalance: (a: string) => client.tokenBalance(a), readDeal: (id: string) => client.readDeal(id) });
   const walletIn = (h: HotWallet): PayoutHotWallet => ({
     address: h.address,
@@ -422,10 +430,12 @@ export function publicPayoutDeps(repo: DealRepository, sx: Sx, log: Log, alert: 
       return { token, sx: chainIn(await mbtcClient(sx, token, alert)), hotWallet: walletIn(hotWalletFor(hw, token)) };
     },
     addressOf: (jwk) => keyAddress(jwk as any),
-    canReceive: publicReceives,
+    canReceive: (network, address, gross) => publicReceives(network, address, gross, bitcoinOn(network)?.fees),
     // Deterministic in the collecting transfer: a payout recorded twice
     // (it cannot be: collect_ref is unique) would still burn and pay once.
     redemption: async (network, destination, gross, collectRef) => {
+      const btc = bitcoinOn(network);
+      if (btc) return btc.rail.publicRedemption(destination, gross, publicRedemptionSeed(collectRef), undefined, btc.fees);
       const rail = configuredRail(network);
       return rail ? rail.publicRedemption(destination, gross, publicRedemptionSeed(collectRef), publicPayoutNonce(collectRef)) : null;
     },

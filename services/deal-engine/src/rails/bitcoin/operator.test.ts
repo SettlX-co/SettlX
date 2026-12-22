@@ -138,8 +138,11 @@ describe('abandon-unsigned', () => {
     expect(await abandonUnsignedAsOperator(t.d, w.redemptionRef)).toEqual({
       status: 409, body: { error: expect.stringMatching(/BROADCAST.*never abandoned here/), code: 'NOT_ABANDONED', abandoned: false, withdrawalId: 'w-1' },
     });
-    t.rows.rows.get('w-1')!.status = 'BURNED';
-    expect(await abandonUnsignedAsOperator(t.d, w.redemptionRef)).toMatchObject({ status: 409, body: { code: 'WRONG_WITHDRAWAL_STATUS' } });
+    // HELD and BURNED: the runner still works on them, from the plan they have.
+    for (const status of ['BURNED', 'HELD']) {
+      t.rows.rows.get('w-1')!.status = status;
+      expect(await abandonUnsignedAsOperator(t.d, w.redemptionRef)).toMatchObject({ status: 409, body: { code: 'WRONG_WITHDRAWAL_STATUS' } });
+    }
     expect(await abandonUnsignedAsOperator(t.d, '0x' + 'ff'.repeat(32))).toMatchObject({ status: 404 });
     t.rows.rows.get('w-1')!.network = 'bitcoin-regtest';
     expect(await abandonUnsignedAsOperator(t.d, w.redemptionRef)).toMatchObject({ status: 404 });
@@ -164,6 +167,22 @@ describe('abandon-conflicted', () => {
     expect(r).toMatchObject({ status: 200, body: { ok: true, abandoned: true, withdrawalId: 'w-1', conflict: { txid: t.other.txid } } });
     expect(t.record().state).toBe('ABANDONED_CONFLICTED');
     expect(t.rows.rows.get('w-1')).toMatchObject({ status: 'STUCK', error: expect.stringMatching(/can never confirm/) });
+  });
+
+  it.each(['HELD', 'BURNED', 'STUCK'])('gives up the dead payment of a %s withdrawal too, and leaves it STUCK, where it can be retried and is paid afresh', async (status) => {
+    const t = await conflicted(status);
+    expect(await abandonConflictedAsOperator(t.d, t.w.redemptionRef)).toMatchObject({ status: 200, body: { ok: true, abandoned: true, withdrawalId: 'w-1' } });
+    expect(t.rows.rows.get('w-1')!.status).toBe('STUCK');
+    const again = await payBitcoinWithdrawal(t.d.payments(await t.d.chain()), t.w);
+    expect([again === t.txid, t.record().state]).toEqual([false, 'BROADCAST']);
+  });
+
+  it('called again on a HELD row whose payment was already abandoned, moves it to STUCK', async () => {
+    const t = await conflicted('PAID');
+    await abandonConflictedAsOperator(t.d, t.w.redemptionRef);
+    t.rows.rows.get('w-1')!.status = 'HELD';
+    expect(await abandonConflictedAsOperator(t.d, t.w.redemptionRef)).toMatchObject({ status: 200, body: { already: true } });
+    expect(t.rows.rows.get('w-1')!.status).toBe('STUCK');
   });
 
   it('recovers when the row update failed after the payment was abandoned: called again, the row ends STUCK', async () => {

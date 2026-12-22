@@ -3,7 +3,7 @@ import { stellarRail, type StellarRail } from './stellar';
 import { evmRail, type EvmRail } from './evm';
 import { EvmAdapter } from './evm-adapter';
 import { STELLAR_BLOCK_SECONDS, StellarAdapter } from './stellar-adapter';
-import { BitcoinAdapter, currentBitcoinRuntime } from './bitcoin/adapter';
+import { BitcoinAdapter, currentBitcoinRuntime, type FeeSource } from './bitcoin/adapter';
 import type { BitcoinMinimum } from './bitcoin/minimum';
 import { availableRailAdapters, configuredRail, knownRail, railFor, registerRail, type Network, type RailDescription } from './rail';
 
@@ -104,9 +104,15 @@ export async function bitcoinMinimumOn(network: string, address: string): Promis
 }
 
 /** What publicWalletReceives asks of a Bitcoin network, for a payout of `gross`; null for any other network, or with no such rail here. */
-export function bitcoinReceives(network: string, gross?: bigint): ((address: string) => Promise<boolean | null>) | null {
+export function bitcoinReceives(network: string, gross?: bigint, fees?: FeeSource): ((address: string) => Promise<boolean | null>) | null {
   const rail = bitcoinRail(network);
-  return rail ? (address) => rail.canPay(address, gross) : null;
+  return rail ? (address) => rail.canPay(address, gross, fees) : null;
+}
+
+/** The Bitcoin rail of `network` for one pass or request: every question it is asked shares one verified explorer view (adapter.ts feesForOnePass). Null with no such rail here. */
+export function bitcoinRailForOnePass(network: string): { rail: BitcoinAdapter; fees: FeeSource } | null {
+  const rail = bitcoinRail(network);
+  return rail && { rail, fees: rail.feesForOnePass() };
 }
 
 /** What the rail's hot wallet can pay now, in mirror units: the Stellar treasury, or the payout contract's float. */

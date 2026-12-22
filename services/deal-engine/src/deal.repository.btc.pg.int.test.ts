@@ -162,7 +162,7 @@ suite("a BTC deal's money apart from the USD ones, on a real Postgres", () => {
     expect(await running()).toEqual([1, 1]); // no payment record at all is no proof either
     const p = await payment(w, 'BROADCAST');
     expect(await running()).toEqual([1, 1]);
-    await db.update(schema.bitcoinPayments).set({ state: 'CONFIRMED' }).where(eq(schema.bitcoinPayments.id, p));
+    await db.update(schema.bitcoinPayments).set({ state: 'CONFIRMED', confirmedTxid: 'tx', blockHash: 'bb'.repeat(32), blockHeight: 100 }).where(eq(schema.bitcoinPayments.id, p));
     expect(await running()).toEqual([0, 0]);
     await db.update(schema.bitcoinPayments).set({ state: 'REORGED_AFTER_PAY' }).where(eq(schema.bitcoinPayments.id, p));
     expect(await running()).toEqual([1, 1]);

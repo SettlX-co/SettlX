@@ -244,8 +244,12 @@ describe('the Bitcoin adapter: withdrawals', () => {
     expect(await adapter.canPay(DEST, 12n)).toBe(false);
     expect(await adapter.canPay(DEST, 14n)).toBe(false);
     expect(await adapter.canPay(TREASURY, 5_000n)).toBe(false);
+    // Whose fault it is, for the parties (payability): the wallet's, the amount's, or nobody's.
+    expect([await adapter.payability(DEST, 5_000n), await adapter.payability(DEST, 14n), await adapter.payability(DEST, 1n), await adapter.payability(TREASURY, 5_000n), await adapter.payability(MAINNET_DEST, 1n)])
+      .toEqual(['PAYABLE', 'MINER_FEE', 'MINER_FEE', 'WALLET', 'WALLET']);
     chain.feeRates = { '3': 500 };
     expect(await adapter.canPay(DEST, 5_000n)).toBeNull();
+    expect(await adapter.payability(DEST, 5_000n)).toBe('NO_FEE_QUOTE');
   });
 
   it('quotes the least a payout to an address can be, and has none while no miner fee can be quoted', async () => {

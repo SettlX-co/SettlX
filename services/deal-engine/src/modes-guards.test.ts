@@ -2,7 +2,7 @@ import {
   parseMode, parseRails, normaliseCurrency, fundingBlocked, accountRefused,
   INVITED_SELLER, secureInvitePending, parseBankAccount, UUID_RE, modeChangeBlock, acceptRefusedInState,
   contactsVisibleTo, parseSeenAt, verifyBlockedByKyc,
-  publicOffSecurex, depositChainRefused, depositNetworksFor, permitRequired, accountMayFund, mustWaitForDeposit, sweptToAccount, dealWithdrawalRefused,
+  publicOffSecurex, depositChainRefused, depositClosedRefusal, depositNetworksFor, permitRequired, accountMayFund, mustWaitForDeposit, sweptToAccount, dealWithdrawalRefused,
   legacyLifecycleRefused, isBtcDeal,
 } from './modes-guards';
 import { checkCreate } from './modes';
@@ -351,5 +351,14 @@ describe('legacyLifecycleRefused', () => {
     expect(legacyLifecycleRefused({ privacy: 'PUBLIC' })).toBe(true);
     expect(legacyLifecycleRefused({ privacy: 'SECURE' })).toBe(false);
     expect(legacyLifecycleRefused({ privacy: null })).toBe(false);
+  });
+});
+
+describe('a deposit on a deal that is over', () => {
+  it('is refused once the escrow is closed or the buyer address was, and not before', () => {
+    for (const on of ['Settled', 'Refunded', 'Shredded']) expect(depositClosedRefusal(on, null)).toMatchObject({ status: 409, code: 'DEAL_CLOSED' });
+    expect(depositClosedRefusal(null, new Date())).toMatchObject({ code: 'DEAL_CLOSED' });
+    expect(depositClosedRefusal('Active', new Date())).toMatchObject({ code: 'DEAL_CLOSED' });
+    for (const on of [null, 'None', 'Created', 'Funded', 'Active', 'Disputed']) expect(depositClosedRefusal(on, null)).toBeNull();
   });
 });
