@@ -60,7 +60,8 @@ All are at error level in `journalctl -u settlx-deal-engine`, the same one at mo
 ### Too many small outputs
 
 Each payment spends whole outputs of the treasury and each one costs the miner fee of about 58 vB. A payout that needs many
-is not started, and nothing of it is burned, while its quote does not cover them. There is no consolidation yet (H33). Send the
+is paid with a little of the platform's own, at most `RAILS_BITCOIN_MAX_PLATFORM_FEE` satoshis above its quote. One that even
+this does not cover, or that needs more than 20 outputs, is not started and nothing of it is burned. There is no consolidation yet (H33). Send the
 treasury one output of at least the figure the alarm gives, and the payout goes on the next pass. To join the small ones,
 stop the rail as above, spend them from the treasury key in one transaction to the treasury's own address, let it confirm, and
 turn the rail on again; do it only while no payment is open (`GET /v1/rails/bitcoin/unconfirmed` is empty and no Bitcoin payout is

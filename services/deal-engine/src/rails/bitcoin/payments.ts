@@ -72,10 +72,10 @@ import { TAPROOT_DUST_SATS, treasuryAddress, TAPROOT_INPUT_VBYTES } from './swee
  *
  * WHAT THE PLATFORM PAYS. A quote assumes two treasury outputs. A payment that
  * needs more of them, so many that its quote no longer covers the relay floor
- * of its size, is not started: `ready` keeps the row unburned until the
- * treasury's outputs are larger. One already burned is paid all the same: the
- * platform adds to the quote, at most RAILS_BITCOIN_MAX_PLATFORM_FEE satoshis
- * a payout, never the customer, whose net does not change. The allowance is on
+ * of its size, is paid all the same: the platform adds to the quote, at most
+ * RAILS_BITCOIN_MAX_PLATFORM_FEE satoshis a payout, never the customer, whose
+ * net does not change. One that even this does not cover is not started:
+ * `ready` keeps the row unburned until the treasury's outputs are larger. The allowance is on
  * the record (`platformSats`), every use of it is raised, and the reserve
  * report counts it (platformFeeOf).
  *
@@ -313,7 +313,7 @@ export interface BitcoinPaymentRecord {
   netSats: bigint;
   /** The most this payment may spend on miners: the quote, and `platformSats` above it. */
   ceilingSats: bigint;
-  /** What of the ceiling is the platform's, above the row's quote; 0 but for a burned payout the quote cannot carry. */
+  /** What of the ceiling is the platform's, above the row's quote; 0 but for a payout the quote alone cannot carry. */
   platformSats: bigint;
   inputs: PaymentInput[];
   changeSats: bigint;
@@ -527,8 +527,8 @@ async function coinsFor(d: BitcoinPaymentDeps, destination: string, split: Bitco
 const SMALL_OUTPUTS = 'the treasury is in too many small outputs';
 
 /**
- * Why a payout is not started now, or null: what would pay it, within its quote, must be in the treasury before anything of
- * it is burned. Short, it waits for what is on its way; in too many small outputs, for a larger one, and that is raised.
+ * Why a payout is not started now, or null: what would pay it, within its quote and what the platform may add to it, must be
+ * in the treasury before anything of it is burned. Short, it waits for what is on its way; in too many small outputs, for a larger one, and that is raised.
  */
 async function notReady(d: BitcoinPaymentDeps, w: WithdrawalRow): Promise<string | null> {
   const split = splitOfRow(w);
@@ -538,9 +538,12 @@ async function notReady(d: BitcoinPaymentDeps, w: WithdrawalRow): Promise<string
     await raiseTreasuryShort(d, w, c.need);
     return `the treasury has not ${c.need} sat in outputs ${d.confirmations} deep and unclaimed`;
   }
+  // What the platform may add is counted here as when it is paid (choose): ordinary small deposits must not stop payouts.
+  const most = d.maxPlatformFee ?? 0n;
+  if (c.verdict === 'OVER_QUOTE' && c.floor - split.minerFeeCapSats <= most) return null;
   const why = c.verdict === 'TOO_MANY'
     ? `${SMALL_OUTPUTS}: this payout needs more than ${MAX_PAYMENT_INPUTS} of them`
-    : `${SMALL_OUTPUTS}: this payout needs ${c.inputs.length} of them, a miner fee of ${c.floor} sat at least, and its quote is ${split.minerFeeCapSats} sat`;
+    : `${SMALL_OUTPUTS}: this payout needs ${c.inputs.length} of them, a miner fee of ${c.floor} sat at least, and its quote is ${split.minerFeeCapSats} sat and RAILS_BITCOIN_MAX_PLATFORM_FEE (${most}) does not cover the rest`;
   raise(d, `not-started:${w.redemptionRef}`, `a payout is not started, nothing of it is burned: ${why}. Send the treasury one output of ${c.need} sat or more`, {
     withdrawalId: w.id, treasury: treasuryAddress({ network: d.network as any, treasuryKey: d.treasuryKey }),
   });
@@ -549,7 +552,7 @@ async function notReady(d: BitcoinPaymentDeps, w: WithdrawalRow): Promise<string
 
 /**
  * The plan of a payment: its inputs, change and fee, or a throw that can clear (the treasury short, no estimate). Called for
- * a burned payout only, so what its quote cannot carry is the platform's to pay, up to `maxPlatformFee`.
+ * a burned payout only, so what its quote cannot carry is the platform's to pay, up to `maxPlatformFee` (notReady counts it too).
  */
 async function choose(
   d: BitcoinPaymentDeps, w: Pick<WithdrawalRow, 'id' | 'destination' | 'redemptionRef'>, split: BitcoinWithdrawalSplit, mine?: Set<string>,
@@ -581,7 +584,7 @@ async function choose(
   if (fee < c.floor) fee = c.floor;
   const platformSats = ceilingSats - split.minerFeeCapSats;
   if (platformSats > 0n) {
-    raise(d, `platform-fee:${w.redemptionRef}`, `the platform pays ${fee - split.minerFeeCapSats} sat of miner fee above the quote of a burned payout: ${SMALL_OUTPUTS}`, { ...facts, feeSats: fee.toString(), mostSats: platformSats.toString() });
+    raise(d, `platform-fee:${w.redemptionRef}`, `the platform pays ${fee - split.minerFeeCapSats} sat of miner fee above the quote of a payout: ${SMALL_OUTPUTS}`, { ...facts, feeSats: fee.toString(), mostSats: platformSats.toString() });
   }
   // The outputs cover the ceiling and a dust change: the change is never under dust, whatever fee up to the ceiling.
   return { inputs: c.inputs, changeSats: c.total - split.netSats - fee, feeSats: fee, feeRateMilli: (fee * 1000n) / BigInt(c.vsize), ceilingSats, platformSats };

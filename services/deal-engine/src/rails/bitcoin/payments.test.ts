@@ -602,10 +602,30 @@ describe('a treasury in too many small outputs (I1)', () => {
   const at1 = () => { const t = setup({ utxos: [120_000, 120_000, 120_000, 120_000] }); t.chain.feeRates = { '3': 1 }; return t; };
   const quoted = (over: Partial<WithdrawalRow> = {}) => row(DEST.wpkh, 4_200n, 3n, over);
 
+  it('starts a payout its quote and the platform\'s allowance cover together, to the satoshi, and none beyond', async () => {
+    // Four inputs: 315 sat at the relay floor, 15 above the quote.
+    for (const [bound, status, burned] of [[15n, 'PAID', 1], [14n, 'REQUESTED', 0]] as const) {
+      const t = at1();
+      const w = quoted({ status: 'REQUESTED', purpose: 'PUBLIC_PAYOUT', burnTx: null });
+      const net = w.net;
+      const r = run(t, w, bound);
+      await r.pass();
+      expect([bound, w.status, r.burned.length, w.net]).toEqual([bound, status, burned, net]);
+      expect(r.alerts).toHaveLength(1);
+      if (burned) {
+        const [p] = [...t.store.rows.values()];
+        expect([p.feeSats, p.platformSats, platformFeeOf(p)]).toEqual([315n, 15n, 15n]);
+        expect(r.alerts[0]).toMatch(/the platform pays 15 sat of miner fee above the quote/);
+      } else {
+        expect(r.alerts[0]).toMatch(/not started, nothing of it is burned: .*RAILS_BITCOIN_MAX_PLATFORM_FEE \(14\)/);
+      }
+    }
+  });
+
   it('is why a payout is not started: nothing is burned, it is raised, and it goes once one output is large enough', async () => {
     const t = at1();
     const w = quoted({ status: 'REQUESTED', purpose: 'PUBLIC_PAYOUT', burnTx: null });
-    const r = run(t, w);
+    const r = run(t, w, 0n);
     await r.pass();
     await r.pass();
     expect([w.status, r.burned, t.store.rows.size]).toEqual(['REQUESTED', [], 0]);
@@ -645,7 +665,7 @@ describe('a treasury in too many small outputs (I1)', () => {
     expect(p.platformSats).toBe(2_000n);
     expect(p.ceilingSats).toBe(quote + 2_000n);
     expect(platformFeeOf(p)).toBe(p.feeSats > quote ? p.feeSats - quote : 0n);
-    expect(r.alerts).toEqual([expect.stringMatching(/the platform pays \d+ sat of miner fee above the quote of a burned payout/)]);
+    expect(r.alerts).toEqual([expect.stringMatching(/the platform pays \d+ sat of miner fee above the quote of a payout/)]);
     // The record still answers for its row: the next pass finds it paid and sends nothing.
     expect(await t.pay(w)).toBe(p.txid);
     expect(t.sent).toHaveLength(1);

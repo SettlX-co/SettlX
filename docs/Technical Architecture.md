@@ -1054,7 +1054,8 @@ record. The withdrawal runner is the one the other rails use; only its payment d
   payment may spend, and what is not spent stays in the treasury as change. A row
   written without the quote is refused for good by the payer after its burn.
 - *Ready before the burn.* Nothing of a payout is burned until the treasury's outputs, N
-  deep and unclaimed, can pay it within its quote. Until then it waits as `REQUESTED`.
+  deep and unclaimed, can pay it within its quote and what the platform may add to it (below).
+  Until then it waits as `REQUESTED`.
 - *The burn.* The runner burns the gross from the hot wallet in mBTC
   (`redeemWithPermit` through `sx.withToken(mirrorToken)`); a public payout first has the
   Issuer approved on the mBTC token. The row is `PAID` once a node has the payment
@@ -1101,12 +1102,13 @@ and an input spent N deep, in a block on the best chain, by another transaction.
   whatever confirms, credited deposits not swept yet included, is raised at error level
   (`raiseTreasuryShort`) until someone sends it bitcoin.
 - *Many small outputs.* A quote assumes two treasury outputs. A payout that needs so many
-  that its quote is under the relay floor is not started, and that is raised. One already
-  burned (its outputs were spent by another in between) is paid all the same: the platform
-  adds to the quote, at most `RAILS_BITCOIN_MAX_PLATFORM_FEE` satoshis (2 000 unless set,
-  never above 100 000), and the payee still gets the row's `net`. The allowance is on the
-  payment (`platform_fee_sats`), each use is raised, and the reserve report counts what was
-  paid (`platformFeeSats`). Consolidating the treasury is still to be built.
+  that its quote is under the relay floor is paid all the same: the platform adds to the
+  quote, at most `RAILS_BITCOIN_MAX_PLATFORM_FEE` satoshis (2 000 unless set, never above
+  100 000), and the payee still gets the row's `net`. The allowance is on the payment
+  (`platform_fee_sats`), each use is raised, and the reserve report counts what was paid
+  (`platformFeeSats`). One that even this does not cover, or that needs more than 20
+  outputs, is not started, nothing of it is burned, and that is raised. Consolidating the
+  treasury is still to be built.
 - *A Bitcoin payout is never returned to the ledger.* There is no BTC ledger, and the
   return would re-mint in the USD mirror, so a STUCK Bitcoin payout is retried (an
   operator can first abandon its payment) and `returnStuckPayout` refuses it.

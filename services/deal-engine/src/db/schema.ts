@@ -1438,7 +1438,7 @@ export const bitcoinPayments = pgTable('bitcoin_payments', {
   netSats: bigint('net_sats', { mode: 'bigint' }).notNull(),
   /** The most it may spend on miners, first or by replacement: the quoted miner fee, and platform_fee_sats above it. */
   ceilingSats: bigint('ceiling_sats', { mode: 'bigint' }).notNull(),
-  /** What of the ceiling is the platform's to pay, above the quote (0047); 0 but for a burned payout its quote cannot carry. */
+  /** What of the ceiling is the platform's to pay, above the quote (0047); 0 but for a payout its quote alone cannot carry. */
   platformSats: bigint('platform_fee_sats', { mode: 'bigint' }).notNull().default(sql`0`),
   /** The treasury outputs it spends: [{ txid, vout, sats }], sats as decimal strings; the same in every version. */
   inputs: jsonb('inputs').notNull(),
