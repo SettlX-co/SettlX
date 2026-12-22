@@ -40,6 +40,21 @@ describe('payoutTooSmall', () => {
   });
 });
 
+describe('the figures beside the sentence', () => {
+  const least = async () => bitcoinMinimumPayout(NET, WPKH, 12n);
+  it('are exact decimals, each also in the sentence', async () => {
+    const r = (await payoutTooSmall(5n, 'TRANCHE', least))!;
+    expect(r.figures).toEqual({ payment: 'TRANCHE', given: '0.000005', minimum: '0.000015', minerFee: '0.000012', dustSats: '294' });
+    const f = (await refundsTooSmall({ totalAmount: '0.0001', feeBps: 100 }, least))!;
+    expect(f.figures).toMatchObject({ payment: 'FUND', given: '0.000009', minimum: '0.000015', minerFee: '0.000012', fund: '0.00001', platformFee: '0.000001' });
+    expect(f.error).toContain(`A price of ${f.figures!.enoughPrice} BTC`);
+    for (const x of [r, f]) for (const [k, v] of Object.entries(x.figures!)) if (k !== 'payment') expect(x.error).toContain(v);
+  });
+  it('are left out when there is no quote to give them', async () => {
+    expect(await payoutTooSmall(5n, 'PRICE', async () => { throw new Error('no estimate'); })).not.toHaveProperty('figures');
+  });
+});
+
 describe('refundsTooSmall: what a BTC deal can owe its buyer', () => {
   const least = async () => bitcoinMinimumPayout(NET, WPKH, 12n); // 15 units
   const at = (totalAmount: string, feeBps: number) => refundsTooSmall({ totalAmount, feeBps }, least);

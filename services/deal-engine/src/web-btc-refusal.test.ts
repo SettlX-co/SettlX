@@ -13,17 +13,21 @@ const CHAIN = 'bitcoin-testnet';
 const WALLET = 'tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx';
 const min = bitcoinMinimumPayout(CHAIN, WALLET, 12n);
 const b = (v: bigint) => ethers.formatUnits(v, BTC.mirrorDecimals);
-const asError = (body: unknown) => ({ body });
+/** As the route sends a refusal: the sentence, the code and the figures side by side. */
+const asError = (r: any) => {
+  const { figures, status, ...body } = r ?? {};
+  return { status, body: { ...body, ...(figures ?? {}) } };
+};
 const en = translator('en');
 
 describe('an amount too small for Bitcoin, in the reader\'s language', () => {
-  // The engine's own refusals, so a sentence that changes there fails here rather than on a screen.
+  // The engine's own refusals, their figures beside the sentence.
   it.each(LOCALES)('keeps every figure the engine gives (%s)', async (l) => {
     const t = translator(l);
     const fund = await refundsTooSmall({ totalAmount: '0.0001', feeBps: 100 }, async () => min);
     const text = modeRefusal(asError(fund), t, 'create', CHAIN)!;
     expect(text.field).toBe('amount');
-    const price = /A price of (\S+) BTC/.exec(fund!.error)![1];
+    const price = fund!.figures!.enoughPrice!;
     for (const figure of ['0.000009', b(min.gross), b(min.minerFee), price]) expect(text.text).toContain(`${figure} BTC`);
     expect(text.text).not.toContain('guaranty fund of this deal');
     for (const what of ['PRICE', 'TRANCHE', 'REFUND', 'DEPOSIT'] as const) {
@@ -38,6 +42,15 @@ describe('an amount too small for Bitcoin, in the reader\'s language', () => {
     const texts = await Promise.all((['PRICE', 'TRANCHE', 'REFUND', 'DEPOSIT'] as const).map(async (w) =>
       modeRefusal(asError(await payoutTooSmall(5n, w, async () => min)), en, 'accept', CHAIN)!.text));
     expect(new Set(texts).size).toBe(4);
+  });
+
+  it('never reads a figure out of the sentence: the fields alone, whatever it says', async () => {
+    const r = asError(await payoutTooSmall(5n, 'TRANCHE', async () => min));
+    r.body.error = 'the smallest payment of this deal is 9 BTC, and a payment to this wallet takes at least 8 BTC now: 7 BTC of miner fee';
+    expect(modeRefusal(r, en, 'accept', CHAIN)!.text).toContain('0.000005 BTC');
+    expect(modeRefusal(r, en, 'accept', CHAIN)!.text).not.toMatch(/[789] BTC/);
+    const bare = modeRefusal(asError({ code: 'BTC_AMOUNT_TOO_SMALL', error: r.body.error }), en, 'accept', CHAIN)!.text;
+    expect(bare).toBe(en('btc.refusal.tooSmall.OTHER', { detail: r.body.error }));
   });
 
   it('shows the engine\'s sentence with its figures when it is one the app does not know', () => {

@@ -2,8 +2,9 @@ import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import QRCode from 'qrcode';
 import { Check, Copy, ExternalLink } from 'lucide-react';
-import type { RailDeposit } from './api';
-import { btcToPay, fmtBtc } from './btc';
+import type { BitcoinFunding } from './api';
+import { fmtBtc } from './btc';
+import { safeLink } from './btc-funding';
 import { isTestNetwork, railLabel } from './rail-names';
 import { StatusPill } from './components/StatusPill';
 import { TestNetworkNotice } from './components/TestNetworkNotice';
@@ -30,34 +31,35 @@ function CopyButton({ value, label }: { value: string; label: string }) {
 /**
  * Paying a deposit in bitcoin: the amount, the address and the network, each
  * on its own line with its own copy button, and the payment link of the API
- * (as a link and as a QR code) that fills in the first two. Once a part has
- * arrived it asks for the rest; the link, made for the whole amount, is then
- * left out and the code carries the address alone.
+ * (as a link and as a QR code) that fills in the first two. What to send is
+ * the server's answer (btc-funding.ts): the whole, or what is still missing
+ * once a part has come. The day the address stops counting is said with it.
  */
-export function BtcPayCard({ deposit, feePct, onSent }: {
-  deposit: RailDeposit;
-  /** The transfer fee as a percentage, for the text. */
-  feePct: string;
-  /** The buyer says the payment left. Left out where the card is only looked at again. */
-  onSent?: () => void;
+export function BtcPayCard({ pay, network, feePct, fee, onSent }: {
+  pay: NonNullable<BitcoinFunding['pay']>; network: string;
+  /** The transfer fee as a percentage, for the text; and what it takes of this amount, null when that is not known (a part). */
+  feePct: string; fee: { fee: string; net: string } | null;
+  /** The buyer says the payment left. */
+  onSent: () => void;
 }) {
   const { t } = useTranslation();
-  const pay = btcToPay(deposit);
-  const chain = railLabel(deposit.network);
+  const chain = railLabel(network);
+  const link = safeLink(pay);
   const [qr, setQr] = useState('');
-  const code = pay.uri ?? pay.address;
+  const code = link ?? '';
   useEffect(() => {
     let stop = false;
     setQr('');
+    if (!code) return;
     QRCode.toDataURL(code, { margin: 1, width: 168, color: { dark: '#1a1a1a', light: '#ffffff' } }).then((x) => { if (!stop) setQr(x); }).catch(() => {});
     return () => { stop = true; };
   }, [code]);
-  const scan = pay.uri ? t('btc.pay.scan') : t('btc.pay.scanAddress');
+  const scan = t('btc.pay.scan');
 
   return (
     <div className="rounded-xl border border-gold/30 p-4 space-y-4">
-      <TestNetworkNotice network={deposit.network} />
-      {pay.rest && <p className="text-sm text-cream">{t('btc.fund.partly', { received: fmtBtc(deposit.received), amount: fmtBtc(deposit.amount) })}</p>}
+      <TestNetworkNotice network={network} />
+      {pay.rest && <p className="text-sm text-cream">{t('btc.fund.rest')}</p>}
       <div className="flex flex-wrap items-start gap-5">
         <div className="flex-1 min-w-[15rem] space-y-4">
           <div>
@@ -77,7 +79,7 @@ export function BtcPayCard({ deposit, feePct, onSent }: {
             <div className="label mb-1">{t('btc.pay.network')}</div>
             <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
               <span className="text-cream font-medium">{chain}</span>
-              {isTestNetwork(deposit.network) && <StatusPill label={t('btc.testNetwork')} tone="gold" />}
+              {isTestNetwork(network) && <StatusPill label={t('btc.testNetwork')} tone="gold" />}
               <CopyButton value={chain} label={t('btc.pay.copyNetwork')} />
             </div>
           </div>
@@ -89,18 +91,18 @@ export function BtcPayCard({ deposit, feePct, onSent }: {
           </div>
         )}
       </div>
+      <p className="text-sm text-cream font-medium">{t('btc.pay.deadline', { date: new Date(pay.payBy).toLocaleString() })}</p>
       <ul className="text-xs text-cream-dim list-disc pl-5 space-y-1">
-        {!pay.rest && <li>{t('btc.pay.feeIncluded', { pct: feePct, fee: fmtBtc(deposit.fee), net: fmtBtc(deposit.net) })}</li>}
+        {fee && <li>{t('btc.pay.feeIncluded', { pct: feePct, fee: fmtBtc(fee.fee), net: fmtBtc(fee.net) })}</li>}
         <li>{t('btc.pay.walletFee')}</li>
         <li>{t('btc.pay.onlyNetwork', { chain })}</li>
         <li>{t('btc.pay.time')}</li>
       </ul>
-      {(onSent || pay.uri) && (
-        <div className="flex flex-wrap gap-2">
-          {pay.uri && <a className="btn text-sm inline-flex items-center gap-1.5" href={pay.uri}><ExternalLink size={13} />{t('btc.pay.openWallet')}</a>}
-          {onSent && <button type="button" className="btn-gold text-sm" onClick={onSent}>{t('payModal.iSent')}</button>}
-        </div>
-      )}
+      <p className="text-sm text-cream">{t('btc.pay.already')}</p>
+      <div className="flex flex-wrap gap-2">
+        {link && <a className="btn text-sm inline-flex items-center gap-1.5" href={link}><ExternalLink size={13} />{t('btc.pay.openWallet')}</a>}
+        <button type="button" className="btn-gold text-sm" onClick={onSent}>{t('payModal.iSent')}</button>
+      </div>
     </div>
   );
 }

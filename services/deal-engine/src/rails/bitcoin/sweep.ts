@@ -281,6 +281,20 @@ async function plan(
   return new Set(inputs.map((u) => u.depositRef));
 }
 
+/** Why a sweep may still confirm, or null when the chain shows it nowhere and none of its inputs spent. Reads only (the operators' view asks it too). */
+export async function sweepMayConfirm(chain: Pick<SweepDeps['chain'], 'tx' | 'utxos'>, s: SweepRecord): Promise<string | null> {
+  if (await chain.tx(s.txid)) return 'the sweep is known on chain (in a mempool or mined): it may confirm';
+  for (const i of s.inputs) {
+    const funding = await chain.tx(i.txid);
+    if (!funding || !funding.status.confirmed) continue; // not on the best chain: the sweep cannot spend it now
+    const address = funding.vout[i.vout]?.scriptpubkey_address;
+    if (!address) return `input ${i.txid}:${i.vout} has no address the explorer names: cannot prove it unspent`;
+    const unspent = (await chain.utxos(address)).some((u) => u.txid.toLowerCase() === i.txid.toLowerCase() && u.vout === i.vout);
+    if (!unspent) return `input ${i.txid}:${i.vout} is spent by something (perhaps this sweep, on a lagging backend)`;
+  }
+  return null;
+}
+
 /**
  * An operator's way out of an open sweep that can never confirm (a deposit
  * input REORGED_AFTER_CREDIT jams it for good, since a sweep is never
@@ -303,15 +317,8 @@ export async function abandonBitcoinSweep(
 ): Promise<{ abandoned: boolean; reason: string }> {
   const open = await d.store.open();
   if (!open || open.id !== sweepId) return { abandoned: false, reason: 'that is not the open sweep' };
-  if (await d.chain.tx(open.txid)) return { abandoned: false, reason: 'the sweep is known on chain (in a mempool or mined): it may confirm' };
-  for (const i of open.inputs) {
-    const funding = await d.chain.tx(i.txid);
-    if (!funding || !funding.status.confirmed) continue; // not on the best chain: the sweep cannot spend it now
-    const address = funding.vout[i.vout]?.scriptpubkey_address;
-    if (!address) return { abandoned: false, reason: `input ${i.txid}:${i.vout} has no address the explorer names: cannot prove it unspent` };
-    const unspent = (await d.chain.utxos(address)).some((u) => u.txid.toLowerCase() === i.txid.toLowerCase() && u.vout === i.vout);
-    if (!unspent) return { abandoned: false, reason: `input ${i.txid}:${i.vout} is spent by something (perhaps this sweep, on a lagging backend)` };
-  }
+  const mayConfirm = await sweepMayConfirm(d.chain, open);
+  if (mayConfirm) return { abandoned: false, reason: mayConfirm };
   if (!(await d.store.abandon(open.id, open.state))) return { abandoned: false, reason: 'the sweep changed meanwhile: read it again' };
   (d.log ?? (() => {}))(`bitcoin ${d.network}: sweep abandoned by an operator; its deposits are free for the next sweep`, { sweep: open.id, txid: open.txid });
   return { abandoned: true, reason: 'abandoned: the chain shows it nowhere and none of its inputs spent' };

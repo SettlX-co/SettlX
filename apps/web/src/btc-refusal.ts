@@ -1,34 +1,19 @@
 /**
- * The server's refusals of a deal in BTC, in the reader's language
- * (mode-refusal.ts calls this for the codes below).
- *
- * BTC_AMOUNT_TOO_SMALL is the one whose figures matter: how much it is, the
- * least Bitcoin can carry now, and the miner fee in it. The server gives them
- * only inside its sentence (rails/bitcoin/minimum.ts), so they are read out of
- * it; a sentence that is not known is shown as it came, behind ours. The test
- * web-btc-refusal.test.ts reads the server's own sentences.
+ * BTC_AMOUNT_TOO_SMALL in the reader's language (mode-refusal.ts calls this):
+ * an amount a deal in BTC could owe someone under what Bitcoin can carry now.
+ * The server sends its figures as fields beside its sentence
+ * (rails/bitcoin/minimum.ts); without them the sentence is shown as it came.
  */
 type T = (key: string, opts?: Record<string, unknown>) => string;
 
-/** What the server calls the payment that is too small, and ours for it. */
-const PAYMENT: Array<[string, 'PRICE' | 'TRANCHE' | 'REFUND' | 'DEPOSIT']> = [
-  ['the price of this deal', 'PRICE'],
-  ['the smallest payment of this deal', 'TRANCHE'],
-  ['the smallest refund of this deal', 'REFUND'],
-  ['what the buyer would have paid into this deal', 'DEPOSIT'],
-];
+/** What is too small; FUND is what is left of the guaranty fund at the end. */
+const PAYMENTS = ['FUND', 'PRICE', 'TRANCHE', 'REFUND', 'DEPOSIT'];
 
-export function btcTooSmall(sentence: string, t: T): string {
-  const figure = (pattern: RegExp) => pattern.exec(sentence)?.[1];
-  const least = figure(/takes at least (\d+(?:\.\d+)?) BTC/);
-  const miner = figure(/(\d+(?:\.\d+)?) BTC of miner fee/);
-  if (least && miner) {
-    const left = figure(/the (\d+(?:\.\d+)?) BTC left goes back/);
-    const price = figure(/A price of (\d+(?:\.\d+)?) BTC/);
-    if (left && price) return t('btc.refusal.tooSmall.FUND', { left, least, miner, price });
-    const kind = PAYMENT.find(([words]) => sentence.startsWith(words))?.[1];
-    const amount = figure(/ is (\d+(?:\.\d+)?) BTC, and a payment/);
-    if (kind && amount) return t(`btc.refusal.tooSmall.${kind}`, { amount, least, miner });
-  }
-  return t('btc.refusal.tooSmall.OTHER', { detail: sentence });
+export function btcTooSmall(body: Record<string, unknown> | undefined, t: T): string {
+  const { payment, given, minimum, minerFee, enoughPrice } = body ?? {};
+  const known = PAYMENTS.includes(String(payment)) && [given, minimum, minerFee, ...(payment === 'FUND' ? [enoughPrice] : [])].every((x) => typeof x === 'string');
+  if (!known) return t('btc.refusal.tooSmall.OTHER', { detail: String(body?.error ?? '') });
+  return payment === 'FUND'
+    ? t('btc.refusal.tooSmall.FUND', { left: given, least: minimum, miner: minerFee, price: enoughPrice })
+    : t(`btc.refusal.tooSmall.${payment}`, { amount: given, least: minimum, miner: minerFee });
 }

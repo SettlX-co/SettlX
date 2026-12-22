@@ -232,7 +232,8 @@ Customers only. `RAIL_UNAVAILABLE` (409) where the deployment has no accounts.
 | POST | `/v1/account/withdrawals` | `{ legs: [{ network, destination, amount }] }`, 1 to 10 legs, any chains, the same chain several times allowed. Passkey step-up `account-withdraw` bound to every leg. Debits the account, then burns from the hot wallet and pays each leg on its chain, net of 0.2%; a leg whose burn is refused is credited back (`WITHDRAW_REVERSED`). `RAIL_SHORT` when a chain cannot pay its legs; `ACCOUNT_SHORT` when the balance cannot. When a leg's rail fixes a fee at the request (Bitcoin's miner fee), the answer adds `quotes: [{ network, destination, amount, fee, net, minerFee }]`; otherwise it is unchanged. The deal withdrawal (`POST /v1/deals/:id/securex/withdrawals`) answers the same way. No customer route offers a Bitcoin rail today (its money is mBTC, every customer amount is in the USD mirror). |
 | GET | `/v1/deals/:id/securex/return-permit` | The one-time permit (EIP-2612, deal address → platform hot wallet) that lets what the deal pays this party return to their account; `{ needed: false }` once given. |
 | POST | `/v1/deals/:id/securex/return-permit` | `{ signature, deadline }`, signed with the party's deal key; applied at once. |
-| GET | `/v1/rails/withdrawals/stuck` | SettlX operators. Payouts burned and failing (`STUCK`): still owed, no longer retried. A row on a Bitcoin network has `currency: 'BTC'` and its amounts in mBTC. |
+| GET | `/v1/rails/withdrawals/stuck` | SettlX operators. Payouts burned and failing (`STUCK`): still owed, no longer retried. A row on a Bitcoin network has `currency: 'BTC'` and its amounts in mBTC, its `redemptionRef`, and its `payment` (below, *Bitcoin payment view*; `null` when none was prepared yet). |
+| GET | `/v1/rails/bitcoin/unconfirmed` | SettlX operators. Payouts taken as sent (`PAID`, `BURNED`) whose Bitcoin payment has not confirmed, so in no stuck or held list: `[{ id, status, network, destination, amount, net, currency: 'BTC', dealId, purpose, party, milestoneSeq, redemptionRef, payment }]`. Empty without a Bitcoin rail. |
 | POST | `/v1/rails/withdrawals/:id/retry` | SettlX operators. Back into the payout queue. |
 | POST | `/v1/rails/withdrawals/:id/return` | SettlX operators, passkey step-up `withdrawal-return`. Proven unpaid on its chain first (`ALREADY_PAID`, 409, when it was: marked paid, nothing returned); then closed (`RETURNED`), minted again on SecureX against that chain's collateral, and credited to the account (`WITHDRAW_REVERSED`). A payout on a rail whose money is not the USD mirror (Bitcoin, in mBTC) is never returned: `RETURN_REFUSED` (409), nothing read, minted or credited (there is no BTC ledger); retry it instead. The refusal adds that an operator can first abandon its Bitcoin payment where the chain allows. |
 | POST | `/v1/rails/bitcoin/sweeps/:id/abandon` | SettlX operators. Gives up the open Bitcoin sweep the chain shows nowhere and none of whose inputs it shows spent; its deposits go to the next sweep. Runs under the Bitcoin pass lock: `BITCOIN_PASS_RUNNING` (409) while a pass runs. `200 { ok, abandoned: true, reason, sweepId }`, or `409 { error, code: 'NOT_ABANDONED', abandoned: false }` with the reason. Audited as `BITCOIN_SWEEP_ABANDONED`. `404` without a Bitcoin rail. |
@@ -250,12 +251,9 @@ whose money is the BTC mirror, mBTC: 6 decimals, 100 satoshis a unit. It is on w
 network, the explorer URLs and the two secrets of `RAILS_BITCOIN_*` are set, and
 `SECUREX_BTC_TOKEN` is then required: the engine stops without it
 (`services/deal-engine/.env.example`).
-**No customer route offers it.** Every customer amount is in the USD mirror and BTC is
-not yet a deal or account currency, so the deposit, withdrawal, deal and loan routes list
-USD rails only. Bitcoin shows in the operator reports and the three operator routes
-below. The response shapes marked *unreachable* are implemented and tested against the
-adapter, and appear only once BTC is a deal or account currency
-(`docs/superpowers/plans/2026-11-27-bitcoin-rail-btc-currency-followup.md`).
+A public crypto deal can be in BTC (`currency: 'BTC'`, on a Bitcoin network): it is funded and
+paid out here. Accounts, secure deals, loans and back-to-back deals stay in the USD mirror and
+list USD rails only (`docs/superpowers/plans/2026-11-27-bitcoin-rail-btc-currency-followup.md`).
 
 **Operator routes.** SettlX operators (`requireSettlx`, as `/v1/rails/withdrawals/:id/retry`).
 Each takes a passkey step-up, bound to what it gives up: `bitcoin-sweep-abandon` (`sweepId`),
@@ -284,12 +282,21 @@ Each success is audited: `BITCOIN_SWEEP_ABANDONED`, or `BITCOIN_PAYMENT_ABANDONE
 `signed: false` (abandon-unsigned) or `signed: true` and the `conflict`
 (abandon-conflicted; `already: true` on a repeat).
 
+**Bitcoin payment view** (`payment` on the stuck, held and unconfirmed rows):
+`{ state, txid, createdAt, abandon, unchecked? }`. `state` is `PLANNED`, `SIGNED`, `BROADCAST`,
+`CONFIRMED`, `REORGED_AFTER_PAY`, `ABANDONED` or `ABANDONED_CONFLICTED`; `txid` the version that
+confirmed, else the current one, `null` while nothing is signed; `createdAt` when it was first
+planned. `abandon` is the abandon route that would be accepted on the row now: `'unsigned'`,
+`'conflicted'` or `null`. The chain is asked with the same checks as the route, at most once a
+minute per record; `unchecked: true` says the explorer did not answer. The route proves it again
+under the lock.
+
 **Reports.** Operators only.
 
 | Method | Path | Bitcoin in it |
 |---|---|---|
 | GET | `/v1/rails/reserves` | One entry per Bitcoin rail after the USD rails, with the same keys as a USD entry (`hot`, `inflow`, `vaultCap`, `vaults`, `moves`, `backing`, `owed`, `held`, `atRisk`, `covered`, `shortfall`, `reserved`) read in mBTC's decimals, plus `kind: 'bitcoin'`, `currency: 'BTC'`, `protected: false`, a `note` (Phase A: one hot key, no vault, nothing protected), `treasurySats` (what the treasury address holds, satoshis, confirmed or not), and `maxTreasury` (the configured ceiling in mBTC, `null` for none). `hot.balance` and `held` are the treasury in mBTC rounded down; `atRisk` equals `held`: the whole treasury. `covered` is whether `held` covers what is minted on the rail plus what is owed to burned withdrawals; it reads false between a mint and the sweep that moves it to the treasury. A rail whose explorer cannot be read is listed with the same keys, every figure zero, `covered: false` and `unavailable: true`; it never fails the other entries. |
-| GET | `/v1/rails/map` | `chains` lists every running rail, Bitcoin included. A Bitcoin entry has `currency: 'BTC'`, `protected: false`, a `note`, its treasury as `hot` and `held`, all of it as `atRisk`, `mintedOnSecurex` read in mBTC, `covered`, `free` (what it can pay out now: the smaller of its backing and its capacity, less what is queued), and the stuck and held counts as other entries; unreadable, it is `{ network, unavailable: true, currency: 'BTC', protected: false, ... }` zeroed. `securex.btc` is `{ token, minted, backed, earlierOrigins }` for the mBTC mirror, and `checks.btcMintedIsBacked` compares its supply with the backing of the Bitcoin origins (the USD `everythingMintedIsBacked` is computed as before and never counts a Bitcoin origin). |
+| GET | `/v1/rails/map` | `chains` lists every running rail, Bitcoin included. A Bitcoin entry has `currency: 'BTC'`, `protected: false`, a `note`, its treasury as `hot` and `held`, all of it as `atRisk`, `mintedOnSecurex` read in mBTC, `covered`, `free` (what it can pay out now: the smaller of its backing and its capacity, less what is queued), and the stuck and held counts as other entries; `sweeps`, the open sweep of its deposits (none or one), `{ id, state: 'PLANNED' \| 'BROADCAST', txid, amount, createdAt, abandon, unchecked? }`, `amount` in BTC and `abandon` whether the sweep abandon route would accept it now (given while the explorer cannot be read too); unreadable, it is `{ network, unavailable: true, currency: 'BTC', protected: false, ... }` zeroed. `securex.btc` is `{ token, minted, backed, earlierOrigins }` for the mBTC mirror, and `checks.btcMintedIsBacked` compares its supply with the backing of the Bitcoin origins (the USD `everythingMintedIsBacked` is computed as before and never counts a Bitcoin origin). |
 
 **Refusals on existing routes.**
 
@@ -300,13 +307,17 @@ Each success is audited: `BITCOIN_SWEEP_ABANDONED`, or `BITCOIN_PAYMENT_ABANDONE
 
 A refused, never-burned Bitcoin account withdrawal is not credited back to the USDC ledger by the accounts pass: it stays `FAILED` and an alarm is raised, since there is no BTC ledger.
 
-**Response shapes added, *unreachable* until BTC is a deal or account currency.** All
+**Response shapes on a deal in BTC.** All
 additive: a Stellar or EVM answer is byte-identical.
 
 | Where | Addition |
 |---|---|
 | `GET /v1/deals/:id/payouts` | On a BTC deal: `currency: 'BTC'`, and `heldAmounts`, a list of `{ party, amount, reason }`: money owed that waits on the miner fee, on the deal address or already collected. `reason` is `MINER_FEE` (too small for the fee of now and the dust limit) or `NO_FEE_QUOTE` (the explorer does not answer, or the rate is above the cap); both are tried again every pass. `waitingForWallet` then lists only what the wallet itself stops. |
 | Deposit views (deal, account and loan deposits: `GET /v1/deals/:id/securex/deposits`, the account deposits) | On a Bitcoin row: `sats` (a string: the amount asked for, in satoshis, mirror units x 100) and `paymentRequest` (a BIP-21 URI, `bitcoin:<address>?amount=<BTC>`); `address` is the deposit's own Taproot address. No `escrow`, `token` or `chainId`. |
+| `GET /v1/deals/:id/securex/deposits`, to the deal's parties and operators | `bitcoin`: what the buyer is to do now, all the deal's deposits together. `step` is `funded`, `open` (no address to pay: open one), `pay`, `wait` (what is on its way covers the deal: nothing more to send) or `new_address` (the address lapsed: it must not be paid any more, open another). `pay` (`pay` only) is `{ depositId, address, sats, amount, paymentRequest, rest, payBy, creditUntil }`: exactly what to send now, `rest` once a part has come. `following` is the deposit whose payment is on its way, `onItsWay` that amount in BTC, `late` and `tooSmall` the payments (`{ txid, amount }`) that are not credited: come after the deadline (an operator decides), or under what can be. |
+| `POST /v1/deals/:id/securex/deposits` | A payment is credited when first seen within 30 days of its deposit's opening (`creditUntil`). A day before (`payBy`) the deposit lapses: from then only what was seen on it in time counts as on its way, so another can be opened. Each payment is credited once, whichever address it went to. |
+| `GET /v1/deals/:id/securex/deposits/:depositId/progress` | For the deal's two parties and operators on a BTC deal (its buyer alone on any other). `paid` and `confirmations` are filled from what the deposit pass recorded (no explorer is asked), a payment in the mempool included, and `bitcoin` is added: `{ seen, state, seenSats, countedSats, need, payments, at, payBy, creditUntil }`. `state` is `waiting`, `seen` (mempool), `confirming`, `minting`, `credited`, `held` (the treasury is at its ceiling), `too_small`, `expired` or `reorganised` (left the chain after it was credited); with several payments, that of the one furthest from done, `payments[at]`. Each payment is `{ txid, vout, sats, state, confirmations, blockHeight, seenAt }`. `need` is `null` while the rail is off. |
+| `409 BTC_AMOUNT_TOO_SMALL` (creating or accepting a deal, opening a part deposit) | Beside `error`: `payment` (`PRICE`, `TRANCHE`, `REFUND`, `DEPOSIT`, or `FUND`: what is left of the guaranty fund), `given`, `minimum`, `minerFee` (exact decimals of BTC, as strings) and `dustSats`; for `FUND` also `fund`, `platformFee` and `enoughPrice`. |
 | `POST /v1/account/withdrawals` and `POST /v1/deals/:id/securex/withdrawals` (`201`) | `quotes: [{ network, destination, amount, fee, net, minerFee }]`, one per leg, only when a leg's rail fixed a fee at the request (Bitcoin's miner fee, in mBTC, rounded up to a mirror unit). `fee` is the 0.2% plus `minerFee`; `net` is what the destination receives. Absent otherwise. |
 | `RailView.kind` (the rail views operators read) | Can be `'bitcoin'`; its `asset` is `{ code: 'BTC', token }` and `devnet` is `false`: a Bitcoin test network cannot mint on demand, so there is no devnet-pay for it. |
 

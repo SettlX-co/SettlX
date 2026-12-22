@@ -2506,7 +2506,14 @@
       "openHint": "Vous obtenez une adresse Bitcoin réservée à ce deal. Le montant à envoyer est un peu supérieur à ce qui manque : les frais de transfert de {{pct}} % en sont prélevés.",
       "loading": "Lecture de ce dont ce deal a besoin…",
       "paused": "Les paiements Bitcoin sont suspendus sur SettlX pour le moment : ce deal ne peut pas encore être financé. N’envoyez rien à une adresse notée auparavant. Cette page vérifie de nouveau toute seule.",
-      "partly": "{{received}} BTC sont arrivés sur {{amount}}. Envoyez ce qui manque à la même adresse."
+      "rest": "Une partie est déjà arrivée. Envoyez seulement ce qui manque encore.",
+      "onItsWay": "{{amount}} BTC sont en route : Bitcoin les montre, mais ils ne sont pas encore comptés. Ne les envoyez pas de nouveau.",
+      "wait": "Votre paiement est en route. Il n’y a rien de plus à envoyer.",
+      "newTitle": "Ne payez plus l’adresse qui vous a été donnée",
+      "newBody": "Elle a atteint sa limite de temps : un paiement envoyé maintenant ne serait pas compté. Oubliez-la si vous l’avez notée, et obtenez-en une nouvelle ici.",
+      "newButton": "Obtenir une nouvelle adresse",
+      "late": "{{amount}} BTC sont arrivés après la limite de temps de leur adresse : ils n’ont pas été comptés. SettlX les a : contactez-les avec cette transaction.",
+      "tooSmall": "{{amount}} BTC sont arrivés, trop peu pour être comptés. Cela ne réduit pas ce que vous avez à envoyer."
     },
     "pay": {
       "title": "Envoyez exactement ce montant",
@@ -2524,12 +2531,18 @@
       "time": "Bitcoin ajoute un bloc toutes les 10 minutes environ, et nous en attendons plusieurs avant que le paiement compte. Prévoyez une heure ou plus.",
       "openWallet": "Ouvrir dans un portefeuille Bitcoin",
       "scan": "Scannez avec un portefeuille Bitcoin : il remplit l’adresse et le montant.",
-      "scanAddress": "Scannez avec un portefeuille Bitcoin pour remplir l’adresse, puis tapez le montant."
+      "deadline": "Envoyez avant le {{date}}. Ensuite, cette adresse ne compte plus ce qu’elle reçoit.",
+      "already": "Déjà envoyé ? N’envoyez pas de nouveau : un paiement peut mettre du temps à s’afficher ici.",
+      "marked": "Vous nous avez dit avoir envoyé {{amount}} BTC. Le paiement s’affiche ici dès que Bitcoin l’a reçu. Déjà envoyé ? N’envoyez pas de nouveau : cela peut mettre du temps à s’afficher.",
+      "unmark": "Je ne l’ai pas envoyé : montrer l’adresse"
     },
     "progress": {
-      "confirmed": "Confirmé sur {{chain}}",
-      "waiting": "Nous affichons le paiement une fois confirmé par Bitcoin. Un bloc arrive toutes les 10 minutes environ et nous en attendons plusieurs : prévoyez une heure ou plus. Vous pouvez fermer cette page et revenir.",
-      "counted": "Compté sur votre deal"
+      "waiting": "Rien de visible pour l’instant. Un paiement s’affiche quelques minutes après avoir quitté votre portefeuille ; une plateforme d’échange peut mettre plus de temps à l’envoyer.",
+      "counted": "Compté sur votre deal",
+      "seen": "Vu sur {{chain}}",
+      "confirming": "Un bloc arrive toutes les 10 minutes environ. Vous pouvez fermer cette page : le suivi continue tout seul.",
+      "held": "Le paiement est confirmé et SettlX l’a reçu, mais sa trésorerie Bitcoin est à son plafond. Il sera compté tout seul dès qu’il y aura de la place. Il n’y a rien à renvoyer.",
+      "reorganised": "Bitcoin a écarté ce paiement après qu’il a été compté. Il compte toujours pour votre deal, et SettlX s’en occupe. Ne l’envoyez pas de nouveau."
     },
     "out": {
       "minerFee": "Frais de minage Bitcoin : pris sur chaque paiement et chaque remboursement, au tarif du jour.",
@@ -2585,7 +2598,7 @@
       "backed": "Tous les BTC émis sur SecureX sont couverts par des bitcoins",
       "payoutsMatch": "Le portefeuille chaud détient exactement les paiements en BTC encore à envoyer",
       "payoutsDiffer": "écart {{diff}} BTC : un paiement qui attend ses frais de minage, ou une anomalie si cela dure",
-      "noReturn": "Aucun compte SecureX ne détient de BTC : ce versement ne peut pas être rendu à un compte. Réessayez-le ; si son paiement Bitcoin est mort ou n’a jamais été signé, abandonnez d’abord ce paiement, ci-dessous.",
+      "noReturn": "Aucun compte SecureX ne détient de BTC : ce versement ne peut pas être rendu à un compte. Appuyez sur Réessayer. Si son paiement Bitcoin ne peut plus aboutir, un bouton ci-dessus permet d’abord de l’abandonner.",
       "unavailable": "Bitcoin ne peut pas être lu pour le moment : les montants de la trésorerie ne sont pas affichés. Cette page réessaie toute seule.",
       "treasuryHolds": "Trésorerie : {{amount}}",
       "noVault": "Une seule clé sur le serveur de SettlX et aucun coffre derrière : tout ce qu’elle contient est à risque.",
@@ -2597,15 +2610,30 @@
       "otherVolume": "Volume total (hors BTC)",
       "tvl": "TVL escrow (BTC)",
       "tvlHint": "Deals actifs en BTC : {{count}}",
-      "tvlUnread": "Illisible pour le moment"
+      "tvlUnread": "Illisible pour le moment",
+      "minutes": "{{n}} min",
+      "paymentLine": "Paiement Bitcoin : {{state}} · préparé il y a {{age}}",
+      "noPayment": "Aucun paiement Bitcoin préparé pour l’instant.",
+      "payment": {
+        "PLANNED": "préparé, non signé",
+        "SIGNED": "signé, pas encore envoyé",
+        "BROADCAST": "envoyé, non confirmé",
+        "CONFIRMED": "confirmé",
+        "REORGED_AFTER_PAY": "écarté par Bitcoin après confirmation",
+        "ABANDONED": "abandonné avant signature",
+        "ABANDONED_CONFLICTED": "abandonné, il ne pouvait plus être confirmé"
+      },
+      "unchecked": "Bitcoin ne peut pas être lu pour le moment : on ne sait pas si cela peut encore aboutir.",
+      "sweep": "Regroupement en cours",
+      "sweepLine": "{{state}} · préparé il y a {{age}}",
+      "sweepState": {
+        "PLANNED": "signé, pas encore envoyé",
+        "BROADCAST": "envoyé, non confirmé"
+      },
+      "unconfirmed": "Versements Bitcoin pas encore confirmés",
+      "unconfirmedHint": "Envoyés, en attente de Bitcoin : il n’y a normalement rien à faire. Un bouton n’apparaît que sur un versement qui ne pourra jamais être confirmé."
     },
     "rescue": {
-      "title": "Bitcoin : abandonner une transaction bloquée",
-      "intro": "Pour une transaction Bitcoin qui ne peut plus aboutir. Aucune de ces actions n’envoie d’argent. SettlX vérifie d’abord que la transaction est vraiment morte, et ne change rien sinon. L’identifiant à saisir est dans l’alerte enregistrée par le serveur de SettlX. Votre clé d’accès est demandée à chaque fois.",
-      "sweepId": "Identifiant du regroupement",
-      "payoutRef": "Référence du versement",
-      "badSweepId": "Un identifiant de regroupement ressemble à 1b4e28ba-2fa1-41d2-883f-0016d3cca427.",
-      "badPayoutRef": "Une référence de versement est 0x suivi de 64 caractères, de 0 à 9 et de a à f.",
       "button": "Abandonner…",
       "confirm": "Abandonner",
       "keep": "Ne rien changer",

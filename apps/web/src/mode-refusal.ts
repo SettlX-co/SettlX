@@ -58,7 +58,7 @@ const BTC_CODES = new Set(['CURRENCY_NOT_SUPPORTED', 'CURRENCY_CHAIN_MISMATCH', 
  * the request was about, where there is one: on Bitcoin a wallet is refused, and a rail does not answer, for reasons of its own.
  */
 export function modeRefusal(e: unknown, t: T, step: ModeStep, chain?: string | null): ModeRefusal | null {
-  const body = (e as { body?: { code?: unknown; error?: unknown } } | null)?.body;
+  const body = (e as { body?: { code?: unknown } & Record<string, unknown> } | null)?.body;
   const code = body?.code;
   if (typeof code !== 'string') return null;
   if (chain && railKind(chain) === 'bitcoin') {
@@ -66,7 +66,7 @@ export function modeRefusal(e: unknown, t: T, step: ModeStep, chain?: string | n
     if (code === 'RAIL_UNAVAILABLE') return { code, field: 'funding', text: t('btc.refusal.RAIL_UNAVAILABLE') };
   }
   if (!MODE_CODES.has(code)) return null;
-  if (code === 'BTC_AMOUNT_TOO_SMALL') return { code, field: FIELD_OF[code], text: btcTooSmall(String(body?.error ?? ''), t) };
+  if (code === 'BTC_AMOUNT_TOO_SMALL') return { code, field: FIELD_OF[code], text: btcTooSmall(body, t) };
   if (BTC_CODES.has(code)) return { code, field: FIELD_OF[code], text: t(`btc.refusal.${code}`) };
   // The same code means a different thing to each side: a buyer picks a seller
   // in their mode, a seller whose own mode moved after the deal was proposed

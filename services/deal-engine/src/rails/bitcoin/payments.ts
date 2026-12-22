@@ -836,6 +836,37 @@ export interface ConflictedAbandon {
 }
 
 /**
+ * The proof, both (a) and (b), that a signed payment can never confirm: the
+ * spend that conflicts with it, or why there is none. Reads the chain only, so
+ * the operators' view asks it too (operator-view.ts).
+ */
+export async function provenConflict(
+  d: Pick<BitcoinPaymentDeps, 'chain' | 'confirmations'>, r: BitcoinPaymentRecord,
+): Promise<{ conflict: NonNullable<ConflictedAbandon['conflict']> } | { reason: string }> {
+  const versions = versionsOf(r);
+  const ours = new Set(versions.map((v) => v.txid.toLowerCase()));
+  for (const v of versions) {
+    let known: Tx | null;
+    try { known = await d.chain.txAnywhere(v.txid); } catch (e) {
+      return { reason: `not every backend could say whether it knows version ${v.txid}: ${(e as Error).message}` };
+    }
+    if (known) return { reason: `version ${v.txid} is known on chain (in a mempool or mined): it may confirm` };
+  }
+  const tip = await d.chain.tip();
+  for (const u of r.inputs) {
+    const o = await d.chain.outspend(u.txid, u.vout);
+    if (!o.spent || !o.txid || ours.has(o.txid.toLowerCase())) continue;
+    const t = await d.chain.tx(o.txid);
+    if (!t?.status.confirmed) continue;
+    const h = t.status.block_height!;
+    if (tip - h + 1 < d.confirmations) continue;
+    if ((await d.chain.blockHash(h)) !== t.status.block_hash!.toLowerCase()) continue;
+    return { conflict: { input: outpoint(u.txid, u.vout), txid: o.txid.toLowerCase(), height: h } };
+  }
+  return { reason: `no input is proven spent ${d.confirmations} deep in the best chain by a transaction other than this payment's` };
+}
+
+/**
  * An operator's: give up a SIGNED, BROADCAST or REORGED_AFTER_PAY payment that
  * can NEVER confirm, only on the chain's proof, both of:
  *
@@ -866,28 +897,9 @@ export async function abandonConflictedBitcoinPayment(
     return { abandoned: false, reason: `the payment is ${r.state}: only a signed payment not confirmed is abandoned here` };
   }
   const versions = versionsOf(r);
-  const ours = new Set(versions.map((v) => v.txid.toLowerCase()));
-  for (const v of versions) {
-    let known: Tx | null;
-    try { known = await d.chain.txAnywhere(v.txid); } catch (e) {
-      return { abandoned: false, reason: `not every backend could say whether it knows version ${v.txid}: ${(e as Error).message}` };
-    }
-    if (known) return { abandoned: false, reason: `version ${v.txid} is known on chain (in a mempool or mined): it may confirm` };
-  }
-  const tip = await d.chain.tip();
-  let conflict: ConflictedAbandon['conflict'];
-  for (const u of r.inputs) {
-    const o = await d.chain.outspend(u.txid, u.vout);
-    if (!o.spent || !o.txid || ours.has(o.txid.toLowerCase())) continue;
-    const t = await d.chain.tx(o.txid);
-    if (!t?.status.confirmed) continue;
-    const h = t.status.block_height!;
-    if (tip - h + 1 < d.confirmations) continue;
-    if ((await d.chain.blockHash(h)) !== t.status.block_hash!.toLowerCase()) continue;
-    conflict = { input: outpoint(u.txid, u.vout), txid: o.txid.toLowerCase(), height: h };
-    break;
-  }
-  if (!conflict) return { abandoned: false, reason: `no input is proven spent ${d.confirmations} deep in the best chain by a transaction other than this payment's` };
+  const proof = await provenConflict(d, r);
+  if (!('conflict' in proof)) return { abandoned: false, reason: proof.reason };
+  const { conflict } = proof;
   if (!(await d.store.abandonConflicted(r.id, { state: r.state, version: r.version }))) {
     return { abandoned: false, reason: 'the payment changed meanwhile (confirmed or replaced): read it again' };
   }

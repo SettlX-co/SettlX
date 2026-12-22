@@ -10,6 +10,8 @@ import {
 } from './deposits';
 import { FakeChain, txidOf, type FakeTx } from './fake-chain.fixture';
 import { ALERT_MIN_INTERVAL_MS, Alarms } from './alarms';
+import { btcDepositSats } from './fees';
+import { bitcoinFunding, type BtcDepositFacts } from './funding-view';
 
 const DAY = 86_400_000;
 
@@ -685,5 +687,75 @@ describe('creditBitcoinDeposits: unreadable addresses cannot take the budget', (
     expect(t.store.attemptLog[1][0]).toBe(c);
     expect(t.store.attemptLog[0]).toEqual(expect.arrayContaining([a]));
     expect(b).toBeDefined();
+  });
+});
+
+/**
+ * An address that lapsed, a new one opened for the same deal, and a payment that shows at the old one after all
+ * (funding-view.ts says what the buyer is told): credited once if it was seen in time, flagged and named if not.
+ */
+describe('a payment seen late at the old address of a deal while a new deposit is open', () => {
+  const NEED = 100_000n;
+  const facts = (t: ReturnType<typeof setup>, id: string, address: string, openedAt: Date): BtcDepositFacts => ({
+    id, network: NETWORK, address, openedAt, closed: false, net: NEED,
+    payments: [...t.store.byRef.values()].filter((r) => r.depositId === id),
+  });
+
+  it('in time: minted once, to the buyer, and never asked for again at the new address', async () => {
+    const t = setup();
+    const old = t.addr('old', 'default', 29.2);
+    const fresh = t.addr('new', 'default', 0);
+    const openedOld = t.store.watchedList[0].openedAt;
+    const openedNew = t.store.watchedList[1].openedAt;
+    const both = () => [facts(t, 'new', fresh, openedNew), facts(t, 'old', old, openedOld)];
+    const show = (shortfall: bigint) => bitcoinFunding({ deposits: both(), shortfall, now: new Date(t.clock.now) });
+    expect(show(NEED)).toMatchObject({ step: 'pay', pay: { depositId: 'new' } });
+
+    t.pay('late', old, Number(btcDepositSats(NEED)));
+    await t.pass();
+    expect(show(NEED)).toMatchObject({ step: 'wait', following: 'old', pay: null });
+    // Buried only after the old address's own thirty days: still credited, once, whatever the passes do.
+    t.clock.now += 2 * DAY;
+    t.chain.mine(N);
+    for (let i = 0; i < 4; i++) await t.pass();
+    expect(t.iss.mints).toEqual([expect.objectContaining({ to: BUYER, amount: NEED })]);
+    expect(t.credits).toHaveLength(1);
+    expect(t.credits[0].intentId).toBe('old');
+    expect(show(0n)).toMatchObject({ step: 'funded', late: [] });
+  });
+
+  it('in time, and the new address paid as well: each is credited for itself, once', async () => {
+    const t = setup();
+    const old = t.addr('old', 'default', 29.2);
+    const fresh = t.addr('new', 'default', 0);
+    const sats = Number(btcDepositSats(NEED));
+    t.pay('to-old', old, sats);
+    t.pay('to-new', fresh, sats);
+    t.chain.mine(N);
+    for (let i = 0; i < 3; i++) await t.pass();
+    expect(t.iss.mints.map((m) => m.amount)).toEqual([NEED, NEED]);
+    expect(new Set(t.credits.map((c) => c.depositRef)).size).toBe(2);
+    expect(t.credits).toHaveLength(2);
+  });
+
+  it('too late: not minted, raised to an operator, named to the buyer, and the new address still asked for all of it', async () => {
+    const t = setup();
+    const old = t.addr('old', 'default', 30.5);
+    const fresh = t.addr('new', 'default', 0);
+    const openedOld = t.store.watchedList[0].openedAt;
+    const openedNew = t.store.watchedList[1].openedAt;
+    const sats = btcDepositSats(NEED);
+    const sent = t.pay('too-late', old, Number(sats));
+    const show = () => bitcoinFunding({
+      deposits: [facts(t, 'new', fresh, openedNew), facts(t, 'old', old, openedOld)], shortfall: NEED, now: new Date(t.clock.now),
+    });
+    await t.pass();
+    // Said from its first sighting, not only once it is buried.
+    expect(show()).toMatchObject({ step: 'pay', onItsWay: '0', late: [{ txid: sent.txid }], pay: { depositId: 'new', sats: sats.toString() } });
+    t.chain.mine(N);
+    for (let i = 0; i < 3; i++) await t.pass();
+    expect(t.iss.mints).toEqual([]);
+    expect(t.alerts.some((a) => a.msg.includes('EXPIRED_INTENT'))).toBe(true);
+    expect(show()).toMatchObject({ step: 'pay', late: [{ txid: sent.txid }], pay: { depositId: 'new', rest: false } });
   });
 });

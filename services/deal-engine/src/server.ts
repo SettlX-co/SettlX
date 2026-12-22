@@ -53,6 +53,9 @@ import { bitcoinPaymentRequest } from './rails/bitcoin/fees';
 import { payoutTooSmall, refundsTooSmall } from './rails/bitcoin/minimum';
 import { reservesView } from './rails/reserves/view';
 import { bitcoinPaymentStore, bitcoinSweepStore } from './rails/bitcoin/store';
+import { bitcoinDepositFacts, bitcoinDepositView, bitcoinPaymentsOf, bitcoinSweepsOf, bitcoinUnconfirmedOf, type BitcoinDepositView } from './rails/bitcoin/views';
+import { bitcoinFunding, bitcoinOnItsWay } from './rails/bitcoin/funding-view';
+import { depositProgressVisibleTo } from './rails/bitcoin/deposit-progress';
 import { BITCOIN_PASS_LOCK_NAMESPACE, bitcoinAlarms } from './rails/bitcoin/tick';
 import {
   abandonConflictedAsOperator, abandonSweepAsOperator, abandonUnsignedAsOperator, redemptionRefRefusal, sweepIdRefusal, type BitcoinOperatorDeps,
@@ -2890,7 +2893,8 @@ async function refuseWalletCannotReceive(reply: any, chain: string, wallet: stri
 async function refuseTooSmall(reply: any, check: ReturnType<typeof payoutTooSmall>): Promise<boolean> {
   const refusal = await check;
   if (!refusal) return false;
-  reply.code(refusal.status).send({ error: refusal.error, code: refusal.code });
+  // Its figures beside the sentence, so the app words them itself.
+  reply.code(refusal.status).send({ error: refusal.error, code: refusal.code, ...(refusal.figures ?? {}) });
   return true;
 }
 
@@ -5572,6 +5576,11 @@ async function fundingPosition(deal: any) {
   return { env, buyer, toFund, balance, ...fundingPositionOf(toFund, balance, await loanStore.undisbursedPrincipal(deal.id)) };
 }
 
+/** The deposits of a deal in BTC with what was seen on each, newest first; null for any other deal. */
+async function btcDepositsOf(deal: any) {
+  return isBtcDeal(deal) && deal.chain ? bitcoinDepositFacts(deal.chain, await repo.dealDeposits(deal.id)) : null;
+}
+
 async function depositsView(deal: any, decimals: number) {
   return depositsOf(await repo.dealDeposits(deal.id), decimals);
 }
@@ -5630,8 +5639,9 @@ app.get('/v1/deals/:id/securex/deposits', { preHandler: requireAuth }, async (re
   if (chainOf(deal) !== 'securex') return reply.code(404).send({ error: 'this deal does not settle on SecureX' });
   const pos = await fundingPosition(deal);
   const deposits = await depositsView(deal, pos.env.decimals);
+  const btc = await btcDepositsOf(deal);
   // Still on its way through open deposits: what another rail need not bring.
-  const onItsWay = deposits.filter((d) => d.status !== 'CREDITED').reduce((s, d) => {
+  const onItsWay = btc ? bitcoinOnItsWay(btc, new Date()) : deposits.filter((d) => d.status !== 'CREDITED').reduce((s, d) => {
     const left = displayToBase(d.net, pos.env.decimals) - displayToBase(d.credited, pos.env.decimals);
     return s + (left > 0n ? left : 0n);
   }, 0n);
@@ -5651,6 +5661,8 @@ app.get('/v1/deals/:id/securex/deposits', { preHandler: requireAuth }, async (re
     shortfall: f(fig.shortfall),
     depositFeeBps: Number(DEPOSIT_FEE_BPS),
     deposits,
+    // A deal in BTC: what its buyer is to do now, all its deposits together (rails/bitcoin/funding-view.ts). For its parties and operators.
+    ...(btc && isDealParty((req as any).user, deal) ? { bitcoin: bitcoinFunding({ deposits: btc, shortfall: fig.shortfall, now: new Date() }) } : {}),
   });
 });
 
@@ -5699,8 +5711,10 @@ app.post('/v1/deals/:id/securex/deposits', { preHandler: requireAuth }, async (r
   // A deal can be fed from several rails. What is already on its way through
   // an open deposit is not asked for twice; the buyer may also choose how
   // much to bring this way, up to what is still missing.
-  const open = (await depositsView(deal, pos.env.decimals)).filter((d) => d.status !== 'CREDITED');
-  const onItsWay = open.reduce((s, d) => {
+  // On Bitcoin a deposit nobody paid in time counts for nothing any more: its address no longer credits, so another may be opened.
+  const btc = await btcDepositsOf(deal);
+  const open = btc ? [] : (await depositsView(deal, pos.env.decimals)).filter((d) => d.status !== 'CREDITED');
+  const onItsWay = btc ? bitcoinOnItsWay(btc, new Date()) : open.reduce((s, d) => {
     const left = displayToBase(d.net, pos.env.decimals) - displayToBase(d.credited, pos.env.decimals);
     return s + (left > 0n ? left : 0n);
   }, 0n);
@@ -6477,7 +6491,8 @@ app.get('/v1/deals/:id/securex/deposits/:depositId/progress', { preHandler: requ
   const { id, depositId } = req.params as any;
   const deal = await loadDealForCaller(req, reply, id);
   if (!deal) return;
-  const refused = dealDepositProgressRefusal(partyOf((req as any).user, deal));
+  const refused = isBtcDeal(deal) && depositProgressVisibleTo(partyOf((req as any).user, deal), (req as any).user.role === 'OPERATOR', true)
+    ? null : dealDepositProgressRefusal(partyOf((req as any).user, deal));
   if (refused) return reply.code(refused.status).send({ error: refused.error });
   const dep = (await repo.dealDeposits(id)).find((d) => d.id === depositId);
   if (!dep) return reply.code(404).send({ error: 'no such deposit on this deal' });
@@ -6498,6 +6513,7 @@ async function depositProgressOf(
   let confirmations: { have: number; need: number } | null = null;
   let via: 'wallet' | 'address' | null = null;
   let forwarded: { tx: string; block: number; confirmations: { have: number; need: number } } | null = null;
+  let bitcoin: BitcoinDepositView | null = null;
   // From the registry, so a row on a chain this deployment no longer runs still has its chain's ETA.
   const blockSeconds = blockSecondsOf(dep.network ?? 'stellar-testnet');
   try {
@@ -6531,8 +6547,15 @@ async function depositProgressOf(
       } else {
         confirmations = { have: 0, need: rail.confirmations };
       }
+    } else if (dep.network && knownRail(dep.network)?.kind === 'bitcoin') {
+      // What the deposit pass recorded, no explorer asked: the payment the deposit's state is about, and how deep it is.
+      const rail = knownRail(dep.network);
+      bitcoin = await bitcoinDepositView(dep, rail instanceof BitcoinAdapter ? rail : null);
+      const p = bitcoin.at === null ? null : bitcoin.payments[bitcoin.at];
+      if (p) paid = { at: p.seenAt, tx: p.txid, ...(p.blockHeight === null ? {} : { block: p.blockHeight }) };
+      if (bitcoin.need !== null) confirmations = { have: p?.confirmations ?? 0, need: bitcoin.need };
     } else if (!dep.network || knownRail(dep.network)?.kind === 'stellar') {
-      // A Stellar deposit (older rows carry no network). An EVM row whose rail is not configured here, or a Bitcoin one,
+      // A Stellar deposit (older rows carry no network). An EVM row whose rail is not configured here
       // reads nothing: its reference is no Stellar account.
       const rail = stellarRail()!;
       const page: any = await rail.horizon.payments().forAccount(dep.accountRef).order('asc').limit(20).call();
@@ -6545,7 +6568,7 @@ async function depositProgressOf(
   return {
     id: dep.id, network: dep.network, openedAt: dep.createdAt,
     amount: ethers.formatUnits(displayToBase(String(dep.declaredAmount), env.decimals), env.decimals),
-    paid, confirmations, via, forwarded,
+    paid, confirmations, via, forwarded, ...(bitcoin ? { bitcoin } : {}),
     minted: creditRow ? { tx: creditRow.mintTx, at: creditRow.createdAt } : null,
     credited: credited ? { at: credited.at } : null,
     blockSeconds, passSeconds: Math.round(RAILS_EVERY_MS / 1000),
@@ -7327,6 +7350,11 @@ app.get('/v1/rails/map', { preHandler: requireOperator }, async (_req, reply) =>
     stuckAmount: ethers.formatUnits(stuckAll.filter((w) => w.network === network).reduce((t, w) => t + BigInt(w.gross), 0n), mirrorDecimalsOn(network, env.decimals)),
     heldPublicPayouts: heldAll.filter((w) => w.network === network).length,
   }), (msg, detail) => app.log.warn({ detail }, msg));
+  // Each Bitcoin rail's open sweep, read from our own records: known even while its explorer is not.
+  for (const a of bitcoinRails()) {
+    const entry: any = chains.find((c: any) => c.network === a.network);
+    if (entry) entry.sweeps = await bitcoinSweepsOf(a);
+  }
   const token = new ethers.Contract(cfg.token, ['function totalSupply() view returns (uint256)', 'function balanceOf(address) view returns (uint256)'], hw.provider);
   const supply = (await token.totalSupply()) as bigint;
   const inEscrow = (await token.balanceOf(cfg.escrow)) as bigint;
@@ -7453,12 +7481,27 @@ app.get('/v1/rails/withdrawals/stuck', { preHandler: requireSettlx }, async (_re
   for (const id of new Set(rows.flatMap((w) => (w.dealId ? [w.dealId] : [])))) {
     references.set(id, (await repo.get(id).catch(() => null))?.reference ?? null);
   }
+  // A Bitcoin payout's payment, and the abandon the engine would accept on it now (rails/bitcoin/operator-view.ts).
+  const payments = await bitcoinPaymentsOf(rows.filter((w) => bitcoinNetwork(w.network)), bitcoinRails());
   return reply.send(rows.map((w) => ({
     id: w.id, status: w.status, network: w.network, destination: w.destination, amount: f(w, w.gross), net: f(w, w.net),
-    ...(bitcoinNetwork(w.network) ? { currency: BTC.code } : {}),
+    ...(bitcoinNetwork(w.network) ? { currency: BTC.code, redemptionRef: w.redemptionRef, payment: payments.get(w.id) ?? null } : {}),
     attempts: w.attempts, error: w.error, createdAt: w.createdAt, updatedAt: w.updatedAt, fromAccount: w.dealId === null,
     purpose: w.purpose, party: w.party, milestoneSeq: w.milestoneSeq,
     deal: w.dealId ? { id: w.dealId, reference: references.get(w.dealId) ?? null } : null,
+  })));
+});
+
+/**
+ * Payouts taken as sent whose Bitcoin payment has not confirmed, in no list of stuck or held ones: where a dead one is
+ * found and given up. SettlX operators.
+ */
+app.get('/v1/rails/bitcoin/unconfirmed', { preHandler: requireSettlx }, async (_req, reply) => {
+  const f = (v: string) => ethers.formatUnits(BigInt(v), BTC.mirrorDecimals);
+  const rows = (await Promise.all(bitcoinRails().map(bitcoinUnconfirmedOf))).flat();
+  return reply.send(rows.map(({ withdrawal: w, payment }) => ({
+    id: w.id, status: w.status, network: w.network, destination: w.destination, amount: f(w.gross), net: f(w.net), currency: BTC.code,
+    dealId: w.dealId, purpose: w.purpose, party: w.party, milestoneSeq: w.milestoneSeq, redemptionRef: w.redemptionRef, payment,
   })));
 });
 

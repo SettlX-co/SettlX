@@ -1,14 +1,14 @@
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { CheckCircle2, AlertTriangle } from 'lucide-react';
-import { api, type BridgeMap as Map, type StuckPayout } from './api';
+import { api, type BridgeMap as Map, type StuckPayout, type UnconfirmedPayout } from './api';
 import { Spinner } from './components/Loading';
 import { fmtAmount, fmtMoney } from './format';
 import { railLabel } from './rail-names';
 import { useSession } from './session';
 import { fmtBtc } from './btc';
 import { BtcChainRows, BtcSecurexCard } from './BtcReserves';
-import { BtcRescue } from './BtcRescue';
+import { BtcPaymentLine, BtcSweeps, BtcUnconfirmed } from './BtcOperator';
 
 const m = (v: string) => fmtMoney(v, 2);
 
@@ -27,6 +27,7 @@ export function BridgeMap() {
   const { session } = useSession();
   const [map, setMap] = useState<Map | null>(null);
   const [stuck, setStuck] = useState<StuckPayout[]>([]);
+  const [unconfirmed, setUnconfirmed] = useState<UnconfirmedPayout[]>([]);
   const [busy, setBusy] = useState('');
   const [note, setNote] = useState('');
   const [error, setError] = useState('');
@@ -36,9 +37,13 @@ export function BridgeMap() {
     catch (e: any) { setNote(e?.body?.code === 'ALREADY_PAID' ? t('bridgeMap.alreadyPaid') : (e?.body?.error ?? e?.message ?? String(e))); }
     finally { setBusy(''); void api.stuckPayouts().then(setStuck).catch(() => {}); }
   };
+  const loadPayouts = () => {
+    void api.stuckPayouts().then(setStuck).catch(() => {});
+    void api.unconfirmedBitcoinPayouts().then(setUnconfirmed).catch(() => {});
+  };
   useEffect(() => {
     const load = () => {
-      void api.stuckPayouts().then(setStuck).catch(() => {});
+      loadPayouts();
       return api.bridgeMap().then((x) => { setMap(x); setError(''); }).catch((e) => setError(e?.body?.error ?? e?.message ?? String(e)));
     };
     void load();
@@ -54,7 +59,10 @@ export function BridgeMap() {
   const heldRows = stuck.filter((w) => w.status === 'HELD');
   /** A payout in its own currency: a Bitcoin one is in BTC. */
   const amountOf = (w: StuckPayout) => `${fmtAmount(w.amount, w.currency)} ${w.currency ?? 'USDC'}`;
-  const hasBitcoin = map.chains.some((c) => c.currency === 'BTC');
+  // Only SettlX's operators may give a Bitcoin transaction up.
+  const canAct = session?.institution === 'SETTLX';
+  const btcPayment = (w: StuckPayout) => w.currency === 'BTC' && w.redemptionRef
+    && <BtcPaymentLine network={w.network} redemptionRef={w.redemptionRef} payment={w.payment ?? null} canAct={canAct} onDone={loadPayouts} />;
   const check = (ok: boolean, label: string, detail?: string) => (
     <p className={`flex items-center gap-2 text-sm ${ok ? 'text-emerald-700 dark:text-emerald-300' : 'text-red-600 dark:text-red-400'}`}>
       {ok ? <CheckCircle2 size={15} /> : <AlertTriangle size={15} />}{label}{detail && <span className="text-cream-dim"> · {detail}</span>}
@@ -107,6 +115,7 @@ export function BridgeMap() {
             {row(t('bridgeMap.minted'), c.mintedOnSecurex, true)}
             <div className="mt-2">{check(c.covered, c.covered ? t('bridgeMap.covered') : t('bridgeMap.notCovered'))}</div>
             </>)}
+            {!!c.sweeps?.length && <BtcSweeps network={c.network} sweeps={c.sweeps} canAct={canAct} onDone={loadPayouts} />}
           </div>
         ))}
         <div className="rounded-xl border border-gold/40 p-4">
@@ -134,6 +143,7 @@ export function BridgeMap() {
                 <span className="text-cream-dim"> · {t('bridgeMap.attempts', { count: w.attempts })} · {new Date(w.updatedAt).toLocaleString()}</span>
               </p>
               {w.error && <p className="text-cream-dim text-xs break-all">{w.error}</p>}
+              {btcPayment(w)}
               <div className="flex gap-2">
                 <button className="btn text-sm" disabled={!!busy} onClick={() => act(`retry-${w.id}`, () => api.retryPayout(w.id), t('bridgeMap.retried'))}>
                   {busy === `retry-${w.id}` ? <Spinner size={13} /> : t('bridgeMap.retry')}
@@ -163,13 +173,12 @@ export function BridgeMap() {
                   {w.milestoneSeq != null ? ` #${w.milestoneSeq}` : ''} · {new Date(w.updatedAt).toLocaleString()}</span>
               </p>
               {w.error && <p className="text-cream-dim text-xs break-all">{w.error}</p>}
+              {btcPayment(w)}
             </div>
           ))}
         </div>
       )}
-      {hasBitcoin && session?.institution === 'SETTLX' && (
-        <BtcRescue open={stuckRows.some((w) => w.currency === 'BTC')} onDone={() => { void api.stuckPayouts().then(setStuck).catch(() => {}); }} />
-      )}
+      <BtcUnconfirmed rows={unconfirmed} canAct={canAct} onDone={loadPayouts} />
       {note && <p className="text-sm">{note}</p>}
     </section>
   );

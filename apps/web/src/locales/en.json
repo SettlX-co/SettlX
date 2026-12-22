@@ -2506,7 +2506,14 @@
       "openHint": "You get a Bitcoin address made for this deal alone. The amount to send is a little more than what is missing: the {{pct}}% transfer fee is taken from it.",
       "loading": "Reading what this deal needs…",
       "paused": "Bitcoin payments are paused on SettlX right now, so this deal cannot be funded yet. Do not send anything to an address you saved earlier. This page checks again by itself.",
-      "partly": "{{received}} BTC has arrived out of {{amount}}. Send what is missing to the same address."
+      "rest": "A part has come already. Send only what is still missing.",
+      "onItsWay": "{{amount}} BTC is on its way: Bitcoin shows it, and it is not counted yet. Do not send it again.",
+      "wait": "Your payment is on its way. There is nothing more to send.",
+      "newTitle": "Do not pay the address you were given",
+      "newBody": "It has reached its time limit: a payment sent to it now would not be counted. Forget it if you saved it, and get a new one here.",
+      "newButton": "Get a new address",
+      "late": "{{amount}} BTC came after the time limit of its address, so it was not counted. SettlX has it: contact them with this transaction.",
+      "tooSmall": "{{amount}} BTC came, too small to be counted. It does not reduce what you have to send."
     },
     "pay": {
       "title": "Send exactly this amount",
@@ -2524,12 +2531,18 @@
       "time": "Bitcoin adds a block about every 10 minutes, and we wait for several before the payment counts. Allow an hour or more.",
       "openWallet": "Open in a Bitcoin wallet",
       "scan": "Scan with a Bitcoin wallet: it fills in the address and the amount.",
-      "scanAddress": "Scan with a Bitcoin wallet to fill in the address, then type the amount."
+      "deadline": "Send it before {{date}}. After that, this address no longer counts what it receives.",
+      "already": "Already sent it? Do not send it again: a payment can take a while to show here.",
+      "marked": "You told us you sent {{amount}} BTC. It shows here as soon as Bitcoin has it. Already sent? Do not send it again: it can take a while to show.",
+      "unmark": "I have not sent it: show the address"
     },
     "progress": {
-      "confirmed": "Confirmed on {{chain}}",
-      "waiting": "We show the payment once Bitcoin has confirmed it. Blocks come about every 10 minutes and we wait for several: allow an hour or more. You can close this page and come back.",
-      "counted": "Counted on your deal"
+      "waiting": "Nothing seen yet. A payment shows a few minutes after it leaves your wallet; an exchange can take longer to send it.",
+      "counted": "Counted on your deal",
+      "seen": "Seen on {{chain}}",
+      "confirming": "A block comes about every 10 minutes. You can close this page: it goes on by itself.",
+      "held": "The payment is confirmed and SettlX has it, but its Bitcoin treasury is at its limit. It is counted by itself as soon as there is room. There is nothing to send again.",
+      "reorganised": "Bitcoin dropped this payment after it was counted. It still counts for your deal, and SettlX is looking into it. Do not send it again."
     },
     "out": {
       "minerFee": "Bitcoin miner fee: taken from each payout and refund, at the price of the day.",
@@ -2585,7 +2598,7 @@
       "backed": "All the BTC minted on SecureX is backed by bitcoin",
       "payoutsMatch": "The hot wallet holds exactly the BTC payouts still to go out",
       "payoutsDiffer": "difference {{diff}} BTC: a payout waiting for its miner fee, or a fault if it lasts",
-      "noReturn": "No SecureX account holds BTC, so this cannot be returned to one. Retry it; if its Bitcoin payment is dead or was never signed, give that payment up first, below.",
+      "noReturn": "No SecureX account holds BTC, so this cannot be returned to one: press Retry. If its Bitcoin payment can no longer go through, a button above gives that payment up first.",
       "unavailable": "Bitcoin cannot be read right now, so the treasury's figures are not shown. This page tries again by itself.",
       "treasuryHolds": "Treasury: {{amount}}",
       "noVault": "One key on SettlX's server and no vault behind it: everything in it is at risk.",
@@ -2597,15 +2610,30 @@
       "otherVolume": "Total volume (without BTC)",
       "tvl": "Escrow TVL (BTC)",
       "tvlHint": "Active deals in BTC: {{count}}",
-      "tvlUnread": "Cannot be read right now"
+      "tvlUnread": "Cannot be read right now",
+      "minutes": "{{n}} min",
+      "paymentLine": "Bitcoin payment: {{state}} · prepared {{age}} ago",
+      "noPayment": "No Bitcoin payment prepared yet.",
+      "payment": {
+        "PLANNED": "prepared, not signed",
+        "SIGNED": "signed, not sent yet",
+        "BROADCAST": "sent, not confirmed",
+        "CONFIRMED": "confirmed",
+        "REORGED_AFTER_PAY": "dropped by Bitcoin after it was confirmed",
+        "ABANDONED": "given up before it was signed",
+        "ABANDONED_CONFLICTED": "given up, it could never confirm"
+      },
+      "unchecked": "Bitcoin cannot be read right now, so it is not known whether this can still go through.",
+      "sweep": "Open sweep",
+      "sweepLine": "{{state}} · prepared {{age}} ago",
+      "sweepState": {
+        "PLANNED": "signed, not sent yet",
+        "BROADCAST": "sent, not confirmed"
+      },
+      "unconfirmed": "Bitcoin payouts not confirmed yet",
+      "unconfirmedHint": "Sent, and waiting for Bitcoin: there is normally nothing to do. A button shows only on one that can never confirm."
     },
     "rescue": {
-      "title": "Bitcoin: give up a blocked transaction",
-      "intro": "For a Bitcoin transaction that can no longer go through. None of these sends money. SettlX first checks that the transaction is really dead, and changes nothing if it is not. The identifier to enter is in the alert SettlX's server logged. Your passkey is asked each time.",
-      "sweepId": "Sweep identifier",
-      "payoutRef": "Payout reference",
-      "badSweepId": "A sweep identifier looks like 1b4e28ba-2fa1-41d2-883f-0016d3cca427.",
-      "badPayoutRef": "A payout reference is 0x followed by 64 characters, from 0 to 9 and a to f.",
       "button": "Give it up…",
       "confirm": "Give it up",
       "keep": "Change nothing",

@@ -15,7 +15,7 @@ import { fmtMoney } from './format';
 import { modeRefusal } from './mode-refusal';
 import { fmtBtc, isPositive } from './btc';
 import { isBtcDeal } from './btc-deal';
-import { BtcPayCard } from './BtcPayCard';
+import { BtcFundPanel, BtcUncounted } from './BtcFundPanel';
 import { BtcPayouts } from './BtcPayouts';
 import { TestNetworkNotice } from './components/TestNetworkNotice';
 
@@ -38,7 +38,7 @@ const STATUS_TONE: Record<PublicPayout['status'], PillTone> = { REQUESTED: 'neut
  * that cannot receive says so to the person whose wallet it is.
  *
  * A deal in BTC goes the same way on Bitcoin, in BTC: its payment has its own
- * card (BtcPayCard), its payouts their own list (BtcPayouts).
+ * panel (BtcFundPanel), its payouts their own list (BtcPayouts).
  */
 export function PublicDealPanel({ deal, me, finalise, busy: actionBusy, onApprove }: {
   deal: Deal; me: 'BUYER' | 'SELLER';
@@ -96,7 +96,8 @@ export function PublicDealPanel({ deal, me, finalise, busy: actionBusy, onApprov
   // Look for the payment on its chain while waiting: a transfer from an
   // exchange shows up without anyone clicking "I have sent it".
   useEffect(() => {
-    if (!active || sent) return;
+    // Bitcoin's is read with the funding itself (BtcFundPanel).
+    if (!active || sent || btc) return;
     let stop = false;
     const look = async () => {
       try { const p = await api.dealDepositProgress(deal.id, active.id); if (!stop && p.paid) setSeen((s) => ({ ...s, [active.id]: true })); } catch { /* next time */ }
@@ -104,7 +105,7 @@ export function PublicDealPanel({ deal, me, finalise, busy: actionBusy, onApprov
     void look();
     const h = setInterval(look, 5000);
     return () => { stop = true; clearInterval(h); };
-  }, [deal.id, active?.id, sent]);
+  }, [deal.id, active?.id, sent, btc]);
 
   useEffect(() => {
     setQr('');
@@ -142,7 +143,7 @@ export function PublicDealPanel({ deal, me, finalise, busy: actionBusy, onApprov
       <div className="hr-gold !mx-0 !my-4" />
 
       {/* The buyer about to pay reads it on the payment card itself. */}
-      {btc && !(iAmBuyer && active && !fullyDeposited) && <div className="mb-4"><TestNetworkNotice network={chain} /></div>}
+      {btc && !(iAmBuyer && funding?.bitcoin?.step === 'pay') && <div className="mb-4"><TestNetworkNotice network={chain} /></div>}
       <div className="grid gap-3 sm:grid-cols-2 text-sm">
         <div>
           <div className="label mb-1">{t('rails.public.feesLabel')}</div>
@@ -182,6 +183,7 @@ export function PublicDealPanel({ deal, me, finalise, busy: actionBusy, onApprov
             ? t('btc.fund.needs', { needed: fmtBtc(funding.needed), balance: fmtBtc(funding.balance), fee: feePct(deal.feeBps) })
             : t('rails.public.needs', { needed: m(funding.needed), balance: m(funding.balance), fee: feePct(deal.feeBps) })}</p>
 
+          {btc && funding.bitcoin && <BtcUncounted network={chain} bitcoin={funding.bitcoin} />}
           {fullyDeposited ? (
             <div className="rounded-xl border border-gold/30 p-4 space-y-2">
               <p className="text-sm flex items-center gap-1.5"><Check size={14} className="text-emerald-600 dark:text-emerald-400" />{t('rails.public.arrived')}</p>
@@ -196,18 +198,22 @@ export function PublicDealPanel({ deal, me, finalise, busy: actionBusy, onApprov
                 </>
               )}
             </div>
+          ) : btc ? funding.bitcoin && (
+            <BtcFundPanel dealId={deal.id} network={chain} funding={funding} bitcoin={funding.bitcoin} feePct={feePct(funding.depositFeeBps)}
+              opening={busy === 'open'} onChanged={() => { void refresh(); }}
+              onOpen={() => run('open', () => withDealKey(deal.id, () => api.openSecurexDeposit(deal.id, chain as RailNetwork)))} />
           ) : (
             <>
               {/* With a deposit open, "what to send" below says it; a missing of 0 above it would read as nothing to do. */}
               {!active && (
                 <p className="text-sm text-cream-dim">
-                  {btc ? t('btc.fund.missing', { missing: fmtBtc(funding.shortfall) }) : t('rails.public.missing', { missing: m(funding.shortfall) })}
+                  {t('rails.public.missing', { missing: m(funding.shortfall) })}
                 </p>
               )}
 
               {!active && (
                 <div className="space-y-2">
-                  <p className="text-cream-dim text-xs">{t(btc ? 'btc.fund.openHint' : 'rails.public.openHint', { pct: feePct(funding.depositFeeBps) })}</p>
+                  <p className="text-cream-dim text-xs">{t('rails.public.openHint', { pct: feePct(funding.depositFeeBps) })}</p>
                   <button disabled={!!busy || funding.rails.length === 0} className="btn-gold text-sm"
                     onClick={() => run('open', () => withDealKey(deal.id, () => api.openSecurexDeposit(deal.id, chain as RailNetwork)))}>
                     {busy === 'open' ? <Spinner size={13} /> : t('rails.public.open')}
@@ -216,27 +222,7 @@ export function PublicDealPanel({ deal, me, finalise, busy: actionBusy, onApprov
                 </div>
               )}
 
-              {active && btc && (
-                <div className="space-y-3">
-                  {(!sent || active.status === 'PARTLY_CREDITED') && (
-                    <BtcPayCard deposit={active} feePct={feePct(funding.depositFeeBps)}
-                      onSent={active.status === 'PARTLY_CREDITED' ? undefined : () => markSent(active.id)} />
-                  )}
-                  {/* Once a part is counted the steps would all read as done: the card says what is missing instead. */}
-                  {sent && active.status !== 'PARTLY_CREDITED' && (
-                    <div className="space-y-2">
-                      <DepositProgress key={active.id} dealId={deal.id} depositId={active.id} network={active.network} sentAt={sentAt[active.id]}
-                        onCredited={() => { void refresh(); }} />
-                      <button className="text-xs text-gold hover:text-gold-soft" onClick={() => setShowDetails((v) => !v)}>
-                        {showDetails ? t('bringIn.hideDetails') : t('bringIn.showDetails')}
-                      </button>
-                      {showDetails && <BtcPayCard deposit={active} feePct={feePct(funding.depositFeeBps)} />}
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {active && !btc && (
+              {active && (
                 <div className="space-y-3">
                   <p className="text-cream">{t('bringIn.sendWhat', { amount: m(active.amount), chain: chainName })}</p>
                   <p className="text-cream-dim text-xs">{t('account.feeNote', { fee: m(active.fee), net: m(active.net), asset: 'USDC' })}</p>

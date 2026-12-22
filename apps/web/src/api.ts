@@ -411,6 +411,8 @@ export interface DealFunding {
   /** Still missing once every open deposit has fully arrived: what another rail may bring. */
   missing: string;
   depositFeeBps: number; deposits: RailDeposit[];
+  /** A deal in BTC, to its parties and operators. */
+  bitcoin?: BitcoinFunding;
 }
 
 export interface DealWithdrawals {
@@ -450,7 +452,7 @@ export function isSecurexAccount(a: SecurexAccount | PublicAccount): a is Secure
 }
 export interface DepositProgress {
   id: string; network: RailNetwork; openedAt: string; amount: string;
-  /** Seen on its chain: when, which transaction, and (Ethereum) which block. Bitcoin: always null for now, only `minted` tells. */
+  /** Seen on its chain: when, which transaction, and which block (none on Stellar, nor on Bitcoin while it is in no block). */
   paid: { at: string | null; tx: string; block?: number } | null;
   /** Ethereum only: how deep the payment is, and how deep it must be. */
   confirmations: { have: number; need: number } | null;
@@ -461,6 +463,34 @@ export interface DepositProgress {
   /** A plain transfer, once forwarded into the deposit contract. */
   forwarded?: { tx: string; block: number; confirmations: { have: number; need: number } } | null;
   blockSeconds: number; passSeconds: number;
+  /** Bitcoin only: the deposit's state in a word, and every payment seen at its address. */
+  bitcoin?: BitcoinDepositProgress;
+}
+export type BitcoinDepositState = 'waiting' | 'seen' | 'confirming' | 'minting' | 'credited' | 'held' | 'too_small' | 'expired' | 'reorganised';
+export interface BitcoinDepositProgress {
+  seen: boolean; state: BitcoinDepositState; seenSats: string; countedSats: string;
+  /** Confirmations a payment takes; null while the rail is off. */
+  need: number | null;
+  payments: Array<{ txid: string; vout: number; sats: string; state: BitcoinDepositState; confirmations: number; blockHeight: number | null; seenAt: string }>;
+  /** Which of `payments` the state is about. */
+  at: number | null;
+  payBy: string; creditUntil: string;
+}
+/** What the buyer of a deal in BTC is to do now, all its deposits together. */
+export interface BitcoinFunding {
+  step: 'funded' | 'open' | 'pay' | 'wait' | 'new_address';
+  pay: {
+    depositId: string; address: string; sats: string; amount: string; paymentRequest: string;
+    /** A part has come already: this is what is left. */
+    rest: boolean;
+    /** Not to be paid from `payBy`, a day before the address stops counting what it receives. */
+    payBy: string; creditUntil: string;
+  } | null;
+  /** The deposit whose payment is on its way. */
+  following: string | null;
+  /** Seen and not counted yet, in BTC. */
+  onItsWay: string;
+  late: Array<{ txid: string; amount: string }>; tooSmall: Array<{ txid: string; amount: string }>;
 }
 export interface WithdrawalLatest {
   requestedAt: string | null; passSeconds: number;
@@ -482,8 +512,8 @@ export interface BridgeMap {
   chains: Array<{
     /** BTC on a Bitcoin network, where every figure is in it: never to be added to the others. */
     currency?: 'BTC';
-    /** Bitcoin only: what the treasury can pay out now. */
-    free?: string;
+    /** Bitcoin only: what the treasury can pay out now, and the open sweep of its deposits (one at most). */
+    free?: string; sweeps?: BitcoinSweep[];
     network: RailNetwork; inDepositAddresses: string; hot: string; inVaults: string; atRisk: string; held: string; owed: string; reserved?: string;
     /** The chain could not be read just now: its figures are not shown, and it pays nothing out until it can be. */
     unavailable?: boolean;
@@ -515,8 +545,8 @@ export interface BridgeMap {
 export interface StuckPayout {
   id: string; network: RailNetwork; destination: string; amount: string; net: string;
   attempts: number; error: string | null; createdAt: string; updatedAt: string; fromAccount: boolean;
-  /** What `amount` and `net` are in when not dollars: a Bitcoin payout. */
-  currency?: 'BTC';
+  /** What `amount` and `net` are in when not dollars: a Bitcoin payout, with its reference and its payment (null: none prepared yet). */
+  currency?: 'BTC'; redemptionRef?: string; payment?: BitcoinPayment | null;
   /** STUCK (an operator retries or returns it), or HELD: a public deal's payout, retried every pass, never returned. */
   status: 'STUCK' | 'HELD';
   purpose: 'ACCOUNT' | 'PUBLIC_PAYOUT' | 'PUBLIC_REFUND'; party: string; milestoneSeq: number | null;
@@ -532,6 +562,17 @@ export interface PublicPayout {
   /** HELD only: the wallet cannot receive, or the payment itself keeps failing. */
   heldReason?: 'WALLET' | 'PAYMENT' | null;
   createdAt: string; updatedAt: string;
+}
+/** A payout's payment on Bitcoin; `abandon` is the way out the server would accept now, `unchecked` that the chain could not be asked. */
+export interface BitcoinPayment {
+  state: 'PLANNED' | 'SIGNED' | 'BROADCAST' | 'CONFIRMED' | 'ABANDONED' | 'REORGED_AFTER_PAY' | 'ABANDONED_CONFLICTED';
+  txid: string | null; createdAt: string; abandon: 'unsigned' | 'conflicted' | null; unchecked?: true;
+}
+export interface BitcoinSweep { id: string; state: 'PLANNED' | 'BROADCAST'; txid: string; amount: string; createdAt: string; abandon: boolean; unchecked?: true }
+/** A payout taken as sent whose Bitcoin payment has not confirmed. */
+export interface UnconfirmedPayout {
+  id: string; status: 'PAID' | 'BURNED'; network: RailNetwork; destination: string; amount: string; net: string; currency: 'BTC';
+  dealId: string | null; purpose: string; party: string; milestoneSeq: number | null; redemptionRef: string; payment: BitcoinPayment;
 }
 /** What giving up a Bitcoin sweep or payment answers when it was done; a refusal carries NOT_ABANDONED and the reason. */
 export interface BitcoinAbandon { ok: true; abandoned: true; already?: boolean; reason: string; sweepId?: string; withdrawalId?: string }
@@ -1276,6 +1317,8 @@ export const api = {
   bridgeMap: () => req<BridgeMap>('GET', '/v1/rails/map'),
   /** Operators: payouts that keep failing after their burn. */
   stuckPayouts: () => req<StuckPayout[]>('GET', '/v1/rails/withdrawals/stuck'),
+  /** SettlX operators: Bitcoin payouts sent and not confirmed. */
+  unconfirmedBitcoinPayouts: () => req<UnconfirmedPayout[]>('GET', '/v1/rails/bitcoin/unconfirmed'),
   dealPayouts: (dealId: string) => req<DealPayouts>('GET', `/v1/deals/${dealId}/payouts`),
   retryPayout: (id: string) => req<{ ok: boolean }>('POST', `/v1/rails/withdrawals/${id}/retry`, {}),
   /** Give a stuck payout back to the account it came from (passkey). */

@@ -9,8 +9,6 @@ const BTC_DECIMALS = 8;
 /** SecureX counts BTC by 100 satoshis: a price has six decimals at most. */
 const SATS_PER_UNIT = 100n;
 const PRICE_DECIMALS = 6;
-/** The least a common wallet agrees to send, in satoshis (the network's own floor is a few hundred). */
-const LEAST_SENDABLE = 1_000n;
 
 /** A decimal amount in satoshis; null when it is not one, or is finer than a satoshi. */
 export function btcSats(v: string): bigint | null {
@@ -27,6 +25,11 @@ function btcOf(sats: bigint): string {
   const digits = (sats < 0n ? -sats : sats).toString().padStart(BTC_DECIMALS + 1, '0');
   const frac = digits.slice(-BTC_DECIMALS).replace(/0+$/, '');
   return `${sats < 0n ? '-' : ''}${digits.slice(0, -BTC_DECIMALS)}${frac ? `.${frac}` : ''}`;
+}
+
+/** Satoshis as the API sends them (digits) in BTC. */
+export function btcOfSats(sats: string): string {
+  return /^\d+$/.test(sats) ? btcOf(BigInt(sats)) : sats;
 }
 
 /** An amount in BTC for the screen, without its currency. What is not an amount is returned as it came. */
@@ -80,32 +83,4 @@ export function btcPayoutParts(p: { gross: string; fee: string }, bps: number): 
   if (gross === null || fee === null) return null;
   const transfer = ((gross / SATS_PER_UNIT) * BigInt(bps)) / 10_000n * SATS_PER_UNIT;
   return fee < transfer ? null : { transferFee: btcOf(transfer), minerFee: btcOf(fee - transfer) };
-}
-
-export interface BtcToPay {
-  address: string;
-  /** What to send, in BTC. */
-  amount: string;
-  /** The same in satoshis, digits only. */
-  sats: string;
-  /** The API's payment link, only when it says this very address and amount. */
-  uri: string | null;
-  /** A part has arrived already: this is what is left to send. */
-  rest: boolean;
-}
-
-/**
- * What the buyer sends to a Bitcoin deposit address now: the amount asked, or
- * what is left of it once a part has arrived (never less than a wallet can
- * send). The link is the API's own, which is for the whole amount.
- */
-export function btcToPay(d: { address: string; amount: string; received: string; paymentRequest?: string }): BtcToPay {
-  const asked = btcSats(d.amount) ?? 0n;
-  const received = btcSats(d.received) ?? 0n;
-  const rest = received > 0n;
-  const left = asked - received;
-  const sats = !rest ? asked : left < LEAST_SENDABLE ? LEAST_SENDABLE : left;
-  const amount = btcOf(sats);
-  const uri = !rest && d.paymentRequest === `bitcoin:${d.address}?amount=${amount}` ? d.paymentRequest : null;
-  return { address: d.address, amount, sats: sats.toString(), uri, rest };
 }

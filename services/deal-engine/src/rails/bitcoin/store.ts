@@ -132,7 +132,7 @@ export function bitcoinCreditStore(network: string): BitcoinCreditStore {
 
 type SweepDbRow = typeof schema.bitcoinSweeps.$inferSelect;
 
-function toSweep(r: SweepDbRow): SweepRecord {
+export function toSweep(r: SweepDbRow): SweepRecord {
   const inputs = (r.inputs as { depositRef: string; txid: string; vout: number; sats: string }[])
     .map((x) => ({ depositRef: x.depositRef, txid: x.txid, vout: x.vout, sats: BigInt(x.sats) }));
   return {
@@ -218,7 +218,7 @@ class SweepNotPlanned extends Error {}
 
 type PaymentDbRow = typeof schema.bitcoinPayments.$inferSelect;
 
-function toPayment(r: PaymentDbRow): BitcoinPaymentRecord {
+export function toPayment(r: PaymentDbRow): BitcoinPaymentRecord {
   const inputs = (r.inputs as { txid: string; vout: number; sats: string }[]).map((x) => ({ txid: x.txid, vout: x.vout, sats: BigInt(x.sats) }));
   const replaced = (r.replaced as { txid: string; rawTx: string; feeSats: string }[]).map((x) => ({ txid: x.txid, rawTx: x.rawTx, feeSats: BigInt(x.feeSats) }));
   return {
