@@ -452,6 +452,22 @@ export async function bitcoinTreasuryAvailableSats(d: BitcoinPaymentDeps): Promi
   return total > TAPROOT_DUST_SATS ? total - TAPROOT_DUST_SATS : 0n;
 }
 
+/**
+ * A burned payout the treasury cannot pay even once all that is on its way to it (a sweep, a payment's change) is deep
+ * enough. No vault refills this rail, so nothing will move the payout until someone sends the treasury bitcoin: raised,
+ * at a limited rate, where a wait for confirmations is only logged. It happens on a treasury with no float of its own:
+ * the 0.2% kept of a small deposit does not cover its sweep, the payment's miner fee and the change the payment keeps.
+ */
+async function raiseTreasuryShort(d: BitcoinPaymentDeps, w: WithdrawalRow): Promise<void> {
+  const address = treasuryAddress({ network: d.network as any, treasuryKey: d.treasuryKey });
+  const held = (await d.chain.utxos(address)).reduce((s, u) => s + BigInt(u.value), 0n);
+  const need = w.gross * SATS_PER_MIRROR_UNIT + TAPROOT_DUST_SATS;
+  if (held >= need || !(d.alarms ?? new Alarms(d.now)).should(`treasury-short:${w.redemptionRef}`)) return;
+  (d.alert ?? d.log ?? (() => {}))(`bitcoin ${d.network}: the treasury cannot pay a burned payout, whatever confirms: it needs a float; send it bitcoin`, {
+    withdrawalId: w.id, treasury: address, heldSats: held.toString(), needSats: need.toString(), shortSats: (need - held).toString(),
+  });
+}
+
 /** The plan of a payment: its inputs, change and fee, or a throw that can clear (the treasury short, no estimate). */
 async function choose(
   d: BitcoinPaymentDeps, destination: string, split: BitcoinWithdrawalSplit, mine?: Set<string>,
@@ -968,6 +984,7 @@ export function bitcoinWithdrawalDeps(
       if (w) {
         const r = await d.store.byRef(w.redemptionRef);
         if (r && !GIVEN_UP_STATES.includes(r.state) && free < w.gross) return w.gross;
+        if (free < w.gross) await raiseTreasuryShort(d, w);
       }
       return free;
     },
