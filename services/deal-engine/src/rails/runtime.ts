@@ -1,5 +1,7 @@
 import { complianceEnabled, recordCompliance } from '../compliance/record';
 import { horizonPaymentSource } from '@securex/core';
+import { BTC } from '@settlx/shared';
+import { isBtcDeal } from '../modes-guards';
 import type { DealRepository } from '../deal.repository';
 import { securex } from '../securex.service';
 import { creditStellarDeposits } from './deposits';
@@ -69,14 +71,19 @@ export function evmOrigin(rail: EvmRail): string {
 export const sepoliaOrigin = evmOrigin;
 
 /**
- * The rails this deployment has for the USD mirror, by network: every rail a
- * customer's deal, account or loan amount may move on (all of them are in the
- * USD mirror). A BTC rail is not one: it moves mBTC (rails/bitcoin/adapter.ts),
- * and is in `runningRails` only.
+ * The rails this deployment has for an amount in `currency`, by network: the
+ * USD mirror's unless another is named (every account and loan amount is in
+ * it). A BTC rail moves mBTC (rails/bitcoin/adapter.ts), so it is listed for
+ * BTC alone.
  */
-export function availableRails(): Network[] {
+export function availableRails(currency: string = USD_RAIL_CURRENCY): Network[] {
   // The EVM chains in registry order, Ethereum Sepolia first (it is the default chain wherever one is picked), then Stellar.
-  return railAdaptersOf(USD_RAIL_CURRENCY).map((a) => a.network);
+  return railAdaptersOf(currency).map((a) => a.network);
+}
+
+/** The rails a deal's money may move on here, from its currency: Bitcoin for a BTC deal, never for any other. */
+export function dealRails(deal: { rail?: string | null; currency?: string | null }): Network[] {
+  return availableRails(isBtcDeal(deal) ? BTC.code : USD_RAIL_CURRENCY);
 }
 
 /** Every rail this deployment runs, whatever its currency (the reserve report, the rails map, the operator routes). */
@@ -436,7 +443,7 @@ export async function railsTick(repo: DealRepository, log: Log, bitcoin: Bitcoin
   }
   // Bitcoin: deposits credited at N confirmations and swept into the treasury, then withdrawals burned in mBTC and
   // paid, and signed payments watched to CONFIRMED (rails/bitcoin/tick.ts), all under the rail's one advisory lock.
-  // Its adapter (rails/bitcoin/adapter.ts) is registered in rail-of.ts; no customer route offers it (a BTC rail).
+  // Its adapter (rails/bitcoin/adapter.ts) is registered in rail-of.ts; only a deal in BTC is offered it (dealRails).
   if (bitcoin) {
     const net = bitcoin.cfg.network;
     try {

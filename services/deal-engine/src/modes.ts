@@ -10,7 +10,7 @@
  */
 import { StrKey } from '@stellar/stellar-sdk';
 import { ethers } from 'ethers';
-import { bitcoinNetwork, isEvmNetwork } from '@settlx/shared';
+import { BTC, bitcoinNetwork, isEvmNetwork } from '@settlx/shared';
 import { validateBitcoinAddress } from './rails/bitcoin/address';
 
 export type Mode = 'PUBLIC' | 'SECURE';
@@ -18,6 +18,7 @@ export type Rails = 'FIAT' | 'CRYPTO' | 'BOTH';
 export type Rail = 'FIAT' | 'CRYPTO';
 export type ModeCode =
   | 'MODE_MISMATCH' | 'RAIL_NOT_SHARED' | 'RAIL_NOT_ALLOWED_SECURE' | 'CURRENCY_NOT_OFFERED'
+  | 'CURRENCY_NOT_SUPPORTED' | 'CURRENCY_CHAIN_MISMATCH'
   | 'BANK_ACCOUNT_REQUIRED' | 'BANK_ACCOUNT_UNVERIFIED' | 'WALLET_INVALID_FOR_CHAIN' | 'WALLET_CANNOT_RECEIVE';
 export type Refusal = { code: ModeCode; message: string };
 export interface Party { mode: Mode; rails: Rails }
@@ -95,11 +96,19 @@ export async function walletReceives(
   };
 }
 
+/** What to say of a wallet that is not one of `chain`: on Bitcoin, what is wrong with it (a test and a real network's addresses look alike). */
+function walletWanted(what: 'refund' | 'payout', chain: string, wallet: string): string {
+  const why = wallet && bitcoinNetwork(chain) ? validateBitcoinAddress(chain, wallet) : null;
+  return `give a ${what} wallet on ${chain}${why ? `: ${why}` : ''}`;
+}
+
 export interface CreateInput {
   buyer: Party; seller: Party;
   rail?: Rail;
+  /** A fiat deal's currency; BTC for a crypto deal in BTC. A crypto deal in anything else is in USD, and is stamped with none. */
   currency?: string; offeredCurrencies: string[]; sellerCurrencies: string[];
   buyerRefundAccount?: BankAccountRef;
+  /** `availableChains`: the rails this deployment runs in the deal's currency (rails/runtime.ts dealRails). */
   chain?: string; availableChains: string[]; buyerRefundWallet?: string;
 }
 export type CreateStamp = {
@@ -111,8 +120,11 @@ export type CreateStamp = {
 export function checkCreate(i: CreateInput): { ok: true; stamp: CreateStamp } | { ok: false; refusal: Refusal } {
   if (i.buyer.mode !== i.seller.mode) return refuse('MODE_MISMATCH', 'buyer and seller must both be public or both be secure');
   const privacy = i.buyer.mode;
+  const btc = i.currency === BTC.code;
   if (privacy === 'SECURE') {
     if (i.rail === 'FIAT') return refuse('RAIL_NOT_ALLOWED_SECURE', 'secure deals are in crypto only');
+    // Paid from an account, and accounts hold US dollars only.
+    if (btc) return refuse('CURRENCY_NOT_SUPPORTED', 'a secure deal cannot be in BTC yet: only a public one can');
     return { ok: true, stamp: { privacy, rail: 'CRYPTO' } };
   }
   const shared = sharedRails(i.buyer, i.seller);
@@ -121,6 +133,7 @@ export function checkCreate(i: CreateInput): { ok: true; stamp: CreateStamp } | 
     return refuse('RAIL_NOT_SHARED', shared.length ? 'choose fiat or crypto' : 'buyer and seller have no rail in common');
   }
   if (rail === 'FIAT') {
+    if (btc) return refuse('CURRENCY_NOT_SUPPORTED', 'a deal in BTC is paid in Bitcoin, never by bank wire: choose crypto');
     const currency = i.currency ?? '';
     if (!i.offeredCurrencies.includes(currency) || !i.sellerCurrencies.includes(currency)) {
       return refuse('CURRENCY_NOT_OFFERED', 'that currency is not offered by the bank or not held by the seller');
@@ -132,10 +145,19 @@ export function checkCreate(i: CreateInput): { ok: true; stamp: CreateStamp } | 
   }
   const chain = i.chain ?? '';
   const wallet = i.buyerRefundWallet ?? '';
-  if (!i.availableChains.includes(chain) || !walletValidForChain(chain, wallet)) {
-    return refuse('WALLET_INVALID_FOR_CHAIN', 'give a refund wallet on one of the available chains');
+  if (btc && !i.availableChains.some((c) => bitcoinNetwork(c))) {
+    return refuse('CURRENCY_NOT_SUPPORTED', 'deals in BTC are not available on this deployment');
   }
-  return { ok: true, stamp: { privacy, rail, chain, buyerRefundWallet: normaliseWallet(chain, wallet) } };
+  // A deal's rails come from its currency, whatever list the caller gave: BTC on Bitcoin only, USD never there.
+  if (chain && btc !== !!bitcoinNetwork(chain)) {
+    return refuse('CURRENCY_CHAIN_MISMATCH', btc ? `a deal in BTC is paid on Bitcoin, not on ${chain}` : `a deal in USD cannot be paid on ${chain}`);
+  }
+  if (!i.availableChains.includes(chain)) return refuse('WALLET_INVALID_FOR_CHAIN', 'give a refund wallet on one of the available chains');
+  if (!walletValidForChain(chain, wallet)) return refuse('WALLET_INVALID_FOR_CHAIN', walletWanted('refund', chain, wallet));
+  return {
+    ok: true,
+    stamp: { privacy, rail, ...(btc ? { currency: BTC.code } : {}), chain, buyerRefundWallet: normaliseWallet(chain, wallet) },
+  };
 }
 
 export interface AcceptInput {
@@ -160,7 +182,7 @@ export function checkAccept(i: AcceptInput): { ok: true; stamp: AcceptStamp } | 
   }
   const wallet = i.sellerPayoutWallet ?? '';
   if (!i.deal.chain || !walletValidForChain(i.deal.chain, wallet)) {
-    return refuse('WALLET_INVALID_FOR_CHAIN', `give a payout wallet on ${i.deal.chain}`);
+    return refuse('WALLET_INVALID_FOR_CHAIN', i.deal.chain ? walletWanted('payout', i.deal.chain, wallet) : 'this deal has no chain to be paid on');
   }
   return { ok: true, stamp: { sellerPayoutWallet: normaliseWallet(i.deal.chain, wallet) } };
 }

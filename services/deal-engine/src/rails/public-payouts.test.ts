@@ -252,6 +252,20 @@ describe('publicPayoutsTick', () => {
     expect(w.rows).toEqual([]);
   });
 
+  it('never touches a BTC deal in the USD token: nothing read, collected or queued, and its addresses stay open once it is over', async () => {
+    for (const state of ['Active', 'Settled']) {
+      const over = { currency: 'BTC', chain: 'bitcoin-testnet', deal_id: `d-btc-${state}` };
+      const w = world([key(over), buyerKey(over)], { '0xSellerAddr': 10n, '0xBuyerAddr': 0n }, state);
+      w.transfers.push({ from: '0xSellerAddr', ref: '0xb:0', tx: '0xb', amount: 7n });
+      const logs: string[] = [];
+      w.deps.log = (m) => { logs.push(m); };
+      expect(await publicPayoutsTick(w.deps)).toEqual({ queued: 0 });
+      await publicPayoutsTick(w.deps);
+      expect([w.calls, w.rows, w.audits, w.closed]).toEqual([[], [], [], []]);
+      expect(logs).toEqual([expect.stringMatching(/BTC/)]);
+    }
+  });
+
   it('never touches a secure deal (the account sweep does)', async () => {
     const w = world([key({ privacy: 'SECURE' }), buyerKey({ privacy: 'SECURE' })], { '0xSellerAddr': 10n, '0xBuyerAddr': 5n });
     w.transfers.push({ from: '0xSellerAddr', ref: '0xsec:0', tx: '0xsec', amount: 7n });

@@ -203,8 +203,8 @@ export function availableRailAdapters(): RailAdapter[] {
 
 /**
  * The rails this deployment runs whose money is `currency`: the only rails an
- * amount in that currency may be moved on. Every customer route moves the USD
- * mirror today (deals, accounts, loans), so a BTC rail is never offered there.
+ * amount in that currency may be moved on. Accounts and loans move the USD
+ * mirror; a deal's money is in its own currency (runtime.ts dealRails).
  */
 export function railAdaptersOf(currency: string): RailAdapter[] {
   return availableRailAdapters().filter((a) => railCurrency(a) === currency);

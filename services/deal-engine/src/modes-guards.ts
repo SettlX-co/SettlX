@@ -6,6 +6,7 @@
  * the refusal codes themselves stay in server.ts, next to the reply.
  * See docs/superpowers/specs/2026-10-30-platform-modes-part-a-design.md.
  */
+import { BTC } from '@settlx/shared';
 import type { Mode, Party, Rails } from './modes';
 
 /** A row id as Postgres stores it. Anything else is looked up as nothing, never sent to a uuid column. */
@@ -37,6 +38,15 @@ export function normaliseCurrency(v: unknown): string | undefined {
   if (typeof v !== 'string') return undefined;
   const c = v.trim().toUpperCase();
   return c ? c : undefined;
+}
+
+/**
+ * A crypto deal in BTC: its money is the mBTC mirror on SecureX and moves on
+ * Bitcoin only (rails/runtime.ts dealRails). A crypto deal in USD is stamped
+ * with no currency (null), so "not fiat" alone never means the USD mirror.
+ */
+export function isBtcDeal(deal: { rail?: string | null; currency?: string | null }): boolean {
+  return deal.rail !== 'FIAT' && deal.currency === BTC.code;
 }
 
 /**
@@ -74,7 +84,7 @@ export function depositChainRefused(deal: { privacy?: string | null; chain?: str
   return deal.privacy === 'PUBLIC' && network !== deal.chain;
 }
 
-/** The rails a deal may be funded through: a public deal's own chain, or all of them. */
+/** The rails a deal may be funded through, among those of its currency (`available`): a public deal's own chain, or all of them. */
 export function depositNetworksFor<N extends string>(deal: { privacy?: string | null; chain?: string | null }, available: readonly N[]): N[] {
   return deal.privacy === 'PUBLIC' ? available.filter((n) => n === deal.chain) : [...available];
 }

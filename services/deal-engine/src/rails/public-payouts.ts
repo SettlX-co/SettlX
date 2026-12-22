@@ -2,6 +2,7 @@ import { ethers } from 'ethers';
 import { moneyAuditTarget } from '../b2b/view';
 import { bitcoinNetwork } from '@settlx/shared';
 import { walletValidForChain } from '../modes';
+import { isBtcDeal } from '../modes-guards';
 import { withdrawNet } from './fees';
 import { withdrawalAmounts, type Redemption } from './rail';
 
@@ -156,7 +157,7 @@ export async function publicWalletReceives(
 export interface PublicDealKey {
   id: string; subject_id: string; deal_id: string; public_key_jwk: unknown;
   state: string; buyer_id: string | null; seller_id: string | null; escrow_contract_id: string | null; privacy: string;
-  rail?: string | null; chain?: string | null;
+  rail?: string | null; chain?: string | null; currency?: string | null;
   seller_payout_wallet?: string | null; buyer_refund_wallet?: string | null;
   released_seq?: number | null;
   /** deals.b2b_role: where a SELLER payout event is written (b2b/view.ts moneyAuditTarget). */
@@ -266,6 +267,12 @@ export async function publicPayoutsTick(deps: PublicPayoutDeps): Promise<{ queue
   const byDeal = new Map<string, PublicDealKey[]>();
   for (const k of await repo.openSecurexDealKeys()) {
     if (k.privacy !== 'PUBLIC' || k.rail !== 'CRYPTO') continue;
+    // This pass reads and collects the hot wallet's USD token: a BTC deal's address holds mBTC, which it would not see,
+    // and would close the address as empty. Left alone, its keys open, until the pass is per token.
+    if (isBtcDeal(k)) {
+      once(`btc:${k.deal_id}`, () => log('public payout: a BTC deal is not paid out yet; its money stays on its deal addresses', { dealId: k.deal_id }));
+      continue;
+    }
     byDeal.set(k.deal_id, [...(byDeal.get(k.deal_id) ?? []), k]);
   }
 

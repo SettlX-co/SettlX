@@ -1,3 +1,4 @@
+import { isBtcDeal } from '../modes-guards';
 import { FINANCEABLE_DEAL_STATES, type LoanStatus } from './types';
 
 /**
@@ -55,7 +56,7 @@ export function fundingStartedRefusal(started: boolean): LoanRefused | null {
 }
 
 export interface RequestFacts {
-  deal: { state: string; rail: string | null; settlementChain: string | null };
+  deal: { state: string; rail: string | null; currency?: string | null; settlementChain: string | null };
   isPurchase: boolean;
   kycApproved: boolean;
   /** fundingStarted(...) for the deal (loanStore.fundingStarted). */
@@ -73,6 +74,8 @@ export interface RequestFacts {
 export function requestRefusal(f: RequestFacts): LoanRefused | null {
   if (f.isPurchase) return new LoanRefused(409, { error: 'a purchase deal holds no money: it cannot be financed', code: 'LOAN_NOT_FOR_PURCHASE' });
   if (f.deal.rail === 'FIAT') return new LoanRefused(409, { error: 'SettlX finances crypto deals only for now', code: 'LOAN_FIAT_UNSUPPORTED' });
+  // The lender wallet lends the USD mirror: its money would land on a deal address the BTC escrow never pulls it from.
+  if (isBtcDeal(f.deal)) return new LoanRefused(409, { error: 'SettlX does not finance deals in BTC', code: 'CURRENCY_NOT_SUPPORTED' });
   if (f.deal.settlementChain !== 'securex') return new LoanRefused(409, { error: 'only a deal that settles on SecureX can be financed' });
   if (!FINANCEABLE_DEAL_STATES.includes(f.deal.state)) return new LoanRefused(409, { error: 'a deal can be financed until it is funded' });
   const started = fundingStartedRefusal(f.fundingStarted);

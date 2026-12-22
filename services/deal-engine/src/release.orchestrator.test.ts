@@ -880,7 +880,7 @@ describe('the approvers who agreed are the ones who sign', () => {
 });
 
 describe('the SecureX treasury overview', () => {
-  it('counts only the deals whose escrow is in the USDC mirror it sums: a fiat deal\'s is in its currency\'s token', async () => {
+  it('counts only the deals whose escrow is in the USDC mirror it sums: a fiat deal\'s is in its currency\'s token, a BTC deal\'s in mBTC', async () => {
     // eslint-disable-next-line @typescript-eslint/no-var-requires
     const service = require('./securex.service');
     const spy = jest.spyOn(service, 'securex').mockReturnValue({
@@ -894,6 +894,7 @@ describe('the SecureX treasury overview', () => {
             { id: 'crypto', rail: 'CRYPTO', escrowContractId: '0x01' },
             { id: 'private', rail: null, escrowContractId: '0x02' },
             { id: 'fiat', rail: 'FIAT', currency: 'EUR', escrowContractId: '0x03' },
+            { id: 'btc', rail: 'CRYPTO', currency: 'BTC', escrowContractId: '0x04' },
             { id: 'unfunded', rail: 'CRYPTO', escrowContractId: null },
           ],
         })),

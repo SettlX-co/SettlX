@@ -162,6 +162,8 @@ describe('what the buyer reads of the deal\'s financing', () => {
     });
     const started = app(BUYER, {}, { fundingStarted: async () => true });
     expect((await started.a.inject({ method: 'GET', url: `/v1/deals/${DEAL.id}/loan` })).json().canRequest).toBe(false);
+    const btc = app(BUYER, {}, {}, { ...DEAL, currency: 'BTC' });
+    expect((await btc.a.inject({ method: 'GET', url: `/v1/deals/${DEAL.id}/loan` })).json().canRequest).toBe(false);
   });
   it('shows a declined loan with its reason while the deal has no other', async () => {
     const { a, loans } = app(BUYER);

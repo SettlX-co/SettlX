@@ -53,6 +53,20 @@ describe('dealTokenOf', () => {
     await expect(missing).rejects.toBeInstanceOf(CurrencyTokenMissingError);
     expect(lookup).not.toHaveBeenCalled();
   });
+  it('a public BTC deal is in the mBTC mirror while a Bitcoin rail runs, and refused otherwise, never in the USDC one', async () => {
+    const MBTC = '0x' + 'b7'.repeat(20);
+    const lookup = jest.fn(async () => EUR);
+    const btc = { privacy: 'PUBLIC', rail: 'CRYPTO', currency: 'BTC' };
+    await expect(dealTokenOf(btc, lookup, () => MBTC)).resolves.toBe(MBTC);
+    await expect(dealTokenOf(btc, lookup, () => null)).rejects.toBeInstanceOf(CurrencyTokenMissingError);
+    await expect(dealTokenOf(btc, lookup)).rejects.toThrow(/BTC.*Bitcoin rail/);
+    // No BTC deal is secure: one that says so has no token.
+    await expect(dealTokenOf({ ...btc, privacy: 'SECURE' }, lookup, () => MBTC)).rejects.toBeInstanceOf(CurrencyTokenMissingError);
+    await expect(dealTokenOf({ rail: 'CRYPTO', currency: 'BTC' }, lookup, () => MBTC)).rejects.toBeInstanceOf(CurrencyTokenMissingError);
+    // A USD crypto deal stays in the USDC mirror with a Bitcoin rail running.
+    await expect(dealTokenOf({ privacy: 'PUBLIC', rail: 'CRYPTO', currency: null }, lookup, () => MBTC)).resolves.toBeNull();
+    expect(lookup).not.toHaveBeenCalled();
+  });
 });
 
 it("BTC is Bitcoin's and never a fiat currency: listing, moving or removing it is refused; every ISO code is not", () => {

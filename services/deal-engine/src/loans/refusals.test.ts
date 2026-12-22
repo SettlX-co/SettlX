@@ -16,6 +16,8 @@ describe('asking SettlX to finance a deal', () => {
   it('refuses with the spec codes', () => {
     expect(code({ isPurchase: true })).toBe('LOAN_NOT_FOR_PURCHASE');
     expect(code({ deal: { ...ok.deal, rail: 'FIAT' } })).toBe('LOAN_FIAT_UNSUPPORTED');
+    // The lender wallet is in the USD mirror: a BTC deal is never financed from it.
+    expect(code({ deal: { ...ok.deal, currency: 'BTC' } })).toBe('CURRENCY_NOT_SUPPORTED');
     expect(code({ amount: 800_000_001n })).toBe('LOAN_TOO_LARGE');
     expect(code({ termDays: 0 })).toBe('LOAN_TERM_INVALID');
     expect(code({ termDays: 366 })).toBe('LOAN_TERM_INVALID');

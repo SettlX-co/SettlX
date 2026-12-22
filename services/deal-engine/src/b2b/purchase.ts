@@ -1,7 +1,8 @@
 import { ethers } from 'ethers';
+import { isBtcDeal } from '../modes-guards';
 import { trancheOf } from '../securex/actions';
 import {
-  AMOUNT_FORMAT, MARGIN_NEGATIVE, MILESTONES_MISMATCH, SALE_NOT_LINKABLE, SUPPLIER_CURRENCY, SUPPLIER_INVALID,
+  AMOUNT_FORMAT, MARGIN_NEGATIVE, MILESTONES_MISMATCH, SALE_CURRENCY, SALE_NOT_LINKABLE, SUPPLIER_CURRENCY, SUPPLIER_INVALID,
   TRADER_REQUIRED, type B2bRefusal,
 } from './refusals';
 
@@ -88,6 +89,7 @@ export function checkPurchase(i: {
     return { ok: false, refusal: SALE_NOT_LINKABLE };
   }
   if (!i.callerIsTrader) return { ok: false, refusal: TRADER_REQUIRED };
+  if (isBtcDeal(i.sale)) return { ok: false, refusal: SALE_CURRENCY };
   if (!i.supplier || i.supplier.userId === i.sale.buyerId || i.supplier.userId === i.callerId) return { ok: false, refusal: SUPPLIER_INVALID };
   const lines = checkAmounts(i.sale, i.amounts, i.decimals);
   if (!lines.ok) return lines;

@@ -37,6 +37,10 @@ export const SUPPLIER_CURRENCY: B2bRefusal = {
   status: 409, code: 'CURRENCY_NOT_OFFERED',
   error: 'the supplier must deal in fiat and hold a bank account in the sale currency',
 };
+/** A supplier's share is collected and paid in the USD mirror (b2b/supplier-pay.ts): a sale in BTC has none of that. */
+export const SALE_CURRENCY: B2bRefusal = {
+  status: 409, code: 'CURRENCY_NOT_SUPPORTED', error: 'a back-to-back purchase cannot be made for a sale in BTC',
+};
 export const PURCHASE_NOT_ACCEPTED: B2bRefusal = {
   status: 409, code: 'B2B_PURCHASE_NOT_ACCEPTED', error: 'your supplier has not accepted the purchase for this sale yet',
 };

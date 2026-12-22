@@ -1,6 +1,6 @@
 import { p2pkh, p2tr, p2wpkh, utils, NETWORK, TEST_NETWORK } from '@scure/btc-signer';
 import { pubECDSA } from '@scure/btc-signer/utils.js';
-import { checkAccept, normaliseWallet, walletReceives, walletValidForChain, type Party } from './modes';
+import { checkAccept, checkCreate, normaliseWallet, walletReceives, walletValidForChain, type Party } from './modes';
 
 /** The Bitcoin branch of the stamped-wallet rules: the address of the deal's own network, stored in one form, and never SettlX's own. */
 const key = (n: number) => new Uint8Array(32).fill(n);
@@ -48,6 +48,53 @@ describe('a wallet on a Bitcoin network', () => {
     for (const a of [TEST.tr, MAIN.tr, EVM, G]) {
       expect(accept(a)).toEqual({ ok: false, refusal: expect.objectContaining({ code: 'WALLET_INVALID_FOR_CHAIN' }) });
     }
+  });
+});
+
+describe('creating a deal in BTC', () => {
+  const pub = (rails: Party['rails'] = 'CRYPTO'): Party => ({ mode: 'PUBLIC', rails });
+  const sec: Party = { mode: 'SECURE', rails: 'CRYPTO' };
+  const USD_CHAINS = ['ethereum-sepolia', 'stellar-testnet'];
+  const btc = {
+    buyer: pub(), seller: pub(), rail: 'CRYPTO' as const, currency: 'BTC', offeredCurrencies: ['EUR'], sellerCurrencies: ['EUR'],
+    chain: 'bitcoin-testnet', availableChains: ['bitcoin-testnet'], buyerRefundWallet: TEST.tr,
+  };
+  const refused = (code: string) => ({ ok: false, refusal: expect.objectContaining({ code }) });
+
+  it('is a public crypto deal on a Bitcoin network, stamped with its currency', () => {
+    expect(checkCreate({ ...btc, buyerRefundWallet: TEST.tr.toUpperCase() })).toEqual({
+      ok: true, stamp: { privacy: 'PUBLIC', rail: 'CRYPTO', currency: 'BTC', chain: 'bitcoin-testnet', buyerRefundWallet: TEST.tr },
+    });
+  });
+  it('is refused as a secure deal, and by bank wire', () => {
+    expect(checkCreate({ ...btc, buyer: sec, seller: sec, rail: undefined })).toEqual(refused('CURRENCY_NOT_SUPPORTED'));
+    expect(checkCreate({ ...btc, buyer: pub('BOTH'), seller: pub('BOTH'), rail: 'FIAT' })).toEqual(refused('CURRENCY_NOT_SUPPORTED'));
+  });
+  it('is refused where no Bitcoin rail runs, even when the USD chains are what is offered', () => {
+    expect(checkCreate({ ...btc, availableChains: [] })).toEqual(refused('CURRENCY_NOT_SUPPORTED'));
+    expect(checkCreate({ ...btc, availableChains: USD_CHAINS })).toEqual(refused('CURRENCY_NOT_SUPPORTED'));
+  });
+  it('is refused on a USD chain, whatever the caller offers', () => {
+    for (const availableChains of [['bitcoin-testnet'], ['bitcoin-testnet', ...USD_CHAINS]]) {
+      expect(checkCreate({ ...btc, availableChains, chain: 'ethereum-sepolia', buyerRefundWallet: EVM })).toEqual(refused('CURRENCY_CHAIN_MISMATCH'));
+      expect(checkCreate({ ...btc, availableChains, chain: 'stellar-testnet', buyerRefundWallet: G })).toEqual(refused('CURRENCY_CHAIN_MISMATCH'));
+    }
+  });
+  it('is refused on a Bitcoin network not run here, with no network, and with a wallet of another network, saying why', () => {
+    expect(checkCreate({ ...btc, chain: 'bitcoin-regtest', buyerRefundWallet: REG.tr })).toEqual(refused('WALLET_INVALID_FOR_CHAIN'));
+    expect(checkCreate({ ...btc, chain: undefined })).toEqual(refused('WALLET_INVALID_FOR_CHAIN'));
+    const r = checkCreate({ ...btc, buyerRefundWallet: REG.tr });
+    expect(r).toEqual({ ok: false, refusal: { code: 'WALLET_INVALID_FOR_CHAIN', message: expect.stringContaining('not a Bitcoin Testnet address') } });
+  });
+  it('a USD deal is refused on a Bitcoin network, whatever the caller offers', () => {
+    for (const availableChains of [USD_CHAINS, [...USD_CHAINS, 'bitcoin-testnet']]) {
+      expect(checkCreate({ ...btc, currency: undefined, availableChains })).toEqual(refused('CURRENCY_CHAIN_MISMATCH'));
+      expect(checkCreate({ ...btc, currency: 'USD', availableChains })).toEqual(refused('CURRENCY_CHAIN_MISMATCH'));
+    }
+  });
+  it('a USD crypto deal is stamped with no currency, as before', () => {
+    const r = checkCreate({ ...btc, currency: undefined, availableChains: USD_CHAINS, chain: 'stellar-testnet', buyerRefundWallet: G });
+    expect(r).toEqual({ ok: true, stamp: { privacy: 'PUBLIC', rail: 'CRYPTO', chain: 'stellar-testnet', buyerRefundWallet: G } });
   });
 });
 

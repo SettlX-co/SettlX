@@ -3,7 +3,7 @@ import {
   INVITED_SELLER, secureInvitePending, parseBankAccount, UUID_RE, modeChangeBlock, acceptRefusedInState,
   contactsVisibleTo, parseSeenAt, verifyBlockedByKyc,
   publicOffSecurex, depositChainRefused, depositNetworksFor, permitRequired, accountMayFund, mustWaitForDeposit, sweptToAccount, dealWithdrawalRefused,
-  legacyLifecycleRefused,
+  legacyLifecycleRefused, isBtcDeal,
 } from './modes-guards';
 import { checkCreate } from './modes';
 
@@ -94,6 +94,15 @@ describe("the chain lock on a public deal's deposits", () => {
     expect(depositNetworksFor(pub, rails)).toEqual(['ethereum-sepolia']);
     expect(depositNetworksFor({ privacy: 'PUBLIC', chain: 'bnb-mainnet' }, rails)).toEqual([]);
     expect(depositNetworksFor({ privacy: 'SECURE' }, rails)).toEqual(rails);
+  });
+});
+
+describe('isBtcDeal', () => {
+  it("is a crypto deal stamped BTC: a USD one holds no currency, and a fiat deal's is its bank's", () => {
+    expect(isBtcDeal({ rail: 'CRYPTO', currency: 'BTC' })).toBe(true);
+    for (const d of [{ rail: 'CRYPTO', currency: null }, { rail: 'CRYPTO' }, {}, { rail: 'FIAT', currency: 'EUR' }, { rail: 'FIAT', currency: 'BTC' }]) {
+      expect(isBtcDeal(d)).toBe(false);
+    }
   });
 });
 

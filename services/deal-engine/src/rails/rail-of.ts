@@ -1,10 +1,10 @@
-import { BITCOIN_NETWORKS, EVM_CHAINS, type EvmNetwork, type TokenUnits } from '@settlx/shared';
+import { BITCOIN_NETWORKS, BTC, EVM_CHAINS, type EvmNetwork, type TokenUnits } from '@settlx/shared';
 import { stellarRail, type StellarRail } from './stellar';
 import { evmRail, type EvmRail } from './evm';
 import { EvmAdapter } from './evm-adapter';
 import { STELLAR_BLOCK_SECONDS, StellarAdapter } from './stellar-adapter';
 import { BitcoinAdapter, currentBitcoinRuntime } from './bitcoin/adapter';
-import { availableRailAdapters, configuredRail, knownRail, railFor, registerRail, type Network, type RailDescription } from './rail';
+import { availableRailAdapters, configuredRail, knownRail, railAdaptersOf, railFor, registerRail, type Network, type RailDescription } from './rail';
 
 export { availableRailAdapters, configuredRail, knownRail, railAdaptersOf, railCurrency, railFor, registerRail } from './rail';
 export type { KnownNetwork, Network, RailAdapter, RailDescription, RailKind } from './rail';
@@ -17,7 +17,7 @@ export type { KnownNetwork, Network, RailAdapter, RailDescription, RailKind } fr
  * registry order, Ethereum Sepolia first (it is the default chain wherever one
  * is picked), then Stellar, then the Bitcoin networks (rails/bitcoin/adapter.ts:
  * each configured only while RAILS_BITCOIN_* and SECUREX_BTC_TOKEN name it; a
- * BTC rail, never offered for a USD amount, see rail.ts railAdaptersOf).
+ * BTC rail, offered to a deal in BTC only, see rail.ts railAdaptersOf).
  */
 for (const chain of EVM_CHAINS) {
   const adapter = new EvmAdapter(chain);
@@ -75,6 +75,11 @@ export function railBackingOf(sx: BackingReader, network: string): Promise<bigin
 function bitcoinRail(network: string): BitcoinAdapter | null {
   const a = configuredRail(network);
   return a instanceof BitcoinAdapter ? a : null;
+}
+
+/** The mBTC mirror of the Bitcoin rail this deployment runs (SECUREX_BTC_TOKEN, bitcoin/mirror.ts recordedBtcMirror); null while none runs. */
+export function runningBtcMirror(): string | null {
+  return railAdaptersOf(BTC.code)[0]?.mirrorToken?.() ?? null;
 }
 
 /** Why a wallet stamped on a deal can never be paid on a Bitcoin network (BitcoinAdapter.destinationRefusal); throws with no such rail here. */

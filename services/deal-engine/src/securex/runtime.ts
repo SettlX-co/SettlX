@@ -5,6 +5,7 @@ import { credit, debit, entryAmount, entryTransfer, recordEntryTransfer, type Le
 import { securex } from '../securex.service';
 import type { DealRepository } from '../deal.repository';
 import { dealTokenOf } from '../fiat/banks';
+import { runningBtcMirror } from '../rails/rail-of';
 import { fundDealFromAccount } from '../accounts/deal-fund';
 import { disburseLoan, loanStillToPayIn } from '../loans/disburse';
 import { liveDisburseDeps } from '../loans/live';
@@ -24,7 +25,7 @@ import { riderMismatchAlarm, riderPlanOf } from '../b2b/rider';
 
 /**
  * The chain client in a mirror token: the deployment's USDC mirror when no
- * token is named (a crypto deal), otherwise a view of the same client in that
+ * token is named (a crypto deal in USD), otherwise a view of the same client in that
  * token, sharing its provider and its one registrar nonce counter.
  */
 export function securexClient(token?: string | null): Securex {
@@ -60,11 +61,11 @@ export async function securexEnv(token?: string | null): Promise<SecurexEnv> {
   };
 }
 
-/** A deal's mirror token: null for a crypto deal (the USDC mirror), its currency's token for a fiat one. */
+/** A deal's mirror token: null for a crypto deal in USD (the USDC mirror), mBTC for a BTC one, its currency's token for a fiat one. */
 export async function dealToken(
-  repo: DealRepository, deal: { rail?: string | null; currency?: string | null },
+  repo: DealRepository, deal: { rail?: string | null; currency?: string | null; privacy?: string | null },
 ): Promise<string | null> {
-  return dealTokenOf(deal, async (c) => (await repo.fiatCurrency(c))?.token ?? null);
+  return dealTokenOf(deal, async (c) => (await repo.fiatCurrency(c))?.token ?? null, runningBtcMirror);
 }
 
 export function dealKeyLookup(repo: DealRepository) {
@@ -89,8 +90,8 @@ export function securexSettlement(
     milestones: async (dealId) => (await repo.listMilestones(dealId)).map((m: any) => ({ id: m.id, seq: m.seq, pct: m.pct })),
     depositOpened: async (dealId) => (await repo.dealDeposits(dealId)).length > 0,
     // The company's account pays, when this deployment has accounts. Never
-    // for a deal in a currency's token: a fiat deal is public, and a public
-    // deal is never funded from an account.
+    // for a deal in a currency's token: a fiat or a BTC deal is public, and a
+    // public deal is never funded from an account.
     fundFromAccount: !token && hotWallet() ? async (deal, buyerAddress, missing) => {
       const hw = hotWallet()!;
       const { decimals } = await securexEnv();
@@ -113,7 +114,7 @@ export function securexSettlement(
       }, missing);
     } : undefined,
     topUpAccount: !token && hotWallet() ? topUpAccount(repo) : undefined,
-    // A crypto deal's loan is paid in from the lender wallet (loans/); a fiat deal is never financed. A
+    // A USD crypto deal's loan is paid in from the lender wallet (loans/); a fiat or BTC deal is never financed. A
     // back-to-back purchase with a loan on it is refused there (it holds no money).
     loanToPayIn: !token ? (deal, buyer) => loanStillToPayIn(liveDisburseDeps(repo), deal.id, buyer) : undefined,
     disburseLoan: !token ? async (deal, buyer, short) => { await disburseLoan(liveDisburseDeps(repo), deal.id, buyer, short); } : undefined,

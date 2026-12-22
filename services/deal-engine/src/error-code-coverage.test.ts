@@ -49,6 +49,12 @@ const MESSAGE_IS_ENOUGH: Record<string, string> = {
   RETURN_REFUSED:
     'A 409 when an operator returns a stuck Bitcoin payout to an account: there is no BTC ledger, nothing was read, '
     + 'minted or credited, and the sentence says to retry it instead (the retry button on the same row).',
+  CURRENCY_NOT_SUPPORTED:
+    'A 409 when BTC is asked for where it does not apply: a secure deal, a wire, a deployment with no Bitcoin rail, a loan, '
+    + 'a back-to-back purchase. The app does not offer BTC yet, and the sentence names what is not possible and why.',
+  CURRENCY_CHAIN_MISMATCH:
+    'A 409 when a deal is created in BTC on a USD chain, or in USD on Bitcoin. The app offers only the chains the engine '
+    + 'lists for USD, so only a client of the API sends one; the sentence says which chain the currency does not go with.',
   VAULT_SHARE_NOT_PQ:
     'A 400 when a vault arrives with a recovery share not sealed with ML-KEM-768. The current app always seals, '
     + 'so only a stale cached bundle sends one; the sentence says to reload, which is the whole remedy.',
