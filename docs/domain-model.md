@@ -49,7 +49,7 @@ Invite by email (November 2026, migration `0043_invite_by_email.sql`; the schema
 
 Relations: an invitee's `seller_invites.user_id` is their `contacts.user_id` from the invitation, and their `customers.user_id` once they register; `seller_invites` 1–n `outbound_emails` through the dedupe key (one per token mailed). Audit events `COUNTERPARTY_INVITED`, `COUNTERPARTY_INVITE_RESENT` and `COUNTERPARTY_REGISTERED` are in the platform log, with the address's blind index, never the address.
 
-Bitcoin rail (November 2026, migration `0044_bitcoin_rail.sql`, branch `bitcoin-rail`; the schema is `services/deal-engine/src/db/schema.ts`; unreachable by customers until BTC is a deal or account currency):
+Bitcoin rail (November 2026, migration `0045_bitcoin_rail.sql`, branch `bitcoin-rail`; the schema is `services/deal-engine/src/db/schema.ts`; unreachable by customers until BTC is a deal or account currency):
 
 - **`bitcoin_deposit_addresses`**: one row per Bitcoin deposit (`deposit_id`): its Taproot `address` (unique), `derivation_index` (unique per network) and `attempt` (0 to 7, the draw that avoided a collision), when it was last read and last tried. A deposit's intent is a `deposit_intents` row with the same id.
 - **`bitcoin_deposit_credits`**: one row per output paying a deposit address (`txid`, `vout`, `sats`; unique per outpoint and per `deposit_ref`), with its `state` (`PENDING`, `HELD`, `DUST`, `EXPIRED_INTENT`, `MINTING`, `CREDITED`, `REORGED_AFTER_CREDIT`), the block it is in, the mBTC `mint_tx` and the sweep that took it (`sweep_id`). A credit is also a `rail_deposit_credits` row, which the account ledger skips for Bitcoin.

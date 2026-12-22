@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises';
+import { readFileSync } from 'node:fs';
 import { EVM_CHAINS } from '@settlx/shared';
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
 
 const run = promisify(execFile);
@@ -48,6 +49,8 @@ const run = promisify(execFile);
 export type SecretProvider = 'env' | 'file' | 'command';
 
 const cache = new Map<string, string>();
+/** Names already asked of the provider, found or not: each is asked once per process. */
+const asked = new Set<string>();
 
 export function secretProvider(): SecretProvider {
   const p = (process.env.SECRET_PROVIDER ?? 'env').toLowerCase();
@@ -70,44 +73,81 @@ function assertName(name: string): void {
   }
 }
 
+/** Where the file provider keeps `name`. */
+function fileOf(name: string): string {
+  const dir = process.env.SECRET_DIR;
+  if (!dir) throw new Error("SECRET_PROVIDER=file requires SECRET_DIR");
+  return `${dir}/${name}`;
+}
+
+/** The command the command provider runs for `name`, as [program, ...args]. */
+function commandOf(name: string): [string, string[]] {
+  const template = process.env.SECRET_COMMAND;
+  if (!template) throw new Error("SECRET_PROVIDER=command requires SECRET_COMMAND");
+  // Split on whitespace and substitute the name, rather than handing a
+  // string to a shell. No shell means no quoting bug can turn a secret name
+  // into a command.
+  const parts = template.split(/\s+/).filter(Boolean).map((p) => p.replace('{name}', name));
+  const [cmd, ...args] = parts;
+  if (!cmd) throw new Error('SECRET_COMMAND is empty');
+  return [cmd, args];
+}
+
+// Trailing newline trimmed: `echo 'S...' > SETTLX_SECRET` is how these
+// files get written, and a Stellar secret with a newline on the end
+// fails as "invalid checksum" — a wrong answer to a right question.
+const fromFile = (text: string) => text.trim();
+const fromCommand = (stdout: string) => { const v = stdout.trim(); return v === '' ? undefined : v; };
+
 async function fetchSecret(name: string): Promise<string | undefined> {
   assertName(name);
   switch (secretProvider()) {
     case 'env':
       return process.env[name];
 
-    case 'file': {
-      const dir = process.env.SECRET_DIR;
-      if (!dir) throw new Error("SECRET_PROVIDER=file requires SECRET_DIR");
+    case 'file':
       try {
-        // Trailing newline trimmed: `echo 'S...' > SETTLX_SECRET` is how these
-        // files get written, and a Stellar secret with a newline on the end
-        // fails as "invalid checksum" — a wrong answer to a right question.
-        return (await readFile(`${dir}/${name}`, 'utf8')).trim();
+        return fromFile(await readFile(fileOf(name), 'utf8'));
       } catch (e: any) {
         if (e?.code === 'ENOENT') return undefined;
         throw e;
       }
-    }
 
     case 'command': {
-      const template = process.env.SECRET_COMMAND;
-      if (!template) throw new Error("SECRET_PROVIDER=command requires SECRET_COMMAND");
-      // Split on whitespace and substitute the name, rather than handing a
-      // string to a shell. No shell means no quoting bug can turn a secret name
-      // into a command.
-      const parts = template.split(/\s+/).filter(Boolean).map((p) => p.replace('{name}', name));
-      const [cmd, ...args] = parts;
-      if (!cmd) throw new Error('SECRET_COMMAND is empty');
+      const [cmd, args] = commandOf(name);
       try {
-        const { stdout } = await run(cmd, args, { maxBuffer: 1 << 20 });
-        const value = stdout.trim();
-        return value === '' ? undefined : value;
+        return fromCommand((await run(cmd, args, { maxBuffer: 1 << 20 })).stdout);
       } catch {
         // A vault that does not hold this secret is indistinguishable from one
         // that is unreachable, from here. Treated as absent so the caller's own
         // "required but missing" error names the secret.
         return undefined;
+      }
+    }
+  }
+}
+
+/** fetchSecret, synchronously: for a platform secret first read outside initSecrets (secretOrUndefined). */
+function fetchSecretSync(name: string): string | undefined {
+  assertName(name);
+  switch (secretProvider()) {
+    case 'env':
+      return process.env[name];
+
+    case 'file':
+      try {
+        return fromFile(readFileSync(fileOf(name), 'utf8'));
+      } catch (e: any) {
+        if (e?.code === 'ENOENT') return undefined;
+        throw e;
+      }
+
+    case 'command': {
+      const [cmd, args] = commandOf(name);
+      try {
+        return fromCommand(execFileSync(cmd, args, { encoding: 'utf8', maxBuffer: 1 << 20, stdio: ['ignore', 'pipe', 'ignore'] }));
+      } catch {
+        return undefined; // as fetchSecret: absent, and the caller names it
       }
     }
   }
@@ -123,6 +163,7 @@ export async function initSecrets(names: readonly string[]): Promise<{ loaded: s
   const loaded: string[] = [];
   const missing: string[] = [];
   for (const name of names) {
+    asked.add(name);
     const value = await fetchSecret(name);
     if (value === undefined) { missing.push(name); continue; }
     cache.set(name, value);
@@ -132,7 +173,15 @@ export async function initSecrets(names: readonly string[]): Promise<{ loaded: s
 }
 
 /**
- * Synchronous read of an already-resolved secret.
+ * Synchronous read of a secret.
+ *
+ * Normally already resolved by initSecrets. A platform secret (PLATFORM_SECRETS)
+ * that was not, under a provider other than `env`, is asked of the provider
+ * here, once per process and synchronously: the command-line tools and e2e
+ * scripts read secrets through this function without calling initSecrets, and
+ * once the secrets leave the environment for a key manager they would
+ * otherwise find nothing. The server calls initSecrets at boot, so every name
+ * it reads is already asked and nothing is spawned in its request paths.
  *
  * Falls back to `process.env` for a name that was never registered, so a code
  * path reading a secret nobody listed keeps working rather than failing at
@@ -141,6 +190,11 @@ export async function initSecrets(names: readonly string[]): Promise<{ loaded: s
  * environment and the migration is not complete.
  */
 export function secretOrUndefined(name: string): string | undefined {
+  if (!cache.has(name) && !asked.has(name) && PLATFORM_SECRETS.includes(name) && secretProvider() !== 'env') {
+    asked.add(name);
+    const value = fetchSecretSync(name);
+    if (value !== undefined) cache.set(name, value);
+  }
   return cache.get(name) ?? process.env[name];
 }
 
@@ -158,12 +212,21 @@ export function resolvedSecretNames(): string[] {
 /** Test seam. Not exported through index. */
 export function __resetSecretsForTest(): void {
   cache.clear();
+  asked.clear();
 }
 
 /**
  * Every secret the platform holds. Listed in one place so `initSecrets` and
  * `checkup` cannot disagree about what custody is supposed to cover.
  */
+/**
+ * Platform secrets only an operator's tool reads: the platform's two vault-holder keys, which open its share of every
+ * user's vault. The server, the mint and host-sign never need them, so `BOOT_SECRETS` leaves them out and they sit in
+ * no long-running process; `secretOrUndefined` still fetches them on demand for vault-recover, vault:holder:kem-pubkey
+ * and checkup.
+ */
+export const TOOL_ONLY_SECRETS: readonly string[] = ['VAULT_HOLDER_PLATFORM_PRIVKEY', 'VAULT_HOLDER_PLATFORM_KEM_SEED'];
+
 export const PLATFORM_SECRETS: readonly string[] = [
   // money
   'SPONSOR_SECRET',
@@ -191,6 +254,19 @@ export const PLATFORM_SECRETS: readonly string[] = [
   'DATA_ROOT_KEY',
   'COMPLIANCE_ROOT_KEY',
   'SECUREX_HOT_WALLET_KEY',
+  // SecureX: the SettlX seat, the relay, the lender wallet, the token admin (cold; devnet falls back to the relay)
+  'SECUREX_PLATFORM_KEY',
+  'SECUREX_REGISTRAR_KEY',
+  'SECUREX_LENDER_KEY',
+  'SECUREX_TOKEN_ADMIN_KEY',
+  // vault recovery: the platform's holder keys, ECIES and ML-KEM-768 (vault-recover.ts, vault-holder-kem-pubkey.ts);
+  // TOOL_ONLY_SECRETS: read on demand by those tools and checkup, never loaded at boot
+  'VAULT_HOLDER_PLATFORM_PRIVKEY',
+  'VAULT_HOLDER_PLATFORM_KEM_SEED',
+  // the database connection string carries its password
+  'DATABASE_URL',
+  'SECUREX_PLATFORM_PQ_SEED',
+  'SECUREX_PLATFORM_PQ_SEEDS_RETIRED',
   'DOC_ENCRYPTION_KEY',
   'JWT_SECRET',
   // mail
@@ -198,3 +274,6 @@ export const PLATFORM_SECRETS: readonly string[] = [
   // storage
   'S3_SECRET_ACCESS_KEY',
 ];
+
+/** What a long-running process loads at boot: every platform secret but the tool-only ones. */
+export const BOOT_SECRETS: readonly string[] = PLATFORM_SECRETS.filter((n) => !TOOL_ONLY_SECRETS.includes(n));

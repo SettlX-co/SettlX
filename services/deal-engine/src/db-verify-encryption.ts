@@ -5,6 +5,7 @@ import type { KeyScope } from './crypto';
 import { getTableColumns, getTableName, is } from 'drizzle-orm';
 import { PgTable } from 'drizzle-orm/pg-core';
 import * as schema from './db/schema';
+import { secretOrUndefined } from './secrets';
 
 /**
  * Verify the encryption rollout against the database, rather than trusting the
@@ -35,7 +36,7 @@ const dbColumn = (table: string, property: string): string => {
 };
 
 async function main() {
-  const url = process.env.DATABASE_URL;
+  const url = secretOrUndefined('DATABASE_URL');
   if (!url) throw new Error('DATABASE_URL is not set');
   const k = keys();
   const sql = postgres(url, { max: 1, onnotice: () => {} });

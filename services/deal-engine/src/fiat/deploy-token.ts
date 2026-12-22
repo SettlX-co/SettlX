@@ -5,6 +5,7 @@ import { ethers } from 'ethers';
 import { awaitReceipt, makeProvider } from '@settlx/securex';
 import { normaliseCurrency } from '../modes-guards';
 import { reservedCurrencyRefusal } from './banks';
+import { secretOrUndefined } from '../secrets';
 
 /**
  * Deploy a currency's mirror token on SecureX and record it (platform modes
@@ -41,7 +42,12 @@ export function tokenAdminKey(env: Record<string, string | undefined>): { key: s
 }
 
 async function main() {
-  const env = process.env;
+  // The two keys through the secret provider (secrets.ts); the rest is plain configuration.
+  const env: Record<string, string | undefined> = {
+    ...process.env,
+    SECUREX_TOKEN_ADMIN_KEY: secretOrUndefined('SECUREX_TOKEN_ADMIN_KEY'),
+    SECUREX_REGISTRAR_KEY: secretOrUndefined('SECUREX_REGISTRAR_KEY'),
+  };
   for (const k of ['SECUREX_RPC', 'SECUREX_CHAIN_ID', 'SECUREX_TOKEN', 'SECUREX_ISSUER']) if (!env[k]) throw new Error(`${k} is not set`);
   const provider = makeProvider(env.SECUREX_RPC!, Number(env.SECUREX_CHAIN_ID));
   if (!ethers.isAddress(env.SECUREX_ISSUER)) throw new Error(`SECUREX_ISSUER ${env.SECUREX_ISSUER} is not an address`);

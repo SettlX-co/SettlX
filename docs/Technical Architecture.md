@@ -551,7 +551,7 @@ fixed in the bridge contracts and can only change by redeploying them.
 
 **Keys.** Parties sign with keys generated in their browser and kept in a key vault
 that only their passkey can open. SettlX cannot open it. The user is shown a
-recovery share once, to keep outside the browser.
+recovery code once, to write down and keep outside the browser.
 
 ## Trade finance
 
@@ -908,7 +908,7 @@ fresh address, the 0.2% fee, a one-for-one mint on SecureX, and a withdrawal tha
 and pays out on Bitcoin. SecureX stays the private ledger; Bitcoin is used only at the
 edges. The design is `docs/superpowers/specs/2026-11-27-bitcoin-rail-design.md`; the
 code is `services/deal-engine/src/rails/bitcoin/`, `rails/rail.ts` and
-`packages/shared/src/bitcoin.ts`; the tables are in migration `0044_bitcoin_rail.sql`.
+`packages/shared/src/bitcoin.ts`; the tables are in migration `0045_bitcoin_rail.sql`.
 
 **Status, 2026-11-27.** Built and reviewed on the branch `bitcoin-rail`, deployed
 nowhere: the rail interface, chain access and derivation, deposits and sweeps,
@@ -976,7 +976,7 @@ per-kind tick wiring in `runtime.ts` still branch on the kind.
 | `reserve.ts` | The reserve report and the map entry of a Bitcoin rail. |
 | `mirror.ts`, `deploy-mirror.ts` | Where the mBTC token is recorded and the script that deploys it. |
 
-Tables (0044): `bitcoin_deposit_addresses`, `bitcoin_deposit_credits`, `bitcoin_sweeps`,
+Tables (0045): `bitcoin_deposit_addresses`, `bitcoin_deposit_credits`, `bitcoin_sweeps`,
 `bitcoin_payments`, `bitcoin_payment_claims`; the pass's cursor is a `rail_cursors` row.
 A credit is also a `rail_deposit_credits` row, as on the other rails.
 

@@ -9,6 +9,8 @@
  */
 export const ESCROW_ABI = [
   'function create(bytes32 dealId, address buyer, address seller, address platform, address token, uint256 total, uint256 buffer, uint256 fee, uint64 deadline, bytes32 contentHash, bytes32[3] commitments, bytes content)',
+  'function createHybrid(bytes32 dealId, address buyer, address seller, address platform, address token, uint256 total, uint256 buffer, uint256 fee, uint64 deadline, bytes32 contentHash, bytes32[3] commitments, bytes content, uint8 pqScheme, bytes32[3] pqCommitments)',
+  'function pqBindingOf(bytes32 dealId) view returns (address verifier, bytes32[3] pqCommitments)',
   'function fund(bytes32 dealId)',
   'function activate(bytes32 dealId, uint256 nonce, bytes[] sigs)',
   'function release(bytes32 dealId, address to, uint256 amount, uint256 nonce, bytes[] sigs)',

@@ -314,7 +314,14 @@
       "idx": 44,
       "version": "7",
       "when": 1794128400000,
-      "tag": "0044_bitcoin_rail",
+      "tag": "0044_vault_account_address",
+      "breakpoints": true
+    },
+    {
+      "idx": 45,
+      "version": "7",
+      "when": 1794214800000,
+      "tag": "0045_bitcoin_rail",
       "breakpoints": true
     }
   ]

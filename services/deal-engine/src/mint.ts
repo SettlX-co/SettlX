@@ -1,7 +1,7 @@
 import 'dotenv/config';
 import { mintToAccount, tokenBalance, sacFor, fromI128Stroops } from '@settlx/settlement';
 import { DealRepository } from './deal.repository';
-import { initSecrets, secretOrUndefined, PLATFORM_SECRETS } from './secrets';
+import { initSecrets, secretOrUndefined, BOOT_SECRETS } from './secrets';
 import { setSecretResolver } from '@settlx/settlement';
 
 /**
@@ -37,7 +37,7 @@ async function main() {
     throw new Error(`refusing to mint on ${JSON.stringify(passphrase)} — this is a testnet-only tool`);
   }
 
-  await initSecrets(PLATFORM_SECRETS);
+  await initSecrets(BOOT_SECRETS);
   setSecretResolver(secretOrUndefined);
 
   const currency = (process.env.MINT_CURRENCY ?? 'USDC').toUpperCase() as 'USDC' | 'EURC';

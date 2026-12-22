@@ -1,0 +1,5 @@
+# Shell scripts run on Linux hosts (copied with scp): never check them out with CRLF.
+*.sh text eol=lf
+ops/openbao/remote text eol=lf
+ops/openbao/settlx-secret text eol=lf
+ops/openbao/postgres-compose text eol=lf

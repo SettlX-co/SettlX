@@ -49,6 +49,9 @@ const MESSAGE_IS_ENOUGH: Record<string, string> = {
   RETURN_REFUSED:
     'A 409 when an operator returns a stuck Bitcoin payout to an account: there is no BTC ledger, nothing was read, '
     + 'minted or credited, and the sentence says to retry it instead (the retry button on the same row).',
+  VAULT_SHARE_NOT_PQ:
+    'A 400 when a vault arrives with a recovery share not sealed with ML-KEM-768. The current app always seals, '
+    + 'so only a stale cached bundle sends one; the sentence says to reload, which is the whole remedy.',
   // The six invite-by-email codes (COUNTERPARTY_NOT_INVITABLE, INVITE_*, ONLY_TRADERS_INVITE_BUYERS) are handled:
   // apps/web/src/invite-refusal.ts words each one in the reader's language.
 };

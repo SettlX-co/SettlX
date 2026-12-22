@@ -1,4 +1,5 @@
 import { connect, type Securex } from '@settlx/securex';
+import { secretOrUndefined } from './secrets';
 
 /**
  * The platform's relay, server-side, where it belongs.
@@ -57,7 +58,7 @@ export function securex(): SecurexConfigured | null {
   const rpcUrl = process.env.SECUREX_RPC;
   const escrow = process.env.SECUREX_ESCROW;
   const token = process.env.SECUREX_TOKEN;
-  const registrarKey = process.env.SECUREX_REGISTRAR_KEY;
+  const registrarKey = secretOrUndefined('SECUREX_REGISTRAR_KEY');
   const chainId = Number(process.env.SECUREX_CHAIN_ID ?? 0);
 
   if (!rpcUrl && !escrow && !token && !registrarKey) {

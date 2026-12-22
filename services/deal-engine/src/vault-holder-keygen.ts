@@ -9,7 +9,7 @@
  * does not try to derive it with `Keypair.fromSecret`.
  *
  * The platform holds one share of three and cannot reconstruct a vault alone.
- * The other two are the user's exported share and their browser's device
+ * The other two are the user's recovery code and their browser's device
  * share, and neither has ever been on this host.
  *
  * ## Generate once, then never again

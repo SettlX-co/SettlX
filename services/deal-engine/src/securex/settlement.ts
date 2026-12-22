@@ -1,5 +1,5 @@
 import { ethers } from 'ethers';
-import type { Securex } from '@settlx/securex';
+import type { Securex, TypedPayload } from '@settlx/securex';
 import {
   FUNDING_PERMIT_MARGIN_SECS, amountsOf, chainDealId, chargeActionName, payloadFor, trancheOf, type SecurexAction, type SecurexEnv,
 } from './actions';
@@ -7,7 +7,9 @@ import { NONCE } from './nonces';
 import { accountMayFund } from '../modes-guards';
 import { AccountShortError } from '../accounts/ledger';
 import { LoanNotCoveredError } from '../loans/disburse';
-import { verifyPartySignature } from './seats';
+import { pqKeyHash } from '@securex/core';
+import { verifyPartySignature, type PartyKey } from './seats';
+import type { DealPq } from './pq-deal';
 import { sameRider } from '../b2b/carve-out';
 import { RiderPlanError, type RiderPlan } from '../b2b/rider';
 
@@ -98,7 +100,7 @@ export type TopUpResolution =
 const TOP_UP_STATES = new Set(['Active', 'Disputed']);
 
 export interface SettlementDeps {
-  sx: Pick<Securex, 'createDeal' | 'permitAndFund' | 'activateDeal' | 'releaseTo' | 'chargeBuffer' | 'permitAndTopUp' | 'nonceUsed' | 'refundDeal' | 'readDeal' | 'devnetIssue' | 'tokenBalance' | 'setRider' | 'riderOf'>;
+  sx: Pick<Securex, 'createDeal' | 'permitAndFund' | 'activateDeal' | 'releaseTo' | 'chargeBuffer' | 'permitAndTopUp' | 'nonceUsed' | 'refundDeal' | 'readDeal' | 'devnetIssue' | 'tokenBalance' | 'setRider' | 'riderOf' | 'pqBindingOf'>;
   /** Has the buyer opened a real deposit for this deal? Then no test money. */
   depositOpened?: (dealId: string) => Promise<boolean>;
   /**
@@ -143,10 +145,33 @@ export interface SettlementDeps {
   dealKey: (userId: string, dealId: string) => Promise<string | null>;
   signatures: (dealId: string, action: string) => Promise<StoredSigs>;
   platform: () => ethers.Wallet;
+  /** Whether this deal is hybrid (pq-deal.ts): decided once per deal and stored. */
+  dealPq: (deal: SettlementDeal) => Promise<DealPq>;
+  /** A party's deal address and post-quantum public key (hex) for this deal. */
+  partyKey: (userId: string, dealId: string) => Promise<PartyKey | null>;
+  /**
+   * The SettlX seat's signature over a payload: ECDSA alone when `seat` is null (legacy), ECDSA plus ML-DSA-65 with the
+   * key whose hash is `seat` (the escrow's record for SettlX's seat) on a hybrid deal.
+   */
+  platformSign: (payload: TypedPayload, seat: string | null) => Promise<string>;
+  /** The current SettlX seat key: the one a new hybrid deal is created with. */
+  platformPqPublicKey: () => Uint8Array;
+  /** The hashes of every SettlX seat key configured, current and retired (lower-case): the ones SettlX can sign for. */
+  platformPqCommitments: () => string[];
+  /** The ML-DSA-65 verifier address SettlX publishes (SECUREX_PQ_VERIFIER), whatever SECUREX_HYBRID says; null when unset. */
+  pqVerifier: () => string | null;
+  /** The escrow's post-quantum binding is not what SettlX created: the platform alarm (best effort). */
+  pqBindingMismatch: (deal: SettlementDeal, reason: 'VERIFIER' | 'KEYS') => Promise<unknown>;
   milestones: (dealId: string) => Promise<Array<{ id: string; seq: number; pct: number }>>;
 }
 
 const DEFAULT_WINDOW_SECS = 60 * 24 * 3600;
+
+/** The escrow's post-quantum binding is not the one SettlX created: nothing is funded (a lost or wrong key strands money). */
+export class PqBindingError extends Error {
+  readonly code = 'PQ_BINDING_MISMATCH';
+  constructor(message: string) { super(message); this.name = 'PqBindingError'; }
+}
 
 /** The buyer's deposit has not brought enough onto SecureX yet. */
 export class DepositPendingError extends Error {
@@ -295,6 +320,40 @@ export class SecurexSettlement {
     return this.d.sx.riderOf(id);
   }
 
+  /**
+   * The escrow's binding is exactly what SettlX created: the published verifier and the registered keys in their
+   * seats. Asked before any money moves on a hybrid deal; the contract proves neither (DealEscrow PqBinding). A deal
+   * recorded legacy is asked too: its escrow must name no verifier.
+   */
+  private async assertPqBinding(deal: SettlementDeal): Promise<void> {
+    if (!(await this.d.dealPq(deal))) {
+      // Recorded legacy: the escrow must be legacy too. One created hybrid would need post-quantum halves the engine
+      // will not sign with, so funding it would strand the money.
+      const b = await this.d.sx.pqBindingOf(deal.escrowContractId!);
+      if (BigInt(b.verifier) !== 0n) {
+        await Promise.resolve(this.d.pqBindingMismatch(deal, 'VERIFIER')).catch(() => undefined);
+        throw new PqBindingError('the escrow is a post-quantum deal but this deal is recorded as legacy: not funded');
+      }
+      return;
+    }
+    const [b, bk, sk] = await Promise.all([
+      this.d.sx.pqBindingOf(deal.escrowContractId!),
+      this.d.partyKey(deal.buyerId!, deal.id), this.d.partyKey(deal.sellerId!, deal.id),
+    ]);
+    const want = [bk?.pqPublicKey, sk?.pqPublicKey].map((k) => (k ? pqKeyHash(ethers.getBytes(k)) : null));
+    const verifier = this.d.pqVerifier();
+    if (!verifier || b.verifier.toLowerCase() !== verifier.toLowerCase()) {
+      await Promise.resolve(this.d.pqBindingMismatch(deal, 'VERIFIER')).catch(() => undefined);
+      throw new PqBindingError('the escrow names another post-quantum verifier than SettlX publishes: not funded');
+    }
+    // SettlX's seat: any key SettlX still holds, current or retired (seats.ts), since a deal keeps the key it was created with.
+    const ours = this.d.platformPqCommitments().includes(b.commitments[2].toLowerCase());
+    if (!ours || want.some((w, i) => !w || b.commitments[i].toLowerCase() !== w.toLowerCase())) {
+      await Promise.resolve(this.d.pqBindingMismatch(deal, 'KEYS')).catch(() => undefined);
+      throw new PqBindingError("the escrow does not hold the parties' registered post-quantum keys: not funded");
+    }
+  }
+
   private async parties(deal: SettlementDeal) {
     const [buyer, seller] = await Promise.all([
       deal.buyerId ? this.d.dealKey(deal.buyerId, deal.id) : null,
@@ -318,11 +377,12 @@ export class SecurexSettlement {
     const { env, forSigning } = await this.signing(deal);
     const payload = await payloadFor(env, forSigning, action, extra);
     const stored = await this.d.signatures(deal.id, actionName);
+    const hybrid = (await this.d.dealPq(deal)) !== null;
     const out: string[] = [];
     for (const who of [...new Set(approvers)]) {
       if (out.length === 2) break;
       if (who === 'SETTLX') {
-        out.push(await this.d.platform().signTypedData(payload.domain, payload.types as any, payload.value));
+        out.push(await this.d.platformSign(payload, hybrid ? await this.platformSeat(deal) : null));
       } else if (who === 'BUYER' || who === 'SELLER') {
         const s = stored[who];
         if (!s) throw new Error(`the ${who.toLowerCase()} approved but their signature for ${actionName} is missing; they must approve again`);
@@ -331,6 +391,12 @@ export class SecurexSettlement {
     }
     if (out.length < 2) throw new Error(`${actionName} needs two signatures, has ${out.length}`);
     return out;
+  }
+
+  /** The key hash this hybrid deal's escrow recorded for SettlX's seat: the key the SettlX seat must sign it with. */
+  private async platformSeat(deal: SettlementDeal): Promise<string> {
+    if (!deal.escrowContractId) throw new Error('the deal has no escrow: nothing for the SettlX seat to sign');
+    return (await this.d.sx.pqBindingOf(deal.escrowContractId)).commitments[2];
   }
 
   async provision(deal: SettlementDeal): Promise<{ contractId: string; timelockWindowSecs: number; txHash: string }> {
@@ -344,6 +410,16 @@ export class SecurexSettlement {
     const { total, buffer, fee } = amountsOf(deal, env.decimals);
     const windowSecs = deal.timelockWindowSecs ?? DEFAULT_WINDOW_SECS;
     const dealId = chainDealId(deal.id);
+    const pq = await this.d.dealPq(deal);
+    let pqArgs: { scheme: 2; commitments: [string, string, string] } | undefined;
+    if (pq) {
+      const [bk, sk] = await Promise.all([this.d.partyKey(deal.buyerId!, deal.id), this.d.partyKey(deal.sellerId!, deal.id)]);
+      if (!bk?.pqPublicKey) throw new Error('the buyer has not registered a post-quantum key for this deal');
+      if (!sk?.pqPublicKey) throw new Error('the seller has not registered a post-quantum key for this deal');
+      pqArgs = { scheme: 2, commitments: [
+        pqKeyHash(ethers.getBytes(bk.pqPublicKey)), pqKeyHash(ethers.getBytes(sk.pqPublicKey)), pqKeyHash(this.d.platformPqPublicKey()),
+      ] };
+    }
     // Empty content for now: private terms on chain are a later step. The
     // contract checks only that the hash is the content's.
     const { txHash } = await this.d.sx.createDeal({
@@ -352,6 +428,7 @@ export class SecurexSettlement {
       contentHash: ethers.keccak256('0x'),
       commitments: [ethers.ZeroHash, ethers.ZeroHash, ethers.ZeroHash],
       content: new Uint8Array(),
+      pq: pqArgs,
     });
     return { contractId: dealId, timelockWindowSecs: windowSecs, txHash };
   }
@@ -378,6 +455,8 @@ export class SecurexSettlement {
    */
   async fund(deal: SettlementDeal): Promise<{ fundTxHash: string; activateTxHash: string; invoiceFunded: string; feeCollected: string }> {
     if (!deal.escrowContractId) throw new Error('escrow not provisioned');
+    // Before everything, money or rider: a hybrid escrow must hold exactly the keys and verifier SettlX registered.
+    await this.assertPqBinding(deal);
     // First, before the permit and the signatures are looked at: setting the rider moves no money, and the funding
     // never starts without it.
     await this.ensureRider(deal);

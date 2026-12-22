@@ -1,7 +1,7 @@
 import { ethers } from 'ethers';
 import { api } from './api';
 import type { RailNetwork, WithdrawalLeg } from './api';
-import { LockedError, isUnlocked, registrationFor, signTypedDataForDeal as signRaw } from './signing';
+import { LockedError, PqBindingError, isUnlocked, registrationFor, signTypedDataForDeal as signRaw } from './signing';
 import { RiderMismatchError, checkRider, refuseRiderMessage, riderDecimals } from './rider-check';
 import type { RiderContext, RiderSummary } from './rider-check';
 
@@ -72,7 +72,8 @@ export async function signSecurexStep(dealId: string, step: SecurexStep): Promis
   } catch (e: any) {
     if (e?.body?.code !== 'DEAL_KEY_REQUIRED') throw e;
     // First step this browser takes on the deal: register the key it derives.
-    await api.registerDealKey(dealId, await registrationFor(dealId));
+    const r = await registrationFor(dealId);
+    await api.registerDealKey(dealId, r.publicKeyJwk, r.pqProof);
     got = await api.securexSignPayload(dealId, step);
   }
   const { domain, types, value } = got.payload;
@@ -186,7 +187,8 @@ export async function withDealKey<T>(dealId: string, fn: () => Promise<T>): Prom
   } catch (e: any) {
     if (e?.body?.code !== 'DEAL_KEY_REQUIRED') throw e;
     if (!isUnlocked()) throw new LockedError();
-    await api.registerDealKey(dealId, await registrationFor(dealId));
+    const r = await registrationFor(dealId);
+    await api.registerDealKey(dealId, r.publicKeyJwk, r.pqProof);
     return fn();
   }
 }
@@ -262,12 +264,20 @@ export async function signedBody(
  */
 export function securexRefusal(e: any): string | null {
   if (e instanceof LockedError) return 'Unlock your key vault to sign this step. Open Key vault, then try again.';
+  if (e instanceof PqBindingError) return `This deal's escrow does not match your keys (${e.message}). Do not fund or sign it; contact SettlX.`;
   switch (e?.body?.code) {
     case 'DEAL_KEY_REQUIRED':
       return 'The other party has not taken their first step on this deal yet, so this step cannot be signed. Try again once they have.';
     case 'SIGNATURE_REQUIRED':
     case 'SIGNATURE_INVALID':
       return 'Your signature for this step was not accepted. Unlock your key vault on the device you used for this deal and try again.';
+    case 'PQ_KEY_REQUIRED':
+    case 'PQ_PROOF_INVALID':
+      return 'This deal is signed with a post-quantum key as well. Reload the page so your browser registers it, then try again.';
+    case 'PQ_KEY_LOCKED':
+      return 'Your keys for this deal are already fixed and cannot change. Use the device and key vault you started this deal with.';
+    case 'PQ_BINDING_MISMATCH':
+      return 'SettlX stopped this funding: the escrow does not hold the keys registered for this deal. Nothing was taken. SettlX will contact you.';
     case 'NO_SECUREX_SEAT':
       return 'Banque Delubac does not take part in approvals on a SecureX deal.';
     case 'NO_UNILATERAL_REFUND':

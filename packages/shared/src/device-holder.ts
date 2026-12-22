@@ -12,7 +12,7 @@ import { ethers } from 'ethers';
  *
  * So it is a random key, written once, and kept. Clearing site data destroys
  * it. That is the documented cost of the device holder and it is why the
- * user's exported share exists as a last resort: losing both is the one state
+ * user's recovery code exists as a last resort: losing both is the one state
  * recovery cannot reach.
  *
  * ## Why secp256k1 and not the chain's curve
@@ -82,4 +82,37 @@ export function deviceHolderKey(store: KeyStore): DeviceHolder {
     // about to perform; the next tab will generate its own.
   }
   return fromPrivateKey(fresh.privateKey);
+}
+
+export const DEVICE_HOLDER_KEM_STORAGE_KEY = 'settlx.device-holder-kem.v1';
+
+/**
+ * The seed of this browser's ML-KEM-768 recovery holder key (`share-kem.ts`), creating it on first use.
+ *
+ * Random and kept beside the device's ECIES key, never derived from it: a quantum computer gets the ECIES private key
+ * from its public key and would get a derived seed with it. Stored as 64 hex characters. The same storage rules as
+ * `deviceHolderKey`: a storage problem yields a fresh in-memory seed rather than an error, and a corrupted entry is
+ * replaced.
+ */
+export function deviceHolderKemSeed(store: KeyStore): Uint8Array {
+  let stored: string | null = null;
+  try {
+    stored = store.getItem(DEVICE_HOLDER_KEM_STORAGE_KEY);
+  } catch {
+    // Site data is unreadable. Fall through to a fresh seed.
+  }
+  if (stored && /^[0-9a-f]{64}$/.test(stored)) {
+    const out = new Uint8Array(32);
+    for (let i = 0; i < 32; i++) out[i] = parseInt(stored.slice(i * 2, i * 2 + 2), 16);
+    return out;
+  }
+
+  const fresh = new Uint8Array(32);
+  globalThis.crypto.getRandomValues(fresh);
+  try {
+    store.setItem(DEVICE_HOLDER_KEM_STORAGE_KEY, Array.from(fresh, (b) => b.toString(16).padStart(2, '0')).join(''));
+  } catch {
+    // Not persisted: this tab still seals to it; the next tab makes its own.
+  }
+  return fresh;
 }

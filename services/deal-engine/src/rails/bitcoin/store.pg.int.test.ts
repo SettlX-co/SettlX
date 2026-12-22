@@ -1,7 +1,7 @@
 /**
  * The Bitcoin rail's stores (store.ts) and the other SQL the rail added (the account
  * ledger's exclusion of Bitcoin credits, withdrawalByRedemptionRef) run against a
- * REAL Postgres with every migration applied (0000 to 0044): the unique keys, the
+ * REAL Postgres with every migration applied (0000 to 0045): the unique keys, the
  * CHECK constraints against every state the code writes, the one-open-sweep
  * partial index and how drizzle reports its refusal, the compare-and-set on
  * (state, version) under concurrent writers, the transactions that must leave
@@ -115,7 +115,7 @@ suite('Bitcoin rail SQL on a real Postgres', () => {
   });
 
   // -------------------------------------------------------------------------
-  describe('migration 0044', () => {
+  describe('migration 0045', () => {
     it('has every constraint and index the store relies on, the one-open index partial on the open states', async () => {
       const cons = (await db.execute(sql`SELECT conname FROM pg_constraint WHERE conrelid::regclass::text LIKE 'bitcoin_%'`)) as unknown as Array<{ conname: string }>;
       expect(cons.map((c) => c.conname)).toEqual(expect.arrayContaining([

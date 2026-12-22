@@ -1,8 +1,11 @@
 import { createHmac, randomBytes } from 'node:crypto';
 import { ethers } from 'ethers';
-import { dealKeyFromVault, dealSalt, toHex, toRegisteredKey } from '@settlx/shared';
+import {
+  dealKeyFromVault, dealSalt, isEscrowPayload, mlDsa65FromSeed, pqSeedFromVault, signHybrid, signPqProof, toHex, toRegisteredKey,
+} from '@settlx/shared';
 import { db, schema } from '../db/client';
 import { eq } from 'drizzle-orm';
+import { secretOrUndefined } from '../secrets';
 
 /**
  * What the end-to-end scripts share: customers registered through the real
@@ -61,17 +64,30 @@ export async function dealWallet(vault: Uint8Array, dealId: string): Promise<eth
   return new ethers.Wallet(toHex(priv));
 }
 
-export async function signStep(s: Session, vault: Uint8Array, dealId: string, step: string) {
+/** A deal's ML-DSA-65 key, derived the way the browser does. */
+export async function dealPqKey(vault: Uint8Array, dealId: string) {
+  const seed = await pqSeedFromVault(vault, dealSalt(dealId));
+  try { return mlDsa65FromSeed(seed); } finally { seed.fill(0); }
+}
+
+/** Sign one escrow message the way the browser does: both halves on a hybrid deal (GET .../securex/pq). */
+export async function signEscrow(s: Session, vault: Uint8Array, dealId: string, payload: any): Promise<string> {
   const w = await dealWallet(vault, dealId);
+  const { scheme } = await s.call('GET', `/v1/deals/${dealId}/securex/pq`);
+  if (scheme === 2 && isEscrowPayload(payload)) return signHybrid(w, payload, await dealPqKey(vault, dealId));
+  return w.signTypedData(payload.domain, payload.types, payload.value);
+}
+
+export async function signStep(s: Session, vault: Uint8Array, dealId: string, step: string) {
   const { payload } = await s.call('GET', `/v1/deals/${dealId}/securex/sign/${step}`);
-  const signature = await w.signTypedData(payload.domain, payload.types, payload.value);
-  return { signature, deadline: Number(payload.value.deadline) };
+  return { signature: await signEscrow(s, vault, dealId, payload), deadline: Number(payload.value.deadline) };
 }
 
 export async function registerKey(s: Session, vault: Uint8Array, dealId: string) {
   const w = await dealWallet(vault, dealId);
-  const jwk = toRegisteredKey({ address: w.address, publicKey: w.signingKey.compressedPublicKey, salt: dealSalt(dealId) } as any);
-  await s.call('POST', '/v1/signing-keys', { dealId, publicKeyJwk: jwk });
+  const pq = await dealPqKey(vault, dealId);
+  const jwk = toRegisteredKey({ address: w.address, publicKey: w.signingKey.compressedPublicKey, salt: dealSalt(dealId) } as any, pq.publicKey);
+  await s.call('POST', '/v1/signing-keys', { dealId, publicKeyJwk: jwk, pqProof: signPqProof(pq, dealId, w.address) });
   return w.address;
 }
 
@@ -84,7 +100,10 @@ export async function operatorSession(institution: 'SETTLX' | 'DELUBAC' = 'SETTL
   const body = `${b64({ alg: 'HS256', typ: 'JWT' })}.${b64({
     sub: op.id, role: 'OPERATOR', institution, amr: ['pwd', 'webauthn'], iat: now, exp: now + 900,
   })}`;
-  const sig = createHmac('sha256', process.env.JWT_SECRET!).update(body).digest('base64url');
+  // Through the secret provider, as the service reads it: under SECRET_PROVIDER=command it is not in the environment.
+  const secret = secretOrUndefined('JWT_SECRET');
+  if (!secret) throw new Error('JWT_SECRET is not available: no operator session can be made');
+  const sig = createHmac('sha256', secret).update(body).digest('base64url');
   return new Session(`${body}.${sig}`);
 }
 

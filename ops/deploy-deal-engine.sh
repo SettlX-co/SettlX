@@ -109,11 +109,13 @@ REV="$(git rev-parse --short HEAD 2>/dev/null || echo 'not-a-repo')"
 DIRTY="$(git status --porcelain -- . 2>/dev/null | head -1)"
 say "deploying $REV${DIRTY:+ (WITH UNCOMMITTED CHANGES)}"
 
-# --- back up, then send src and drizzle together -----------------------------
+# --- back up, then send src, drizzle and drizzle-kit's config together --------
+# drizzle.config.ts reads DATABASE_URL through the secret provider: a host left on an older copy migrates against
+# the built-in local default and fails authentication.
 STAMP="$(date +%s)"
 ssh "$HOST" "cp -r '$TARGET/src' '$TARGET/../deal-engine-src-backup-$STAMP' 2>/dev/null || true"
-tar czf - src drizzle | ssh "$HOST" "cd '$TARGET' && tar xzf -"
-echo "  sent src/ and drizzle/ (previous src backed up as deal-engine-src-backup-$STAMP)"
+tar czf - src drizzle drizzle.config.ts | ssh "$HOST" "cd '$TARGET' && tar xzf -"
+echo "  sent src/, drizzle/ and drizzle.config.ts (previous src backed up as deal-engine-src-backup-$STAMP)"
 
 # --- the workspace packages, sent and REBUILT ---------------------------------
 # Rebuilt, not merely sent: the service imports their dist. A package whose
@@ -144,11 +146,17 @@ fi
 # schema is the ordinary, survivable direction.
 if [ "$MIGRATE" = 1 ]; then
   say "applying migrations"
-  ssh "$HOST" "cd '$TARGET' && npx dotenv -e .env -- npx drizzle-kit migrate 2>&1 | tail -2"
+  # pipefail: drizzle-kit's exit status, not tail's, so a failed migration stops the deploy before the restart.
+  ssh "$HOST" "set -o pipefail; cd '$TARGET' && npx dotenv -e .env -- npx drizzle-kit migrate 2>&1 | tail -2"
 fi
 
 # --- restart and prove it came back ------------------------------------------
 if [ "$RESTART" = 1 ]; then
+  # The engine reads its secrets at boot. With OpenBao locked (after a reboot: no share sits on the host) it would
+  # start without them and stop, so refuse here instead. No OpenBao on the host: nothing to check.
+  ssh "$HOST" 'st=$(curl -s --max-time 3 http://127.0.0.1:8200/v1/sys/seal-status) || exit 0
+    case "$st" in *'"'"'"sealed":true'"'"'*) echo "OpenBao is locked: unlock it first (ops/openbao/remote unseal), then rerun"; exit 1;; esac' \
+    || { echo "  not restarted: the new code is on the host, the old process still runs"; exit 1; }
   say "restarting $UNIT"
   ssh "$HOST" "sudo systemctl restart $UNIT"
   sleep 4
@@ -199,7 +207,8 @@ say "verifying"
 # deploy, including correct ones. A check that cries wolf gets deleted, which
 # would put the original bug straight back.
 LOCAL_SUM="$(sha1sum src/server.ts | cut -d' ' -f1)"
-REMOTE_SUM="$(ssh "$HOST" "cd '$TARGET' && sha1sum src/server.ts | cut -d' ' -f1" | tr -d '')"
+REMOTE_SUM="$(ssh "$HOST" "cd '$TARGET' && sha1sum src/server.ts | cut -d' ' -f1" | tr -d '
+')"
 if [ "$LOCAL_SUM" = "$REMOTE_SUM" ]; then
   echo "  server.ts on $HOST matches the local copy"
 

@@ -40,6 +40,8 @@ const PUBLIC_VARS = [
   // a transaction. Listed here rather than under the secrets above because
   // those are derived with Keypair.fromSecret, which would call this invalid.
   ['VAULT_HOLDER_PLATFORM_PUBKEY', 'Platform vault share — ONE of three, cannot recover a vault alone'],
+  // ML-KEM-768, base64: seals every share around its ECIES wrapping. Not a Stellar key either.
+  ['VAULT_HOLDER_PLATFORM_KEM_PUBKEY', 'Platform vault share, post-quantum layer (ML-KEM-768)'],
 ] as const;
 
 const CONTRACT_VARS = [
@@ -71,7 +73,10 @@ function main() {
 
   console.log('=== declared public keys (cross-check against the derived ones above) ===\n');
   for (const [varName, role] of PUBLIC_VARS) {
-    console.log(`  ${varName.padEnd(24)} ${process.env[varName] ?? '(not set)'}   ${role}`);
+    const v = process.env[varName];
+    // An ML-KEM-768 public key is 1,580 base64 characters: its head is enough to tell two apart.
+    const shown = v && v.length > 80 ? `${v.slice(0, 24)}… (${v.length} chars)` : v;
+    console.log(`  ${varName.padEnd(24)} ${shown ?? '(not set)'}   ${role}`);
   }
 
   console.log('\n=== contracts ===\n');

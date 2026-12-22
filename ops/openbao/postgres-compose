@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# postgres-compose COMPOSE_ARGS...
+#
+# docker compose for the engine's database (services/deal-engine/docker-compose.postgres.yml), with POSTGRES_PORT
+# taken from DATABASE_URL in OpenBao, through the engine's own login. POSTGRES_PASSWORD is passed only when the data
+# volume does not exist yet: Postgres reads it just to create the database, and passed otherwise it would sit in the
+# container's configuration (docker inspect). Values reach compose through the environment only.
+#   postgres-compose up -d
+#   postgres-compose ps
+# Installed on the devnet as /home/apps/openbao/bin/postgres-compose.
+set -euo pipefail
+dir="$(cd "$(dirname "$0")/.." && pwd)"
+compose="${SETTLX_PG_COMPOSE:-/home/apps/settlx/services/deal-engine/docker-compose.postgres.yml}"
+[ -f "$compose" ] || { echo "no compose file at $compose (set SETTLX_PG_COMPOSE)"; exit 1; }
+url="$("$dir/bin/settlx-secret" DATABASE_URL)" || { echo "DATABASE_URL could not be read from OpenBao"; exit 1; }
+# The volume compose would use: project name (COMPOSE_PROJECT_NAME, else the compose file's directory) + its key.
+project="${COMPOSE_PROJECT_NAME:-$(basename "$(dirname "$compose")")}"
+volume="${project}_settlx_deal_engine_pgdata"
+first=0; docker volume inspect "$volume" >/dev/null 2>&1 || first=1
+[ "$first" = 1 ] && echo "no volume $volume yet: passing the password to create the database" >&2
+eval "$(FIRST_RUN="$first" URL="$url" node -e '
+  const u = new URL(process.env.URL);
+  const q = (s) => "\x27" + s.replace(/\x27/g, "\x27\\\x27\x27") + "\x27";
+  if (!u.password) { console.error("DATABASE_URL has no password"); process.exit(1); }
+  if (process.env.FIRST_RUN === "1") console.log("export POSTGRES_PASSWORD=" + q(decodeURIComponent(u.password)));
+  console.log("export POSTGRES_PORT=" + q(u.port || "5432"));')"
+unset url
+exec docker compose -f "$compose" "$@"

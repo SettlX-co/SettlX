@@ -70,6 +70,14 @@ function liveDealForInvite(d: { state?: string | null; b2bRole?: string | null; 
   return !relayOrphan;
 }
 
+/**
+ * The deal's context with `patch`'s top-level keys merged in, as an UPDATE's SET value: evaluated on the row the
+ * UPDATE locked, so keys other writers stored stay. JSON drops undefined values, so those keys are left as stored.
+ */
+function mergeContext(patch: object) {
+  return sql`COALESCE(${schema.deals.context}, '{}'::jsonb) || ${JSON.stringify(patch)}::jsonb`;
+}
+
 /** What a log may say of an error on the invitation email path: its kind, never its message (which may hold data). */
 function errorKind(e: unknown): string {
   const code = (e as any)?.code ?? (e as any)?.cause?.code;
@@ -434,12 +442,38 @@ export class DealRepository {
   }
 
 
+  /**
+   * Merge `patch` into the deal's context in one statement, on the row as it stands when the UPDATE holds its lock:
+   * a read-merge-write here would drop whatever another writer stored in between (the post-quantum decision, a funding
+   * claim). Top-level keys, as a spread; a key whose value is undefined is left as stored (JSON drops it).
+   */
   async updateContext(id: string, patch: Partial<DealContext>) {
-    const [deal] = await db.select().from(schema.deals).where(eq(schema.deals.id, id));
-    if (!deal) throw new Error(`Deal ${id} not found`);
-    const context = { ...(deal.context as DealContext), ...patch };
-    await db.update(schema.deals).set({ context, updatedAt: new Date() }).where(eq(schema.deals.id, id));
-    return context;
+    const [row] = await db.update(schema.deals)
+      .set({ context: mergeContext(patch), updatedAt: new Date() })
+      .where(eq(schema.deals.id, id))
+      .returning({ context: schema.deals.context });
+    if (!row) throw new Error(`Deal ${id} not found`);
+    return row.context as DealContext;
+  }
+
+  /**
+   * Store a deal's post-quantum decision (securex/pq-deal.ts) unless one is stored already: the first writer wins, and
+   * what is answered is the decision stored, which may be another writer's. Legacy is stored as JSON null, a key that
+   * exists, so it is never decided twice. An erased deal (eraseDeal) is never written: it has no parties, no escrow and
+   * nothing left to sign, so it stores nothing and answers legacy.
+   */
+  async setSecurexPqOnce(id: string, pq: { scheme: 2 } | null): Promise<{ scheme: 2 } | null> {
+    const context = sql`COALESCE(${schema.deals.context}, '{}'::jsonb)`;
+    await db.update(schema.deals)
+      .set({ context: sql`jsonb_set(${context}, '{securexPq}', ${JSON.stringify(pq)}::jsonb)`, updatedAt: new Date() })
+      .where(and(eq(schema.deals.id, id), isNull(schema.deals.erasedAt), sql`NOT (${context} ? 'securexPq')`));
+    const [row] = await db.select({ context: schema.deals.context, erasedAt: schema.deals.erasedAt }).from(schema.deals)
+      .where(eq(schema.deals.id, id));
+    if (!row) throw new Error(`Deal ${id} not found`);
+    if (row.erasedAt) return null;
+    const stored = (row.context ?? {}) as Record<string, unknown>;
+    if (!('securexPq' in stored)) throw new Error(`Deal ${id} holds no post-quantum decision after storing one`);
+    return stored.securexPq as { scheme: 2 } | null;
   }
 
   /**
@@ -2895,8 +2929,9 @@ export class DealRepository {
       if (!deal) throw new Error(`Deal ${dealId} not found`);
       const refusal = fundingClaimRefusal({ state: deal.state, context: deal.context as any });
       if (refusal) throw new FundingClaimRefused(refusal);
+      // Its own key only, merged: never a write-back of the context read above.
       await tx.update(schema.deals)
-        .set({ context: { ...(deal.context as DealContext), fundingClaimed: true } as any, updatedAt: new Date() })
+        .set({ context: mergeContext({ fundingClaimed: true }), updatedAt: new Date() })
         .where(eq(schema.deals.id, dealId));
     });
   }
@@ -2913,7 +2948,7 @@ export class DealRepository {
       const ctx = (deal?.context ?? {}) as any;
       if (!deal || deal.state !== 'ACCEPTED' || ctx.escrowFunded || !ctx.fundingClaimed) return;
       await tx.update(schema.deals)
-        .set({ context: { ...ctx, fundingClaimed: false }, updatedAt: new Date() })
+        .set({ context: mergeContext({ fundingClaimed: false }), updatedAt: new Date() })
         .where(eq(schema.deals.id, dealId));
     });
   }
@@ -3778,7 +3813,7 @@ export class DealRepository {
    * secret and replaces only its wrapping.
    */
   async createVault(input: {
-    userId: string; wrapped: unknown; shares: unknown; commitments: unknown;
+    userId: string; wrapped: unknown; shares: unknown; commitments: unknown; accountAddress: string;
   }) {
     const existing = await this.getVault(input.userId);
     if (existing) {
@@ -3792,6 +3827,7 @@ export class DealRepository {
       wrapped: input.wrapped as any,
       shares: input.shares as any,
       commitments: input.commitments as any,
+      accountAddress: input.accountAddress,
     }).returning();
     return row;
   }
@@ -3957,6 +3993,13 @@ export class DealRepository {
       .where(and(eq(schema.signingKeys.subjectId, subjectId), eq(schema.signingKeys.dealId, dealId)))
       .limit(1);
     return row ?? null;
+  }
+
+  /** Every signing key a subject registered, account-level and per deal: what `vault-recover` checks a vault against. */
+  async signingKeysOf(subjectId: string) {
+    return db.select({ dealId: schema.signingKeys.dealId, publicKeyJwk: schema.signingKeys.publicKeyJwk })
+      .from(schema.signingKeys)
+      .where(eq(schema.signingKeys.subjectId, subjectId));
   }
 
   async getSigningKey(subjectId: string, dealId?: string | null) {

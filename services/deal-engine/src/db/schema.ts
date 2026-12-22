@@ -1122,6 +1122,11 @@ export const userVaults = pgTable('user_vaults', {
   /** Commitment per share, in VAULT_HOLDERS order. Checked before combining. */
   commitments: jsonb('commitments').notNull(),
   /**
+   * The vault's account-level address (`accountSalt`), derived in the browser at creation. Public; what
+   * vault-recover checks a recovered secret against. Null for vaults from before 2026-12-14.
+   */
+  accountAddress: text('account_address'),
+  /**
    * Bumped on every passphrase change. A client holding a stale `wrapped`
    * blob would keep trying an old passphrase and be told it is wrong; this
    * lets it notice the vault moved instead.
@@ -1328,7 +1333,7 @@ export const railCursors = pgTable('rail_cursors', {
 });
 
 /**
- * The Bitcoin rail (migration 0044; rails/bitcoin/). Its watcher's cursor is a
+ * The Bitcoin rail (migration 0045; rails/bitcoin/). Its watcher's cursor is a
  * `rail_cursors` row named `bitcoin:<network>`.
  *
  * A deposit's Taproot address, reserved before it is shown (open-deposit.ts):

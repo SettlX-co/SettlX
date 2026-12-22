@@ -4,7 +4,8 @@ import { DealRepository, FundingClaimRefused } from './deal.repository';
 import { PayoutNotReturnableError, returnStuckPayout } from './accounts/returns';
 import { isPublicPurpose, publicWalletReceives } from './rails/public-payouts';
 import { buyerStillFunding as stillFunding, dealDepositProgressRefusal, heldReasonOf, isWaitingForWallet, splitStuckAndHeld } from './rails/public-views';
-import { dealKeyLocked, dealKeyRegistrationRefusal } from './deal-key-registration';
+import { dealKeyLocked, dealKeyRegistrationRefusal, dealPqRegistrationRefusal } from './deal-key-registration';
+import { checkHybridSettings, pqVerifierSetting } from './securex/pq-deal';
 import { cancelActor, cancelRefusal, finaliseUnderWay } from './deal-cancel';
 import { recordMilestoneReleased, type MilestoneReleasedDeps } from './milestone-released';
 import {
@@ -14,7 +15,8 @@ import { hotWalletAgainstAccounts } from './accounts/hot-wallet-check';
 import { AccountShortError, balanceOf, credit, debit, entriesOf, hasEntry, totalBalances } from './accounts/ledger';
 import { ReleaseOrchestrator } from './release.orchestrator';
 import { verifyChain } from './audit';
-import { DealContext, isEvmNetwork } from '@settlx/shared';
+import { DealContext, isEvmNetwork, verifyPqProof } from '@settlx/shared';
+import { platformKemPublicKey, wellFormedSealedShare } from './vault-kem';
 import { db, schema } from './db/client';
 import { eq } from 'drizzle-orm';
 import cors from '@fastify/cors';
@@ -26,13 +28,13 @@ import { securex } from './securex.service';
 import { activeChain, chainOf } from './chain-wallets';
 import { checkApprovalSignature, type Approver } from './securex/approvals';
 import { parseAction, payloadFor, displayToBase, chargeActionName, type SecurexAction } from './securex/actions';
-import { securexEnv, securexClient, dealToken, dealKeyLookup, securexSettlement, securexReader } from './securex/runtime';
+import { securexEnv, securexClient, dealToken, dealKeyLookup, securexSettlement, securexReader, dealPqLive, dealPartyKey } from './securex/runtime';
 import { ethers, keccak256, toUtf8Bytes } from 'ethers';
 import { amountsOf, chainDealId } from './securex/actions';
 import { NONCE } from './securex/nonces';
 import { activateNonceRefusal, expectedRelease, releaseMismatch, releaseNonceSeq } from './securex/relay';
-import { keyAddress, verifyPartySignature } from './securex/seats';
-import { stellarRail, devnetReceiver, receivesAsset } from './rails/stellar';
+import { keyAddress, platformPqCommitments, platformPqKey, verifyEscrowSignature, verifyPartySignature } from './securex/seats';
+import { stellarRail, depositKeypair, openDepositAccount, devnetPay, devnetReceiver, trustsAsset, receivesAsset, findByMemo } from './rails/stellar';
 import { dealFeeFor, FEE_BPS_MAX, FEE_BPS_MIN, FEE_KEYS, relayFeeBps, validFeeBps, type FeeKey } from './settings';
 import { DEPOSIT_FEE_BPS, WITHDRAW_FEE_BPS, depositGrossOn, depositNetOn, withdrawNet } from './rails/fees';
 import { withdrawIntentPayload, signedBy } from './rails/withdraw-intent';
@@ -79,7 +81,7 @@ import { PDFParse } from 'pdf-parse';
 import rateLimit from '@fastify/rate-limit';
 import { chatWithAssistant, autofillDealForm } from './assistant';
 import * as mfa from './mfa';
-import { initSecrets, secretOrUndefined, secretProvider, PLATFORM_SECRETS } from './secrets';
+import { initSecrets, secretOrUndefined, secretProvider, BOOT_SECRETS } from './secrets';
 import { stepUpAction, parseStepUpOperation, type StepUpOperation } from './step-up';
 import { permittedApprover, custodianMayPerform, type ApproverIdentity } from './approvers';
 import { checkCreate, checkAccept, normaliseWallet, railsAllowed, walletReceives, type Party } from './modes';
@@ -226,8 +228,11 @@ app.register(cookie);
 // the source can mint themselves an OPERATOR session and pass requireAuth /
 // requireOperator / requireSettlx. There is deliberately no default: the
 // service must fail to boot rather than start with a forgeable session key.
+// Read through the secret provider (secrets.ts): this runs when the module loads, before initSecrets, and a platform
+// secret not yet loaded is asked of the provider on that first read, so under SECRET_PROVIDER=command the key comes
+// from the key manager and need not be in .env.
 const JWT_SECRET = (() => {
-  const s = process.env.JWT_SECRET;
+  const s = secretOrUndefined('JWT_SECRET');
   if (!s || s.length < 32) {
     throw new Error(
       'JWT_SECRET must be set to a random value of at least 32 characters. ' +
@@ -558,7 +563,7 @@ async function gateSecurexApproval(
     }
   }
   const verdict = await checkApprovalSignature(
-    { env: () => securexEnv(token), dealKey: dealKeyAddress },
+    { env: () => securexEnv(token), dealKey: dealKeyAddress, dealPq: () => dealPqLive(repo)(deal), partyKey: dealPartyKey(repo) },
     await approvalDeal(deal), approver as Approver, action, body, { chargeAmount },
   );
   if (!verdict.ok) {
@@ -2543,7 +2548,7 @@ function riderGateDeps(req: any, deal: any) {
     verify: async (rider: RiderTable, signature: string) => {
       const token = await dealToken(repo, deal);
       return checkApprovalSignature(
-        { env: () => securexEnv(token), dealKey: dealKeyAddress }, await approvalDeal(deal), 'SELLER', { kind: 'rider' }, { signature }, { rider },
+        { env: () => securexEnv(token), dealKey: dealKeyAddress, dealPq: () => dealPqLive(repo)(deal), partyKey: dealPartyKey(repo) }, await approvalDeal(deal), 'SELLER', { kind: 'rider' }, { signature }, { rider },
       );
     },
     warn: (detail: Record<string, unknown>, message: string) => req.log.warn({ dealId: deal.id, ...detail }, message),
@@ -5320,7 +5325,7 @@ app.get('/v1/missions/:mid/photos/:photoId', { preHandler: requireAuth }, async 
 
 app.post('/v1/signing-keys', { preHandler: requireAuth }, async (req, reply) => {
   const u = (req as any).user;
-  const { publicKeyJwk, dealId, label } = (req.body as any) ?? {};
+  const { publicKeyJwk, dealId, label, pqProof } = (req.body as any) ?? {};
   // secp256k1, not Ed25519. The curve is not a preference: DealEscrow.sol
   // recovers a signer with `ECDSA.recover`, and an Ed25519 key can never be
   // recovered to an Ethereum address -- so a deal approved with one would be
@@ -5332,6 +5337,15 @@ app.post('/v1/signing-keys', { preHandler: requireAuth }, async (req, reply) => 
     key = assertRegisteredKey(publicKeyJwk);
   } catch (e) {
     return reply.code(400).send({ error: (e as Error).message });
+  }
+  // A post-quantum key is proven to be held, and is bound to one deal and to this address.
+  if (key.crv === 'secp256k1' && key.pq) {
+    if (dealId == null) {
+      return reply.code(400).send({ error: 'a post-quantum key is registered for one deal', code: 'PQ_PROOF_INVALID' });
+    }
+    if (!verifyPqProof(key.pq.publicKey, dealId, key.address, pqProof)) {
+      return reply.code(400).send({ error: 'the post-quantum key was not proven: reload the app and try again', code: 'PQ_PROOF_INVALID' });
+    }
   }
   const subjectId = u.userId;
   const subjectKind = u.kind ?? 'CUSTOMER';
@@ -5365,6 +5379,15 @@ app.post('/v1/signing-keys', { preHandler: requireAuth }, async (req, reply) => 
     // so it has no deal address (b2b/lifecycle.ts).
     const managed = dealAddressRefusal(deal, null, 'KEY');
     if (managed) return sendRefusal(reply, managed);
+    if (chainOf(deal!) === 'securex') {
+      const currentJwk = (await repo.dealSigningKey(subjectId, dealId))?.publicKeyJwk as any;
+      const pqRefusal = dealPqRegistrationRefusal({
+        hybrid: (await dealPqLive(repo)(deal!)) !== null,
+        key: key as any, current: currentJwk ?? null,
+        locked: dealKeyLocked(deal!, current ? await holdsMoney(current) : false, await wireExpected()),
+      });
+      if (pqRefusal) return reply.code(pqRefusal.status).send({ error: pqRefusal.error, code: pqRefusal.code });
+    }
   }
   const row = await repo.registerSigningKey({
     // The validated, checksummed record -- never the caller's object. Storing
@@ -6739,7 +6762,9 @@ app.post('/v1/deals/:id/securex/erase', { preHandler: requireAuth }, async (req,
   const payload = await destroyPayloadFor(id, party);
   const signature = (req.body as any)?.signature;
   if (!payload || !holder) return reply.code(409).send({ error: 'the deal is not closed yet' });
-  if (typeof signature !== 'string' || !verifyPartySignature(payload as any, signature, holder)) {
+  const holderKey = await dealPartyKey(repo)(u.userId, id);
+  if (typeof signature !== 'string' || !holderKey
+    || !verifyEscrowSignature(payload as any, signature, holderKey, (await dealPqLive(repo)(deal)) !== null)) {
     return reply.code(400).send({ error: 'the signature does not match your key for this deal', code: 'SIGNATURE_INVALID' });
   }
   await repo.savePartySignature({ dealId: id, action: 'destroy', party, signature });
@@ -7058,7 +7083,9 @@ app.post('/v1/deals/:id/securex/withdrawals', { preHandler: requireAuth }, async
   }
   if (typeof b.destroySignature === 'string') {
     const destroy = await destroyPayloadFor(t.deal.id, t.party);
-    if (!destroy || !verifyPartySignature(destroy as any, b.destroySignature, t.holder)) {
+    const holderKey = await dealPartyKey(repo)(t.u.userId, t.deal.id);
+    if (!destroy || !holderKey
+      || !verifyEscrowSignature(destroy as any, b.destroySignature, holderKey, (await dealPqLive(repo)(t.deal)) !== null)) {
       return reply.code(400).send({ error: 'the erase attestation does not match your key for this deal', code: 'SIGNATURE_INVALID' });
     }
     await repo.savePartySignature({ dealId: t.deal.id, action: 'destroy', party: t.party, signature: b.destroySignature });
@@ -7438,6 +7465,20 @@ app.post('/v1/rails/stellar/test-account', { preHandler: requireAuth }, async (_
   return reply.code(201).send({ account: await devnetReceiver(rail) });
 });
 
+/**
+ * Whether this SecureX deal is hybrid (ML-DSA-65 as well as ECDSA), for the browser that signs on it: its signer
+ * signs every escrow message of a hybrid deal with both keys, and checks the escrow's binding before it does.
+ */
+app.get('/v1/deals/:id/securex/pq', { preHandler: requireAuth }, async (req, reply) => {
+  const { id } = req.params as any;
+  const deal = await loadDealForCaller(req, reply, id);
+  if (!deal) return;
+  if (chainOf(deal) !== 'securex') return reply.code(404).send({ error: 'this deal does not settle on SecureX' });
+  const pq = await dealPqLive(repo)(deal);
+  // The verifier SettlX publishes whatever the switch: a hybrid deal stays hybrid with SECUREX_HYBRID unset.
+  return reply.send({ scheme: pq?.scheme ?? null, verifier: pq ? pqVerifierSetting() : null });
+});
+
 app.get('/v1/deals/:id/securex/sign/:action', { preHandler: requireAuth }, async (req, reply) => {
   const u = (req as any).user;
   const { id, action: raw } = req.params as any;
@@ -7634,7 +7675,9 @@ app.post('/v1/deals/:id/securex/top-ups', { preHandler: requireAuth }, async (re
     return reply.code(400).send({ error: 'the top-up permit has expired or runs too long; sign it again', code: 'SIGNATURE_INVALID' });
   }
   const payloads = await topUpPayloads(env, deal.id, own, amount.value, seq, BigInt(sigs.permitDeadline));
-  if (!topUpSignedBy(payloads, { permit: sigs.permitSignature, topUp: sigs.topUpSignature }, own)) {
+  const buyerKey = await dealPartyKey(repo)(deal.buyerId, deal.id);
+  if (!buyerKey) return reply.code(409).send({ error: 'register your key for this deal first', code: 'DEAL_KEY_REQUIRED' });
+  if (!topUpSignedBy(payloads, { permit: sigs.permitSignature, topUp: sigs.topUpSignature }, buyerKey, (await dealPqLive(repo)(deal)) !== null)) {
     if (stored) {
       // The permit kept from the earlier attempt was signed against the token's nonce of then; an attempt
       // that got its permit on chain used that nonce up, so it can no longer be checked, let alone relayed.
@@ -8058,17 +8101,24 @@ app.get('/v1/securex/deals/:dealId', { preHandler: requireAuth }, async (req, re
  * Public by definition, but behind auth anyway: they identify which admins a
  * deployment uses, and there is no reason to publish that to anyone who asks.
  *
- * The user's own holder key is the SIGNING key of their account-level
- * identity, which their browser derives from the vault it is about to create.
- * So the client supplies it rather than reading it here -- the server has
- * never seen it and must not be the one to choose it.
+ * The user's own holder keys derive from their recovery code, which their
+ * browser generates with the vault and shows them once (recovery-code.ts in
+ * @settlx/shared). So the client supplies them rather than reading them here
+ * -- the server never sees the code and must not be the one to choose it.
  */
 app.get('/v1/vault/holders', { preHandler: requireAuth }, async (_req, reply) => {
   // ONE key, not two. The platform used to hold two of the three shares, which
   // meant it could assemble any user's vault on its own. It now holds one, and
-  // the other two are the user's exported key and the browser's device key —
+  // the other two are the user's recovery-code key and the browser's device key —
   // neither of which the server has ever seen or may choose.
   const platform = process.env.VAULT_HOLDER_PLATFORM_PUBKEY;
+  // The platform's ML-KEM-768 key: every share is sealed with it around the ECIES wrapping (share-kem.ts), so a
+  // quantum computer that breaks the secp256k1 key above still opens nothing. Missing or malformed is a 503, as for
+  // the ECIES key: a vault whose platform share has no post-quantum layer is the thing this exists to stop.
+  const platformKem = platformKemPublicKey();
+  if (platform && !platformKem.ok) {
+    return reply.code(503).send({ error: platformKem.error });
+  }
   if (!platform) {
     // Refusing beats returning a partial set: a client that wrapped only two
     // of three shares would produce a vault that cannot be recovered, and
@@ -8079,7 +8129,7 @@ app.get('/v1/vault/holders', { preHandler: requireAuth }, async (_req, reply) =>
         'create a vault that could never be recovered.',
     });
   }
-  return reply.send({ platform });
+  return reply.send({ platform, platformKem: (platformKem as { key: string }).key });
 });
 
 /**
@@ -8138,7 +8188,7 @@ app.get('/v1/vault', { preHandler: requireAuth }, async (req, reply) => {
 
 app.post('/v1/vault', { preHandler: requireAuth }, async (req, reply) => {
   const u = (req as any).user;
-  const { wrapped, shares, commitments } = (req.body as any) ?? {};
+  const { wrapped, shares, commitments, accountAddress } = (req.body as any) ?? {};
 
   // v1 is passphrase-wrapped, v2 is wrapped under a passkey's PRF output. Both
   // are opaque here — the server stores the blob and cannot open either.
@@ -8150,13 +8200,33 @@ app.post('/v1/vault', { preHandler: requireAuth }, async (req, reply) => {
   if (!shares || holders.some((h) => typeof shares[h] !== 'string' || !shares[h])) {
     return reply.code(400).send({ error: `shares must carry all of: ${holders.join(', ')}` });
   }
+  // Every share must carry the ML-KEM-768 layer. A share with ECIES alone is what a database dump plus a future
+  // quantum computer opens, so a client that still produces one (an old cached bundle) is refused, not stored.
+  const bare = holders.filter((h) => !wellFormedSealedShare(shares[h]));
+  if (bare.length) {
+    return reply.code(400).send({
+      error: `the ${bare.join(', ')} share${bare.length > 1 ? 's are' : ' is'} not sealed with ML-KEM-768: ` +
+        'reload the page and create the vault again',
+      code: 'VAULT_SHARE_NOT_PQ',
+    });
+  }
   if (!Array.isArray(commitments) || commitments.length !== 3
       || commitments.some((c: unknown) => typeof c !== 'string')) {
     return reply.code(400).send({ error: 'commitments must be three strings' });
   }
+  // The vault's account address, which vault-recover checks a recovered secret against. Public, and checked for
+  // shape only: the server cannot know whether it derives from the vault, and does not need to.
+  if (typeof accountAddress !== 'string' || !ethers.isAddress(accountAddress)) {
+    return reply.code(400).send({
+      error: 'accountAddress must be the vault\'s account address: reload the page and create the vault again',
+      code: 'VAULT_ACCOUNT_ADDRESS_MISSING',
+    });
+  }
 
   try {
-    const row = await repo.createVault({ userId: u.userId, wrapped, shares, commitments });
+    const row = await repo.createVault({
+      userId: u.userId, wrapped, shares, commitments, accountAddress: ethers.getAddress(accountAddress),
+    });
     await repo.recordAudit(null, u.userId, 'VAULT_CREATED', { version: row.version });
     return reply.code(201).send({ version: row.version, createdAt: row.createdAt });
   } catch (e) {
@@ -8411,7 +8481,7 @@ async function start() {
     // no-op over the environment; under `file` or `command` it is the only
     // point at which the keys are fetched, and every later read is served from
     // memory rather than from the environment.
-    const { loaded, missing } = await initSecrets(PLATFORM_SECRETS);
+    const { loaded, missing } = await initSecrets(BOOT_SECRETS);
     // @settlx/settlement holds every Stellar signing path. Installing the
     // resolver here is what makes those keys follow the same custody as the
     // rest; without it they would still be read straight from the environment.
@@ -8423,6 +8493,9 @@ async function start() {
     );
 
     warnIfSignerKeysAreNotIndependent();
+    // The hybrid switch, the published verifier and the SettlX seat's post-quantum seed: refused here, before anything
+    // is served, rather than at a funding (securex/pq-deal.ts). The messages never carry a secret's value.
+    checkHybridSettings(platformPqKey, platformPqCommitments);
     // A rail whose token has fewer than 6 decimals cannot carry mirror amounts, and the EVM rails' conversions
     // assume a 6-decimal mirror token: either refused here, before anything is served.
     const startLog = {

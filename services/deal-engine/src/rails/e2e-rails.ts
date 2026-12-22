@@ -5,7 +5,7 @@ import { DealRepository } from '../deal.repository';
 import { securex } from '../securex.service';
 import { chainDealId } from '../securex/actions';
 import {
-  Session, dealWallet, newDeal, operatorSession, register, registerKey, signStep,
+  Session, dealWallet, newDeal, operatorSession, register, registerKey, signEscrow, signStep,
 } from '../securex/e2e-helpers';
 import { stellarRail } from './stellar';
 import { sepoliaRail } from './sepolia';
@@ -186,27 +186,27 @@ async function main() {
   const amount = sellerW.balance;
 
   const sellerWallet = await dealWallet(sellerVault, id);
-  const signWithdrawal = async (s: Session, w: ethers.Wallet, amt: string, to: string) => {
+  const signWithdrawal = async (s: Session, w: ethers.Wallet, amt: string, to: string, vault?: Uint8Array) => {
     const t = await s.call('GET', `/v1/deals/${id}/securex/withdrawals/sign?network=${network}&amount=${amt}&destination=${to}`);
     return {
       network, amount: amt, destination: to, permitDeadline: t.permitDeadline,
       permitSignature: await w.signTypedData(t.permit.domain, t.permit.types, t.permit.value),
       intentSignature: await w.signTypedData(t.intent.domain, t.intent.types, t.intent.value),
-      ...(t.destroy ? { destroySignature: await w.signTypedData(t.destroy.domain, t.destroy.types, t.destroy.value) } : {}),
+      ...(t.destroy ? { destroySignature: vault ? await signEscrow(s, vault, id, t.destroy) : await w.signTypedData(t.destroy.domain, t.destroy.types, t.destroy.value) } : {}),
     };
   };
 
   const forged = await signWithdrawal(seller, ethers.Wallet.createRandom() as unknown as ethers.Wallet, amount, dest);
   check('a withdrawal signed with another key is refused',
     /SIGNATURE_INVALID/.test(await refusal(() => seller.call('POST', `/v1/deals/${id}/securex/withdrawals`, forged))));
-  const redirected = { ...(await signWithdrawal(seller, sellerWallet, amount, dest)), destination: view.elsewhere };
+  const redirected = { ...(await signWithdrawal(seller, sellerWallet, amount, dest, sellerVault)), destination: view.elsewhere };
   check('a signed withdrawal cannot be sent somewhere else',
     /SIGNATURE_INVALID/.test(await refusal(() => seller.call('POST', `/v1/deals/${id}/securex/withdrawals`, redirected))));
   check('a withdrawal above the balance is refused',
     /holds/.test(await refusal(() => seller.call('GET', `/v1/deals/${id}/securex/withdrawals/sign?network=${network}&amount=999999&destination=${dest}`))));
 
   const feeBefore = await view.feeBalance();
-  await seller.call('POST', `/v1/deals/${id}/securex/withdrawals`, await signWithdrawal(seller, sellerWallet, amount, dest));
+  await seller.call('POST', `/v1/deals/${id}/securex/withdrawals`, await signWithdrawal(seller, sellerWallet, amount, dest, sellerVault));
   const done = await until('the withdrawal to be paid',
     () => seller.call('GET', `/v1/deals/${id}/securex/withdrawals`), (r: any) => ['PAID', 'FAILED'].includes(r.withdrawals[0]?.status));
   const w = done.withdrawals[0];
@@ -223,7 +223,7 @@ async function main() {
   const buyerWallet = await dealWallet(buyerVault, id);
   if (Number(buyerW.balance) > 0) {
     await buyer.call('POST', `/v1/deals/${id}/securex/withdrawals`,
-      await signWithdrawal(buyer, buyerWallet, buyerW.balance, await view.newDestination(buyer)));
+      await signWithdrawal(buyer, buyerWallet, buyerW.balance, await view.newDestination(buyer), buyerVault));
     await until("the buyer's withdrawal to be paid",
       () => buyer.call('GET', `/v1/deals/${id}/securex/withdrawals`), (r: any) => ['PAID', 'FAILED'].includes(r.withdrawals[0]?.status));
   }

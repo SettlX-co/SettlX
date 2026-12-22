@@ -7,7 +7,7 @@ import type { SweepRecord, SweepState, SweepStore, SweepUtxo } from './sweep';
 import type { BitcoinPaymentRecord, BitcoinPaymentState, BitcoinPaymentStore, PaymentPatch } from './payments';
 
 /**
- * The Bitcoin rail's tables (migration 0044) behind the stores its passes take
+ * The Bitcoin rail's tables (migration 0045) behind the stores its passes take
  * (deposits.ts, open-deposit.ts, sweep.ts). Thin on purpose: every decision is
  * in the passes, tested against in-memory stores with the same semantics; what
  * is here is the SQL of those semantics (compare-and-set on state, unique keys,

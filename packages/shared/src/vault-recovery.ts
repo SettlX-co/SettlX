@@ -45,9 +45,10 @@ import type { WrappedVault } from './vault';
 /**
  * The three holders of a user's vault shares.
  *
- * `user` is a key exported at vault creation and kept out of band — password
- * manager, paper. It is the last resort, needed only when the passkey and the
- * device are both gone.
+ * `user` is the user's recovery code (`recovery-code.ts`), shown once at vault
+ * creation and kept out of band — paper, a password manager. Both of its keys
+ * derive from the code and from nothing SettlX stores. It is the last resort,
+ * needed only when the passkey and the device are both gone.
  *
  * `device` is generated per browser and held in that browser. It is what makes
  * the common case — passkey lost, laptop in hand — recoverable without the
@@ -62,12 +63,19 @@ import type { WrappedVault } from './vault';
 export type VaultHolder = 'user' | 'device' | 'platform';
 export const VAULT_HOLDERS: readonly VaultHolder[] = ['user', 'device', 'platform'] as const;
 
+/**
+ * The prefix of a share sealed with ML-KEM-768 around its ECIES wrapping (`share-kem.ts`). Defined here, without the
+ * post-quantum code, so `recoverVault` can tell a sealed share from a bare ECIES one and say what to do with it.
+ */
+export const SHARE_KEM_PREFIX = 'mlkem768.v1.';
+
 /** What the server stores for one user. None of it is secret on its own. */
 export interface VaultRecord {
   /** The passphrase-encrypted vault. Useless without the passphrase. */
   readonly wrapped: WrappedVault;
   /**
-   * One ECIES-wrapped Shamir share per holder, base64.
+   * One ECIES-wrapped Shamir share per holder, base64; since 2026-12-14 sealed again with ML-KEM-768
+   * (`SHARE_KEM_PREFIX`, `share-kem.ts`) so a quantum computer that breaks ECIES still opens nothing.
    *
    * Stored together deliberately: the protection is that a *reader* of this
    * record cannot decrypt any share without the corresponding private key,
@@ -197,6 +205,12 @@ export async function recoverVault(
   for (const h of held) {
     const wrapped = record.shares[h.holder];
     if (!wrapped) throw new Error(`no stored share for holder ${h.holder}`);
+    if (wrapped.startsWith(SHARE_KEM_PREFIX)) {
+      throw new Error(
+        `${h.holder}'s share is sealed with ML-KEM: open it with openShare (share-kem) and the holder's ML-KEM key ` +
+          `first, then recover from the ECIES share inside.`,
+      );
+    }
 
     let share: Buffer;
     try {

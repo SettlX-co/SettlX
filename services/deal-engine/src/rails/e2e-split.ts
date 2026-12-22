@@ -4,7 +4,7 @@ import { ethers } from 'ethers';
 import { DealRepository } from '../deal.repository';
 import { securex } from '../securex.service';
 import {
-  Session, dealWallet, newDeal, operatorSession, register, registerKey, signStep,
+  Session, dealWallet, newDeal, operatorSession, register, registerKey, signEscrow, signStep,
 } from '../securex/e2e-helpers';
 import { stellarRail } from './stellar';
 import { sepoliaRail } from './sepolia';
@@ -113,16 +113,16 @@ async function main() {
     network: l.network, amount: l.amount, destination: l.network === 'stellar-testnet' ? stellarDest : evmDest,
   }));
   const sellerWallet = await dealWallet(sellerVault, id);
-  const signLegs = async (s: Session, w: ethers.Wallet, ls: any[]) => {
+  const signLegs = async (s: Session, w: ethers.Wallet, ls: any[], vault: Uint8Array) => {
     const t = await s.call('POST', `/v1/deals/${id}/securex/withdrawals/terms`, { legs: ls });
     return {
       legs: ls, permitDeadline: t.permitDeadline,
       permitSignature: await w.signTypedData(t.permit.domain, t.permit.types, t.permit.value),
       intentSignatures: await Promise.all(t.intents.map((i: any) => w.signTypedData(i.domain, i.types, i.value))),
-      ...(t.destroy ? { destroySignature: await w.signTypedData(t.destroy.domain, t.destroy.types, t.destroy.value) } : {}),
+      ...(t.destroy ? { destroySignature: await signEscrow(s, vault, id, t.destroy) } : {}),
     };
   };
-  const posted = await seller.call('POST', `/v1/deals/${id}/securex/withdrawals`, await signLegs(seller, sellerWallet, legs));
+  const posted = await seller.call('POST', `/v1/deals/${id}/securex/withdrawals`, await signLegs(seller, sellerWallet, legs, sellerVault));
   check('one signing, two legs', posted.ids.length === 2);
 
   const paid = await until('both legs to be paid',
@@ -148,7 +148,7 @@ async function main() {
       network: l.network, amount: l.amount,
       destination: l.network === 'stellar-testnet' ? stellarDest : ethers.Wallet.createRandom().address,
     }));
-    await buyer.call('POST', `/v1/deals/${id}/securex/withdrawals`, await signLegs(buyer, buyerWallet, bLegs));
+    await buyer.call('POST', `/v1/deals/${id}/securex/withdrawals`, await signLegs(buyer, buyerWallet, bLegs, buyerVault));
     await until('the buyer’s legs to be paid', () => buyer.call('GET', `/v1/deals/${id}/securex/withdrawals`),
       (r: any) => r.withdrawals.length > 0 && r.withdrawals.every((w: any) => ['PAID', 'FAILED'].includes(w.status)));
     console.log(`  buyer took back ${bw.balance} via ${bw.proposal.map((l: any) => l.network).join(' + ')}`);

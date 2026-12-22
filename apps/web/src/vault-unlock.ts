@@ -1,10 +1,11 @@
 import {
-  deviceHolderKey, newPrfSalt, newVaultSecret, prfOutputFrom, splitVault,
+  DEVICE_HOLDER_KEM_STORAGE_KEY, DEVICE_HOLDER_STORAGE_KEY, deviceHolderKemSeed, deviceHolderKey, newPrfSalt, newRecoveryCode,
+  newVaultSecret, prfOutputFrom, splitVault, userHolderKeysFromCode,
   unwrapVaultWithPrf, wrapVaultWithPrf,
   type AnyWrappedVault, type PrfWrappedVault, type ShareCrypto, type VaultHolder,
 } from '@settlx/shared';
 import { getAssertion } from './webauthn';
-import { recoveryHolderKey, useVault } from './signing';
+import { useVault, userIdentity } from './signing';
 
 /**
  * Opening and creating a vault with a passkey.
@@ -102,39 +103,88 @@ export async function unlockVaultWithPasskey(wrapped: AnyWrappedVault): Promise<
 /**
  * Create this user's first vault, wrapped under their passkey.
  *
- * The ordering only works one way and it is the fiddly part: the user's own
- * recovery holder key derives FROM the vault secret, so the secret has to exist
- * and be held in this tab before its own holder key can be computed, and the
- * split has to happen after that.
+ * Returns, besides what the server stores, the user's recovery code: both keys
+ * of the `user` recovery holder derive from it (`userHolderKeysFromCode`), so it
+ * is what lets the user recover with the platform when the passkey and this
+ * browser are both gone. It is returned to be shown once and is stored nowhere,
+ * this browser and the server included.
  */
 export async function createVaultWithPasskey(
   core: ShareCrypto,
   userId: string,
   platformHolderKey: string,
-): Promise<{ wrapped: PrfWrappedVault; shares: Record<VaultHolder, string>; commitments: [string, string, string] }> {
+  platformKemKey: string,
+): Promise<{
+  wrapped: PrfWrappedVault; shares: Record<VaultHolder, string>; commitments: [string, string, string];
+  accountAddress: string; recoveryCode: string;
+}> {
   const salt = newPrfSalt();
   const prf = await evaluatePrf(salt);
   const secret = newVaultSecret();
+  const recoveryCode = newRecoveryCode();
+  let self: Awaited<ReturnType<typeof userHolderKeysFromCode>> | undefined;
 
   try {
     const wrapped = await wrapVaultWithPrf(secret, prf, salt);
 
-    // Held first, so the account key — and therefore the user's own holder
-    // key — can be derived from it.
     useVault(secret);
-    const self = await recoveryHolderKey(userId);
+    // The user holder's two keys, ECIES and ML-KEM, from the recovery code under separate HKDF labels: never from the
+    // vault, which is what recovery is for when nothing can open.
+    self = await userHolderKeysFromCode(recoveryCode, userId);
+    // The vault's account address, public, stored with it: what vault-recover checks a recovered secret against.
+    const { address: accountAddress } = await userIdentity(userId);
+
+    // The ML-KEM-768 holder keys, one per holder and none derived from a secp256k1 key (share-kem.ts): the user's
+    // from the recovery code, this browser's from its own stored seed, the platform's as served. Loaded on demand,
+    // like the other post-quantum code, and checked before anything is split.
+    const kem = await import('@settlx/shared/share-kem');
+    const platformKem = kem.decodeKemPublicKey(platformKemKey);
+    const userSeed = self.kemSeed;
+    const deviceSeed = deviceHolderKemSeed(localStorage);
+    let userKem: { publicKey: Uint8Array; secretKey: Uint8Array } | undefined;
+    let deviceKem: { publicKey: Uint8Array; secretKey: Uint8Array } | undefined;
+    try {
+      userKem = await kem.mlKem768FromSeed(userSeed);
+      deviceKem = await kem.mlKem768FromSeed(deviceSeed);
+    } finally {
+      userSeed.fill(0);
+      deviceSeed.fill(0);
+      userKem?.secretKey.fill(0);
+      deviceKem?.secretKey.fill(0);
+    }
+
+    // The device share is sealed to two keys this browser must keep. If it cannot store them (a private window,
+    // blocked site data), the device share is dead the moment this tab closes: refuse rather than create a vault
+    // with one fewer working recovery path than it appears to have.
+    const deviceKey = deviceHolderKey(localStorage).publicKey;
+    let kept = false;
+    try {
+      kept = !!localStorage.getItem(DEVICE_HOLDER_STORAGE_KEY) && !!localStorage.getItem(DEVICE_HOLDER_KEM_STORAGE_KEY);
+    } catch { /* unreadable storage: not kept */ }
+    if (!kept) {
+      throw new Error(
+        'this browser cannot keep its recovery key (private window or blocked site data). ' +
+          'Open SettlX in a normal window that keeps site data, and create the vault there.',
+      );
+    }
 
     // splitVault CONSUMES the buffer it is given, so it gets a copy: the tab
     // still needs the secret it is holding.
     const rest = await splitVault(core, Buffer.from(secret), {
-      user: self.publicKey,
-      device: deviceHolderKey(localStorage).publicKey,
+      user: self.eciesPublicKey,
+      device: deviceKey,
       platform: platformHolderKey,
     });
+    // Each ECIES-wrapped share is sealed again to its holder's ML-KEM key: the server refuses one that is not.
+    const shares = await kem.sealVaultShares(rest.shares, {
+      user: userKem!.publicKey, device: deviceKem!.publicKey, platform: platformKem,
+    });
 
-    return { wrapped, shares: rest.shares, commitments: rest.commitments as [string, string, string] };
+    return { wrapped, shares, commitments: rest.commitments as [string, string, string], accountAddress, recoveryCode };
   } finally {
     prf.fill(0);
     secret.fill(0);
+    self?.eciesPrivateKey.fill(0);
+    self?.kemSeed.fill(0);
   }
 }

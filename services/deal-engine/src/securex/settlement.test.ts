@@ -1,6 +1,7 @@
 import { ethers } from 'ethers';
+import { mlDsa65FromSeed } from '@settlx/shared';
 import {
-  DepositPendingError, FUNDING_PERMIT_MARGIN_SECS, FundingPermitStaleError, RiderMismatchError, RiderUnavailableError, SecurexSettlement,
+  DepositPendingError, FUNDING_PERMIT_MARGIN_SECS, FundingPermitStaleError, PqBindingError, RiderMismatchError, RiderUnavailableError, SecurexSettlement,
   TopUpFundingError, TopUpRefusedError, TopUpRelayError, TopUpSettlingError, type SettlementDeps, type SettlementDeal, type TopUpAccount, type TransferStanding,
 } from './settlement';
 import { payloadFor, chainDealId, type SecurexEnv } from './actions';
@@ -45,6 +46,7 @@ function harness(over: Partial<SettlementDeps> = {}, chainState = 'Active', buye
     chargeBuffer: async (...a: any[]) => { calls.push(['chargeBuffer', ...a]); return { txHash: '0xb' }; },
     permitAndTopUp: async (...a: any[]) => { calls.push(['permitAndTopUp', ...a]); return { txHash: '0xt' }; },
     nonceUsed: async () => false,
+    pqBindingOf: async () => ({ verifier: ethers.ZeroAddress, commitments: [ethers.ZeroHash, ethers.ZeroHash, ethers.ZeroHash] }),
     refundDeal: async (...a: any[]) => { calls.push(['refundDeal', ...a]); return { txHash: '0xd' }; },
     devnetIssue: async (...a: any[]) => { calls.push(['devnetIssue', ...a]); return { txHash: '0xi' }; },
     tokenBalance: async () => (typeof buyerBalance === 'function' ? buyerBalance() : buyerBalance),
@@ -62,6 +64,13 @@ function harness(over: Partial<SettlementDeps> = {}, chainState = 'Active', buye
     signatures: async (_d, action) => stored[action] ?? {},
     platform: () => platform,
     milestones: async () => milestones,
+    dealPq: async () => null,
+    partyKey: async (u) => (u === 'b' ? { address: buyerKey.address, pqPublicKey: null } : u === 's' ? { address: sellerKey.address, pqPublicKey: null } : null),
+    platformSign: async (p, _seat) => platform.signTypedData(p.domain, p.types as any, p.value),
+    platformPqPublicKey: () => new Uint8Array(1952),
+    platformPqCommitments: () => [],
+    pqVerifier: () => null,
+    pqBindingMismatch: async () => undefined,
     ...over,
   };
   return { s: new SecurexSettlement(deps), calls, stored };
@@ -760,5 +769,130 @@ describe('refunding and closing', () => {
   it('refuses to close a deal the escrow has not settled', async () => {
     const { s } = harness({}, 'Active');
     await expect(s.close({ ...deal, escrowContractId: chainDealId(deal.id) })).rejects.toThrow(/Active/);
+  });
+});
+
+describe('a hybrid deal in settlement', () => {
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const core = require('@securex/core');
+  const buyerPq = mlDsa65FromSeed(new Uint8Array(32).fill(1)).publicKey;
+  const sellerPq = mlDsa65FromSeed(new Uint8Array(32).fill(2)).publicKey;
+  const platformPq = mlDsa65FromSeed(new Uint8Array(32).fill(3)).publicKey;
+  const VERIFIER = '0x9D1685Acb4e6d61b3804872dda48060DE5DBE7AA';
+  const commitments = [core.pqKeyHash(buyerPq), core.pqKeyHash(sellerPq), core.pqKeyHash(platformPq)];
+  const fundedDeal = { ...deal, escrowContractId: chainDealId(deal.id) };
+
+  function hybridDeps(over: Partial<SettlementDeps> & { binding?: any } = {}) {
+    const { binding, ...rest } = over as any;
+    const platformSign = jest.fn(async (p: any, _seat: string | null) => platform.signTypedData(p.domain, p.types as any, p.value));
+    const mismatches: string[] = [];
+    const h = harness({
+      dealPq: async () => ({ scheme: 2 }),
+      partyKey: async (u: string) => (u === 'b'
+        ? { address: buyerKey.address, pqPublicKey: ethers.hexlify(buyerPq) }
+        : u === 's' ? { address: sellerKey.address, pqPublicKey: ethers.hexlify(sellerPq) } : null),
+      platformPqPublicKey: () => platformPq,
+      platformPqCommitments: () => [commitments[2].toLowerCase()],
+      pqVerifier: () => VERIFIER,
+      platformSign,
+      pqBindingMismatch: async (_d, reason) => { mismatches.push(reason); },
+      ...rest,
+    });
+    return { ...h, platformSign, mismatches, binding };
+  }
+  // The harness' sx is closed over; a binding answer is set through an override of the harness sx.
+  function withBinding(binding: any, over: Partial<SettlementDeps> = {}) {
+    const h = hybridDeps(over);
+    (h.s as any).d.sx.pqBindingOf = async () => binding;
+    return h;
+  }
+  const good = { verifier: VERIFIER, commitments };
+
+  it('create the escrow with createHybrid and the three commitments in seat order', async () => {
+    const { s, calls } = hybridDeps();
+    await s.provision(deal);
+    const [, a] = calls.find((c) => c[0] === 'createDeal')!;
+    expect(a).toMatchObject({ pq: { scheme: 2, commitments } });
+  });
+
+  it('refuse to create a hybrid deal while a party has no post-quantum key', async () => {
+    const { s, calls } = hybridDeps({ partyKey: async (u: string) => ({ address: u === 'b' ? buyerKey.address : sellerKey.address, pqPublicKey: null }) });
+    await expect(s.provision(deal)).rejects.toThrow(/post-quantum key/);
+    expect(calls.map((c) => c[0])).not.toContain('createDeal');
+  });
+
+  it('a legacy deal is created without pq', async () => {
+    const { s, calls } = harness();
+    await s.provision(deal);
+    expect(calls.find((c) => c[0] === 'createDeal')![1].pq).toBeUndefined();
+  });
+
+  it('fund nothing when the escrow binds another verifier or another key, and raise the alarm', async () => {
+    for (const [binding, reason] of [
+      [{ verifier: '0x' + '11'.repeat(20), commitments }, 'VERIFIER'],
+      [{ verifier: VERIFIER, commitments: [commitments[1], commitments[0], commitments[2]] }, 'KEYS'],
+    ] as const) {
+      const { s, calls, mismatches } = withBinding(binding);
+      await expect(s.fund(fundedDeal)).rejects.toMatchObject({ code: 'PQ_BINDING_MISMATCH' });
+      await expect(s.fund(fundedDeal)).rejects.toBeInstanceOf(PqBindingError);
+      expect(calls.map((c) => c[0])).toEqual([]);
+      expect(mismatches[0]).toBe(reason);
+    }
+  });
+
+  it('refuses when SettlX publishes no verifier', async () => {
+    const { s, calls } = withBinding(good, { pqVerifier: () => null });
+    await expect(s.fund(fundedDeal)).rejects.toMatchObject({ code: 'PQ_BINDING_MISMATCH' });
+    expect(calls).toEqual([]);
+  });
+
+  it('a matching binding passes the check (the funding goes on to the permit)', async () => {
+    const { s } = withBinding(good);
+    await expect(s.fund(fundedDeal)).rejects.toThrow(/funding permit/);
+  });
+
+  it('a legacy deal on a legacy escrow (zero verifier) is funded as before (the funding goes on to the permit)', async () => {
+    const { s } = harness();
+    await expect(s.fund(fundedDeal)).rejects.toThrow(/funding permit/);
+  });
+
+  it('fund nothing when the deal is recorded legacy but its escrow names a verifier, and raise the alarm', async () => {
+    const { s, calls, mismatches } = withBinding(good, { dealPq: async () => null });
+    const e = await s.fund(fundedDeal).then(() => null, (x) => x);
+    expect(e).toBeInstanceOf(PqBindingError);
+    expect(e.message).toBe('the escrow is a post-quantum deal but this deal is recorded as legacy: not funded');
+    expect(calls).toEqual([]);
+    expect(mismatches).toEqual(['VERIFIER']);
+  });
+
+  it("sign the SettlX seat's part of a quorum through platformSign, with the key hash the escrow recorded for its seat", async () => {
+    const { s, platformSign, stored, calls } = withBinding(good);
+    stored['release-1'] = { SELLER: { signature: await sig(sellerKey, { kind: 'release', seq: 1 }), meta: null } };
+    await s.releaseMilestone(fundedDeal, 'm1', ['SELLER', 'SETTLX']);
+    expect(platformSign).toHaveBeenCalledWith(expect.anything(), commitments[2]);
+    expect(calls.map((c) => c[0])).toContain('releaseTo');
+  });
+
+  it("sign a legacy deal's quorum ECDSA-only, with no seat key hash", async () => {
+    const platformSign = jest.fn(async (p: any, _seat: string | null) => platform.signTypedData(p.domain, p.types as any, p.value));
+    const { s, stored } = harness({ platformSign });
+    stored['release-1'] = { SELLER: { signature: await sig(sellerKey, { kind: 'release', seq: 1 }), meta: null } };
+    await s.releaseMilestone(fundedDeal, 'm1', ['SELLER', 'SETTLX']);
+    expect(platformSign).toHaveBeenCalledWith(expect.anything(), null);
+  });
+
+  it('fund a deal created with a retired SettlX seat key that is still configured, and sign it with that key', async () => {
+    const retired = core.pqKeyHash(mlDsa65FromSeed(new Uint8Array(32).fill(9)).publicKey);
+    const binding = { verifier: VERIFIER, commitments: [commitments[0], commitments[1], retired] };
+    const held = withBinding(binding, { platformPqCommitments: () => [commitments[2].toLowerCase(), retired.toLowerCase()] });
+    await expect(held.s.fund(fundedDeal)).rejects.toThrow(/funding permit/);
+    held.stored['release-1'] = { SELLER: { signature: await sig(sellerKey, { kind: 'release', seq: 1 }), meta: null } };
+    await held.s.releaseMilestone(fundedDeal, 'm1', ['SELLER', 'SETTLX']);
+    expect(held.platformSign).toHaveBeenCalledWith(expect.anything(), retired);
+    // The same deal with that seed no longer configured: SettlX cannot sign for its seat, so nothing is funded.
+    const gone = withBinding(binding);
+    await expect(gone.s.fund(fundedDeal)).rejects.toBeInstanceOf(PqBindingError);
+    expect(gone.calls).toEqual([]);
+    expect(gone.mismatches).toEqual(['KEYS']);
   });
 });

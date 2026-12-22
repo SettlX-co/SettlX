@@ -9,7 +9,8 @@ import { fundDealFromAccount } from '../accounts/deal-fund';
 import { disburseLoan, loanStillToPayIn } from '../loans/disburse';
 import { liveDisburseDeps } from '../loans/live';
 import { displayToBase, type SecurexEnv } from './actions';
-import { keyAddress, platformAddress, platformSigner } from './seats';
+import { keyAddress, platformAddress, platformPqCommitments, platformPqKey, platformSigner, platformSign, type PartyKey } from './seats';
+import { hybridSetting, pqVerifierSetting, securexPqOf, type DealPq } from './pq-deal';
 import { SecurexSettlement, type SettlementDeal, type SettlementDeps, type TopUpAccount } from './settlement';
 import { topUpRef } from './top-up';
 import { riderMismatchAlarm, riderPlanOf } from '../b2b/rider';
@@ -127,11 +128,21 @@ export function securexSettlement(
       dueRowDecimals: () => securexClient().tokenDecimals(),
       signature: async (id) => (await repo.partySignatures(id, 'rider')).SELLER?.signature ?? null,
       sellerAddress: async () => (deal.sellerId ? dealKeyLookup(repo)(deal.sellerId, deal.id) : null),
+      sellerPqKey: async () => (deal.sellerId ? (await dealPartyKey(repo)(deal.sellerId, deal.id))?.pqPublicKey ?? null : null),
+      hybrid: async () => (await dealPqLive(repo)(await repo.get(deal.id) as any)) !== null,
     }, deal),
     // On the platform log (dealId null): the sale's own history is its end buyer's to read, and the rider's
     // transaction carries the supplier's amounts.
     riderSet: (deal, txHash) => repo.recordAudit(null, 'system', 'B2B_RIDER_SET', { saleDealId: deal.id, txHash }),
     riderMismatch: (deal, reason) => riderMismatchAlarm(repo)(deal.id, reason),
+    dealPq: async (deal) => dealPqLive(repo)((await repo.get(deal.id)) as any),
+    partyKey: dealPartyKey(repo),
+    platformSign,
+    platformPqPublicKey: () => platformPqKey().publicKey,
+    platformPqCommitments,
+    // Whatever the switch: a deal already hybrid is still checked and funded with SECUREX_HYBRID unset.
+    pqVerifier: pqVerifierSetting,
+    pqBindingMismatch: (deal, reason) => repo.recordAudit(deal.id, 'system', 'SECUREX_PQ_BINDING_MISMATCH', { reason }),
     ...overrides,
   });
 }
@@ -178,4 +189,28 @@ function topUpAccount(repo: DealRepository): TopUpAccount {
       }, (tx) => repo.lockFundTopUpHold(tx, hold));
     },
   };
+}
+
+/** A party's registered keys on a deal: its address and, when registered, its ML-DSA-65 public key. */
+export function dealPartyKey(repo: DealRepository) {
+  return async (userId: string, dealId: string): Promise<PartyKey | null> => {
+    const jwk = (await repo.dealSigningKey(userId, dealId))?.publicKeyJwk as any;
+    const address = keyAddress(jwk);
+    return address ? { address, pqPublicKey: jwk?.pq?.publicKey ?? null } : null;
+  };
+}
+
+/**
+ * The live per-deal decision (pq-deal.ts), stored in the deal's context first-writer-wins
+ * (repo.setSecurexPqOnce); a deal whose escrow exists and holds no decision is decided from the escrow's binding.
+ */
+export function dealPqLive(repo: DealRepository) {
+  return (deal: { id: string; buyerId: string | null; sellerId: string | null; escrowContractId?: string | null; context?: any }): Promise<DealPq> =>
+    securexPqOf({
+      hybridOn: () => hybridSetting() !== null,
+      keyOf: async (userId, dealId) => ((await repo.dealSigningKey(userId, dealId))?.publicKeyJwk as any) ?? null,
+      // The binding is the escrow's, whatever the deal's token: the default client reads it.
+      chainBinding: (escrowContractId) => securexClient().pqBindingOf(escrowContractId),
+      save: (dealId, pq) => repo.setSecurexPqOnce(dealId, pq),
+    }, deal);
 }

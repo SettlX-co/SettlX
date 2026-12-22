@@ -1,4 +1,5 @@
 import { ethers } from 'ethers';
+import { mlDsa65FromSeed, signHybrid } from '@settlx/shared';
 import { MAX_CHARGE_SLOT, MAX_TOP_UP_SEQ, NONCE } from './nonces';
 import { parseTopUpAmount, permitDeadlineOk, topUpPayloads, topUpSignedBy, topUpSlot } from './top-up';
 import { chainDealId, type SecurexEnv } from './actions';
@@ -61,13 +62,25 @@ describe('the two messages', () => {
     const p = await topUpPayloads(env, dealRowId, buyer.address, 5_000_000n, 0, 9_999n);
     const permit = await buyer.signTypedData(p.permit.domain, p.permit.types as any, p.permit.value);
     const topUp = await buyer.signTypedData(p.topUp.domain, p.topUp.types as any, p.topUp.value);
-    expect(topUpSignedBy(p, { permit, topUp }, buyer.address)).toBe(true);
+    expect(topUpSignedBy(p, { permit, topUp }, { address: buyer.address, pqPublicKey: null }, false)).toBe(true);
     const other = await topUpPayloads(env, dealRowId, buyer.address, 6_000_000n, 0, 9_999n);
-    expect(topUpSignedBy(other, { permit, topUp }, buyer.address)).toBe(false);
+    expect(topUpSignedBy(other, { permit, topUp }, { address: buyer.address, pqPublicKey: null }, false)).toBe(false);
     const stranger = ethers.Wallet.createRandom();
     const strangers = await stranger.signTypedData(p.topUp.domain, p.topUp.types as any, p.topUp.value);
-    expect(topUpSignedBy(p, { permit, topUp: strangers }, buyer.address)).toBe(false);
-    expect(topUpSignedBy(p, { permit, topUp: undefined }, buyer.address)).toBe(false);
+    expect(topUpSignedBy(p, { permit, topUp: strangers }, { address: buyer.address, pqPublicKey: null }, false)).toBe(false);
+    expect(topUpSignedBy(p, { permit, topUp: undefined }, { address: buyer.address, pqPublicKey: null }, false)).toBe(false);
+  });
+
+  it('take the TopUpBuffer message in both halves on a hybrid deal, and the permit in ECDSA', async () => {
+    const p = await topUpPayloads(env, dealRowId, buyer.address, 5_000_000n, 0, 9_999n);
+    const key = mlDsa65FromSeed(new Uint8Array(32).fill(4));
+    const permit = await buyer.signTypedData(p.permit.domain, p.permit.types as any, p.permit.value);
+    const topUp = await signHybrid(buyer, p.topUp as any, key);
+    const party = { address: buyer.address, pqPublicKey: ethers.hexlify(key.publicKey) };
+    expect(topUpSignedBy(p, { permit, topUp }, party, true)).toBe(true);
+    const bareTopUp = await buyer.signTypedData(p.topUp.domain, p.topUp.types as any, p.topUp.value);
+    expect(topUpSignedBy(p, { permit, topUp: bareTopUp }, party, true)).toBe(false);
+    expect(topUpSignedBy(p, { permit, topUp: bareTopUp }, { ...party, pqPublicKey: null }, false)).toBe(true);
   });
 
   it('refuse a top-up number past the nonce range', async () => {

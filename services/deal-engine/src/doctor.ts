@@ -8,6 +8,8 @@ import { PgTable } from 'drizzle-orm/pg-core';
 import { schema } from './db/client';
 import { describeStorage } from './blob-store';
 import { secretProvider, initSecrets, secretOrUndefined, PLATFORM_SECRETS } from './secrets';
+import { platformKemMatchesSeed, platformKemPublicKey } from './vault-kem';
+import { ethers } from 'ethers';
 
 /**
  * One command that answers "what is THIS deployment actually using?".
@@ -266,9 +268,10 @@ async function main() {
 
   // ---- 4. database ---------------------------------------------------------
   section('database');
-  if (!process.env.DATABASE_URL) { line(BAD, 'connection', 'DATABASE_URL not set'); }
+  const dbUrl = secretOrUndefined('DATABASE_URL');
+  if (!dbUrl) { line(BAD, 'connection', 'DATABASE_URL not set'); }
   else {
-    const sql = postgres(process.env.DATABASE_URL, { max: 1, onnotice: () => {} });
+    const sql = postgres(dbUrl, { max: 1, onnotice: () => {} });
     try {
       const tables = await sql<{ tablename: string }[]>`
         select tablename from pg_tables where schemaname='public'`;
@@ -379,7 +382,7 @@ async function main() {
         ? `on — ${dealAddrs} per-deal address(es) issued`
         : `off — every party reuses one address, so their deals are linkable on chain (${dealAddrs} per-deal address(es) exist)`);
 
-      const poolKeySet = !!process.env.BUFFER_ACCOUNT_SECRET;
+      const poolKeySet = !!secretOrUndefined('BUFFER_ACCOUNT_SECRET');
       if (pooled === 0) {
         line(OK, 'pooled-buffer deals', poolKeySet
           ? 'none open — BUFFER_ACCOUNT_SECRET is no longer needed and can be retired'
@@ -402,7 +405,7 @@ async function main() {
   const storage = describeStorage();
   line(storage.ready ? OK : BAD, `DOC_STORAGE=${storage.backend}`, storage.detail);
   if (!storage.ready) problems.push(`document storage is not usable: ${storage.detail}`);
-  const docKey = process.env.DOC_ENCRYPTION_KEY;
+  const docKey = secretOrUndefined('DOC_ENCRYPTION_KEY');
   line(docKey ? OK : BAD, 'DOC_ENCRYPTION_KEY', docKey ? '' : 'NOT SET — documents cannot be read or written');
   if (!docKey) problems.push('DOC_ENCRYPTION_KEY is not set');
 
@@ -500,6 +503,42 @@ async function main() {
   } else {
     line(BAD, 'VAULT_HOLDER_PLATFORM_PUBKEY', 'NOT SET — /v1/vault/holders will answer 503');
     problems.push('VAULT_HOLDER_PLATFORM_PUBKEY is not set: no user can create a vault');
+  }
+  // The ML-KEM-768 layer on every share. Without it /v1/vault/holders answers 503 and no vault can be created.
+  const platformKem = platformKemPublicKey();
+  if (platformKem.ok) {
+    line(OK, 'VAULT_HOLDER_PLATFORM_KEM_PUBKEY', `ML-KEM-768, ${platformKem.key.slice(0, 12)}…`);
+  } else {
+    line(BAD, 'VAULT_HOLDER_PLATFORM_KEM_PUBKEY', `${platformKem.error.slice(0, 120)} — /v1/vault/holders will answer 503`);
+    problems.push('VAULT_HOLDER_PLATFORM_KEM_PUBKEY is not set or invalid: no user can create a vault');
+  }
+  // The served public keys must be the ones the platform's secrets derive. A key copied from another environment, or
+  // a seed regenerated after a lost entry, seals every new vault's platform share to a key nobody holds, and only a
+  // recovery would notice.
+  const holderPriv = secretOrUndefined('VAULT_HOLDER_PLATFORM_PRIVKEY');
+  if (platformHolder && holderPriv) {
+    let derived = '';
+    try { derived = new ethers.Wallet(holderPriv.trim()).signingKey.compressedPublicKey; } catch { /* reported below */ }
+    if (derived.toLowerCase() === platformHolder.trim().toLowerCase()) {
+      line(OK, 'vault holder ECIES pair', 'VAULT_HOLDER_PLATFORM_PRIVKEY derives the served public key');
+    } else {
+      line(BAD, 'vault holder ECIES pair', 'VAULT_HOLDER_PLATFORM_PRIVKEY does not derive VAULT_HOLDER_PLATFORM_PUBKEY');
+      problems.push('the served vault holder public key is not the private key\'s: platform shares are sealed to a key nobody holds');
+    }
+  } else if (platformHolder) {
+    line(WARN, 'vault holder ECIES pair', 'VAULT_HOLDER_PLATFORM_PRIVKEY not readable here: pair not checked');
+  }
+  const kemSeed = secretOrUndefined('VAULT_HOLDER_PLATFORM_KEM_SEED');
+  if (platformKem.ok && kemSeed) {
+    const same = await platformKemMatchesSeed(platformKem.key, kemSeed).catch(() => false);
+    if (same) {
+      line(OK, 'vault holder ML-KEM pair', 'VAULT_HOLDER_PLATFORM_KEM_SEED derives the served public key');
+    } else {
+      line(BAD, 'vault holder ML-KEM pair', 'VAULT_HOLDER_PLATFORM_KEM_SEED does not derive VAULT_HOLDER_PLATFORM_KEM_PUBKEY');
+      problems.push('the served ML-KEM vault holder key is not the seed\'s: platform shares are sealed to a key nobody holds');
+    }
+  } else if (platformKem.ok) {
+    line(WARN, 'vault holder ML-KEM pair', 'VAULT_HOLDER_PLATFORM_KEM_SEED not readable here: pair not checked');
   }
   // Which custody mode this host runs, said plainly. Under `platform` the
   // escrow's 2-of-3 is a database rule rather than a chain rule, and that is

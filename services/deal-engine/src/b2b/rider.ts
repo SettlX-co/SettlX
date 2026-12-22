@@ -1,6 +1,6 @@
 import { RiderTableError } from '@settlx/securex';
 import { payloadFor, type RiderTable, type SecurexEnv } from '../securex/actions';
-import { verifyPartySignature } from '../securex/seats';
+import { verifyEscrowSignature } from '../securex/seats';
 import { carveOutDecimals, riderTable } from './carve-out';
 
 /**
@@ -34,6 +34,10 @@ export interface RiderPlanDeps {
   signature(saleId: string): Promise<string | null>;
   /** The sale's seller's key for this deal, or null when they have none. */
   sellerAddress(sale: { id: string }): Promise<string | null>;
+  /** The seller's registered post-quantum key for this deal, or null. */
+  sellerPqKey(): Promise<string | null>;
+  /** Whether the sale's escrow was created hybrid: the trader's signature then carries an ML-DSA half. */
+  hybrid(): Promise<boolean>;
 }
 
 const SIGN_AGAIN = "the trader's approval of the supplier's carve-out does not match the purchase or the collection address as they stand: the trader signs the supplier's carve-out again on the sale's page";
@@ -68,7 +72,9 @@ export async function riderPlanOf(
   const payload = await payloadFor(env, {
     id: deal.id, totalAmount: deal.totalAmount ?? '0', feeBps: deal.feeBps ?? 0, milestones: [], buyer: null, seller,
   }, { kind: 'rider' }, { rider: table });
-  if (!verifyPartySignature(payload, signature, seller)) throw new RiderPlanError(SIGN_AGAIN);
+  const hybrid = await d.hybrid();
+  const sellerKey = { address: seller, pqPublicKey: hybrid ? await d.sellerPqKey() : null };
+  if (!verifyEscrowSignature(payload, signature, sellerKey, hybrid)) throw new RiderPlanError(SIGN_AGAIN);
   return { ...table, signature };
 }
 
