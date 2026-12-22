@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { Transaction, p2pkh, p2sh, p2tr, p2wpkh, p2wsh, p2pk, utils, NETWORK, TEST_NETWORK } from '@scure/btc-signer';
 import { pubECDSA } from '@scure/btc-signer/utils.js';
 import type { BitcoinRailConfig } from './config';
@@ -713,6 +715,19 @@ describe('a treasury in too many small outputs (I1)', () => {
     await r.pass();
     const [p] = [...t.store.rows.values()];
     expect([p.ceilingSats, p.platformSats, platformFeeOf(p), r.alerts]).toEqual([3_000n, 0n, 0n, []]);
+  });
+
+  it('says what the runbook tells operators to look for', async () => {
+    const book = readFileSync(join(__dirname, '../../../../../docs/runbooks/bitcoin-rail.md'), 'utf8');
+    const waiting = { status: 'REQUESTED', purpose: 'PUBLIC_PAYOUT', burnTx: null } as const;
+    const alertOf = async (t: ReturnType<typeof setup>, w: WithdrawalRow, bound: bigint) => { const r = run(t, w, bound); await r.pass(); return r.alerts[0]; };
+    const many = 'the treasury is in too many small outputs';
+    for (const [alert, phrases] of [
+      [await alertOf(at1(), quoted(waiting), 0n), [`a payout is not started, nothing of it is burned: ${many}`]],
+      [await alertOf(at1(), quoted(), 0n), [`a burned payout cannot be paid: ${many}`]],
+      [await alertOf(at1(), quoted(), 2_000n), ['the platform pays ', ' sat of miner fee above the quote of a payout']],
+      [await alertOf(setup({ utxos: [1_000] }), quoted(), 0n), ['the treasury cannot pay a payout, whatever confirms']],
+    ] as const) for (const p of phrases) expect([p, alert.includes(p), book.includes(p)]).toEqual([p, true, true]);
   });
 
   it('platformFeeOf reads the version that confirmed', () => {

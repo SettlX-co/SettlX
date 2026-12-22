@@ -22,19 +22,48 @@ be empty. If it is not, fix forward.
 
 In this order. Each step can be repeated.
 
-1. Back up the database (`docs/runbooks/key-custody.md`).
+1. Back up the database, on the host, as `apps`. The password goes through the environment, never a command line; the file is
+   readable by its owner only; `pg_restore --list` proves it can be read. Use a `pg_dump` of the server's major version or later.
+
+   ```bash
+   ( umask 077; set -e; mkdir -p ~/backups
+     url="$(/home/apps/openbao/bin/settlx-secret DATABASE_URL)"
+     vars="$(URL="$url" node -e '
+       const u = new URL(process.env.URL), d = decodeURIComponent;
+       const q = (s) => "\x27" + s.replace(/\x27/g, "\x27\\\x27\x27") + "\x27";
+       console.log("export PGHOST=" + q(u.hostname) + " PGPORT=" + q(u.port || "5432") + " PGUSER=" + q(d(u.username))
+         + " PGPASSWORD=" + q(d(u.password)) + " PGDATABASE=" + q(u.pathname.slice(1)));')"
+     eval "$vars"
+     f=~/backups/settlx-$(date +%Y%m%d-%H%M%S).dump
+     pg_dump -Fc -f "$f"; chmod 600 "$f"; pg_restore --list "$f" > /dev/null; ls -l "$f" )
+   ```
 2. Deploy: `ops/deploy-deal-engine.sh`. It installs the new dependencies, applies the migrations (0045, 0046 and 0047 are the
-   rail's) before the new engine starts, and fails unless `/health` answers and goes on answering. The rail is off: nothing
-   names its network.
-3. Put `RAILS_BITCOIN_DEPOSIT_SEED` and `RAILS_BITCOIN_TREASURY_KEY` in OpenBao, and take the snapshot off the host at once.
+   rail's) before the new engine starts, and fails unless `/health` answers and goes on answering. A migration that says
+   `lock timeout` met a long transaction on the deals: nothing of it was applied, run the script again. The rail is off:
+   nothing names its network.
+3. Make the two secrets inside OpenBao, from the operator's machine, nobody seeing them:
+   `ops/openbao/remote new-seed HOST SHARE SHARE RAILS_BITCOIN_DEPOSIT_SEED`, then the same with
+   `RAILS_BITCOIN_TREASURY_KEY`. Take a snapshot off the host at once (`ops/openbao/remote snapshot HOST DIR`).
    The seed can never be replaced while a deposit address exists: the engine refuses another one.
-4. `npm run btc:token`, once. Put the address it prints in `.env` as `SECUREX_BTC_TOKEN`.
-5. Set `RAILS_BITCOIN_ESPLORA_URLS` (two, of different operators) and `RAILS_BITCOIN_NETWORK`, and restart.
+4. Stop the engine (`sudo systemctl stop settlx-deal-engine`): on the devnet the script signs with the relay's key, and the
+   engine keeps that key's nonce in its memory, so the two would collide. Run `npm run btc:token`, once. **Before anything
+   else, write down the address it prints first (`mBTC deployed at …`)** and put it in `.env` as `SECUREX_BTC_TOKEN`: only
+   that setting stops a second run from deploying a second token. If it failed after that line, do not run it again: keep
+   the address, and see what is missing (the Issuer's `MINTER_ROLE`, which the rail checks before it turns on).
+5. Set `RAILS_BITCOIN_ESPLORA_URLS` (two, of different operators) and `RAILS_BITCOIN_NETWORK`, and start the engine.
 6. The log says `rails running:` with the Bitcoin network in it. If it says `THE RAIL IS OFF`, it says why: see below.
 7. Send the treasury a float before the first deposit, 0.01 BTC say, in one output. Its address is `hot.address` of the
    Bitcoin entry of `GET /v1/rails/reserves`. Nothing refills this treasury, and the 0.2% kept of a small deposit does not
    cover its sweep and the change a payment keeps.
-8. Deploy the web (`SETTLX_BASE=app`).
+8. Build and deploy the web, with the engine's own `SECUREX_PQ_VERIFIER` (from its `.env`) pinned in it. Without the pin the
+   published app refuses to sign any hybrid deal, in USD as in BTC:
+
+   ```bash
+   cd apps/web && SETTLX_BASE=app VITE_SECUREX_PQ_VERIFIER=0x… npm run build
+   grep -rlF 0x… dist/assets      # must name a file: the pin is in the build. The same address, letter for letter
+   ```
+
+   After publishing, ask the site itself: fetch the `main-….js` that its `index.html` names and look for the address in it.
 
 Run one engine only. The Bitcoin pass takes a database lock, but the hot wallet's transactions, the public payouts and the
 rate limits of the alarms are serialised inside one process.
@@ -51,8 +80,8 @@ All are at error level in `journalctl -u settlx-deal-engine`, the same one at mo
 | `no Esplora URL answered …` | The explorers are down or on another chain. Nothing is lost while they are; the other rails' passes wait about 10 seconds longer for each URL that hangs |
 | `… failed 3 passes in a row` | The step named does nothing until it works; the message carries the error. `Too many unspent transaction outputs`: the treasury has more outputs than the explorer lists (500 by default). See *Too many small outputs* |
 | `the treasury cannot pay a payout, whatever confirms` | Send the treasury at least `shortSats` |
-| `a payout is not started …`, `a burned payout cannot be paid: the treasury is in too many small outputs` | See *Too many small outputs* |
-| `the platform pays … sat of miner fee above the quote` | Nothing: it was paid within `RAILS_BITCOIN_MAX_PLATFORM_FEE`. Often, the treasury should be consolidated |
+| `a payout is not started, nothing of it is burned: the treasury is in too many small outputs`, `a burned payout cannot be paid: the treasury is in too many small outputs` | See *Too many small outputs* |
+| `the platform pays … sat of miner fee above the quote of a payout` | Nothing: it was paid within `RAILS_BITCOIN_MAX_PLATFORM_FEE`. Often, the treasury should be consolidated |
 | `a confirmed sweep left the best chain`, `REORGED_AFTER_CREDIT`, `REORGED_AFTER_PAY` | A reorg. The engine sends its own transactions again and never mints or pays twice. Watch that they confirm; one refused for good needs a decision |
 | `a credited deposit cannot be swept: its index does not derive its address` | Its key is not in the seed of now. Its mBTC is minted and its bitcoin is not in the treasury: find the seed it was opened under |
 | `EXPIRED_INTENT` | Bitcoin came more than 30 days after its address was opened. It is not credited: settle it with the buyer. Nothing in the engine sends it back |
