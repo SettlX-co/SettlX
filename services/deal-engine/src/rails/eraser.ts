@@ -87,7 +87,9 @@ export interface EraserDeps {
   /** `privacy` PUBLIC: a public deal keeps everything and is skipped before anything on chain. */
   candidates(): Promise<Array<{ id: string; closedAt: Date; privacy?: string | null }>>;
   readDeal(dealId: string): Promise<OnChainDeal>;
-  balance(address: string): Promise<bigint>;
+  /** What a deal address of this deal holds, in the deal's own token; a throw (the token cannot be told) and the deal waits. */
+  balance(address: string, dealId: string): Promise<bigint>;
+  /** Its withdrawals not over: a Bitcoin one paid at its broadcast counts until it is confirmed. */
   pendingWithdrawals(dealId: string): Promise<number>;
   /**
    * Wires the bank confirmed for the deal whose tokens are not issued yet
@@ -142,7 +144,7 @@ export async function eraseClosedDeals(d: EraserDeps): Promise<{ erased: number 
       if (owed) { waits(c.id, owed); continue; }
       if (on.buyer !== ZERO) {
         // Not purged yet: nothing may be left to withdraw.
-        if ((await d.balance(on.buyer)) > 0n || (await d.balance(on.seller)) > 0n) { waits(c.id, 'money is left on a deal address'); continue; }
+        if ((await d.balance(on.buyer, c.id)) > 0n || (await d.balance(on.seller, c.id)) > 0n) { waits(c.id, 'money is left on a deal address'); continue; }
         if (on.state !== 'Shredded') {
           const party = await d.partyAttestation(c.id);
           if (!party) { tell(c.id, `deal ${c.id}: closed, waiting for a party's attestation to erase it`); continue; }

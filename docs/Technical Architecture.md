@@ -949,9 +949,10 @@ block time, asset code, origin, token units, hot balance, per-payment cap, desti
 check, permanent-error check, `describe` and `view`, `openDeposit`, `devnetDeposit`,
 `prepareWithdrawal`, `publicRedemption` and `findPayment`. Two members are optional and
 only Bitcoin has them: `currency` (absent means the deployment's USD mirror) and
-`mirrorToken()`. `availableRails()` lists the USD-currency rails only, and every
-customer route reads it, so **no customer route reaches Bitcoin**: every customer amount
-is in the USD mirror and BTC is not yet a deal or account currency. `runningRails()`
+`mirrorToken()`. `availableRails()` lists the USD-currency rails only, and every account,
+loan and secure-withdrawal route reads it; a deal's rails come from its currency
+(`dealRails`), so **only a public deal in BTC reaches Bitcoin, and it reaches nothing
+else** (`rails/deal-rail.ts` for its deposits). `runningRails()`
 lists every rail and feeds the operator views. `modes.ts`, `public-payouts.ts` and the
 per-kind tick wiring in `runtime.ts` still branch on the kind.
 
@@ -1088,6 +1089,32 @@ and an input spent N deep, in a block on the best chain, by another transaction.
   return would re-mint in the USD mirror, so a STUCK Bitcoin payout is retried (an
   operator can first abandon its payment) and `returnStuckPayout` refuses it.
 
+### A public deal in BTC
+
+A BTC deal settles in mBTC on SecureX (`dealToken`: the mirror of the Bitcoin rail of the
+deal's own chain) and is paid out by the same pass as a USD one, `publicPayoutsTick`, in
+its own token.
+
+- *In the deal's token.* The balances, the party's permit, the collection into the hot
+  wallet and its log are read and made in mBTC (`publicPayoutDeps` `inDealToken`), with
+  the hot wallet's one key and nonce counter. The platform's fee is taken by the escrow
+  from the guaranty fund, in mBTC, to SettlX's seat. Loans are never asked: they are in USD.
+- *Held, never failed.* A payout that does not cover the miner fee quoted now and the dust
+  limit, or for which no fee can be quoted, stays on the deal address, is tried again every
+  pass and is raised at error level at most once an hour. One whose fee rises between the
+  collection and its row waits in the hot wallet the same way. A deal whose rail is off
+  (`CURRENCY_TOKEN_MISSING`), or whose currency and chain disagree, is left alone, and the
+  pass goes on.
+- *Closed late.* A row is `PAID` at its broadcast, so a BTC deal's addresses close only once
+  every payout is `CONFIRMED`, and the buyer's only once no Bitcoin deposit of the deal can
+  still be minted to it (31 days after the last was opened, or later with a payment not
+  final).
+- *Sums.* Every sum of base units names its mirror (`rails/mirror-currency.ts`): the public
+  payouts in the hot wallet and the public reserve answer a USD figure without any Bitcoin
+  row, and a BTC figure of their own; the loan deposits and the back-to-back carve-outs
+  leave Bitcoin out. The rails map and the treasury overview show the mBTC in the escrow,
+  the hot wallet and the deal addresses beside the USD figures, never added.
+
 ### Reorgs and finality
 
 A reorg is never reversed automatically. Before a deposit is minted it is simply
@@ -1126,9 +1153,8 @@ as a fiat currency.
   destinations, the reserve driver's full cycle, the monitor's paging.
 - Mainnet: the switch is off, and the mainnet-only rules (https Esplora URLs, a required
   treasury ceiling) wait behind it.
-- BTC as a deal and account currency: no deal, account, loan or public-payout route
-  offers a Bitcoin rail, there is no BTC ledger, and the route changes that quote
-  Bitcoin amounts are proven only against the adapter
+- BTC as an account currency: no account or loan route offers a Bitcoin rail and there is
+  no BTC ledger. A public deal can be in BTC (above); a secure one cannot
   (`docs/superpowers/plans/2026-11-27-bitcoin-rail-btc-currency-followup.md`).
 - A node of our own, a cross-check of backends, price conversion and hedging, Lightning,
   Liquid, a Bitcoin escrow, `testnet4` and `signet`.

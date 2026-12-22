@@ -5161,6 +5161,8 @@ export class DealRepository {
   async closedUnerasedSecurexDeals() {
     return db.select({
       id: schema.deals.id, state: schema.deals.state, updatedAt: schema.deals.updatedAt, privacy: schema.deals.privacy,
+      // What its token is told from (rails/runtime.ts eraseTick).
+      rail: schema.deals.rail, currency: schema.deals.currency, chain: schema.deals.chain,
     })
       .from(schema.deals)
       .where(and(

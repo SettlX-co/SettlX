@@ -87,8 +87,8 @@ export function unavailableBitcoinReserve(network: string, treasuryAddress: stri
   };
 }
 
-/** The rails map's entry of a Bitcoin rail (server.ts /v1/rails/map), in the mBTC mirror's decimals. */
-export function bitcoinMapEntry(r: BitcoinReserve, free: bigint, stuck: Array<{ gross: string }>, heldPublicPayouts: number) {
+/** The rails map's entry of a Bitcoin rail (server.ts /v1/rails/map), in the mBTC mirror's decimals; `reserved` is what public BTC deals still hold on it. */
+export function bitcoinMapEntry(r: BitcoinReserve, free: bigint, stuck: Array<{ gross: string }>, heldPublicPayouts: number, reserved = 0n) {
   const f = (v: bigint) => ethers.formatUnits(v, BTC.mirrorDecimals);
   return {
     network: r.network, currency: 'BTC', protected: false, note: r.note,
@@ -96,7 +96,7 @@ export function bitcoinMapEntry(r: BitcoinReserve, free: bigint, stuck: Array<{ 
     mintedOnSecurex: f(r.backing), covered: r.held - r.owed >= r.backing,
     // What the treasury can pay out now (rails/availability.ts freeOn): min(backing, capacity) less what is queued.
     free: f(free),
-    reserved: f(0n),
+    reserved: f(reserved),
     stuckPayouts: stuck.length, stuckAmount: f(stuck.reduce((t, w) => t + BigInt(w.gross), 0n)),
     heldPublicPayouts,
   };

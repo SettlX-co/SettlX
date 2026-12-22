@@ -83,6 +83,12 @@ export function btcMirrorOn(network: string | null): string | null {
   return network ? bitcoinRail(network)?.mirrorToken() ?? null : null;
 }
 
+/** The mBTC mirror of whichever Bitcoin rail runs here (one at most); null with none. For the overviews: a deal's own comes from its chain (btcMirrorOn). */
+export function runningBtcMirror(): string | null {
+  const rail = availableRailAdapters().find((a): a is BitcoinAdapter => a instanceof BitcoinAdapter);
+  return rail?.mirrorToken() ?? null;
+}
+
 /** Why a wallet stamped on a deal can never be paid on a Bitcoin network (BitcoinAdapter.destinationRefusal); throws with no such rail here. */
 export async function bitcoinWalletRefusal(network: string, address: string): Promise<string | null> {
   const rail = bitcoinRail(network);

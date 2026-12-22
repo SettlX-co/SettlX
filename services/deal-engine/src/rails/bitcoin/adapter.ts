@@ -28,9 +28,10 @@ import type { BitcoinRuntime } from './tick';
  * startRails); here a throw reads as "not configured", never as a rail.
  *
  * BTC STAYS BTC (D1). The rail's currency is BTC and its money is the mBTC
- * mirror (`mirrorToken`), never the deployment's USD mirror: every customer
- * route moves the USD mirror today, so none offers this rail
- * (rail.ts railAdaptersOf). What uses it: the runtime (deposits, sweep,
+ * mirror (`mirrorToken`), never the deployment's USD mirror: accounts, loans
+ * and secure withdrawals move the USD mirror, so none is offered this rail
+ * (rail.ts railAdaptersOf). What uses it: a public deal in BTC (its deposits,
+ * and its payouts, rails/public-payouts.ts), the runtime (deposits, sweep,
  * withdrawals, the payment watch), the reserve report and the rails map, and
  * the operator routes.
  *

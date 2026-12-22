@@ -4,7 +4,7 @@ import { checkCreate, type Party } from '../modes';
 import { depositNetworksFor } from '../modes-guards';
 import type { DealRepository } from '../deal.repository';
 import { dealToken } from '../securex/runtime';
-import { bitcoinReceives, bitcoinWalletRefusal, btcMirrorOn } from './rail-of';
+import { bitcoinReceives, bitcoinWalletRefusal, btcMirrorOn, runningBtcMirror } from './rail-of';
 import { availableRails, dealRails, runningRails } from './runtime';
 
 const MBTC = '0x' + 'b7'.repeat(20);
@@ -82,4 +82,10 @@ it('a Bitcoin wallet is asked of the rail of its own network only: with none her
   expect(bitcoinReceives('bitcoin-testnet')).toBeNull();
   expect(bitcoinReceives('ethereum-sepolia')).toBeNull();
   await expect(bitcoinWalletRefusal('bitcoin-testnet', 'tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx')).rejects.toThrow('no bitcoin-testnet rail');
+});
+
+it('the overviews read mBTC in the mirror of whichever Bitcoin rail runs, and in none when none does', () => {
+  expect(runningBtcMirror()).toBe(MBTC);
+  delete process.env.RAILS_BITCOIN_NETWORK;
+  expect(runningBtcMirror()).toBeNull();
 });

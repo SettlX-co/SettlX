@@ -15,7 +15,7 @@ import { hotWalletAgainstAccounts } from './accounts/hot-wallet-check';
 import { AccountShortError, balanceOf, credit, debit, entriesOf, hasEntry, totalBalances } from './accounts/ledger';
 import { ReleaseOrchestrator } from './release.orchestrator';
 import { verifyChain } from './audit';
-import { BTC, DealContext, isEvmNetwork, verifyPqProof } from '@settlx/shared';
+import { BTC, DealContext, bitcoinNetwork, isEvmNetwork, verifyPqProof } from '@settlx/shared';
 import { platformKemPublicKey, wellFormedSealedShare } from './vault-kem';
 import { db, schema } from './db/client';
 import { eq } from 'drizzle-orm';
@@ -44,6 +44,8 @@ import { mailConfig } from './mail/sender';
 import { LOGGER_OPTIONS, redactedNotFound } from './log-redact';
 import { errorReply } from './error-reply';
 import { dealDepositRail, pickRail } from './rails/deal-rail';
+import { onDealAddresses } from './rails/deal-addresses';
+import { mirrorDecimalsOn } from './rails/mirror-currency';
 import { startRails, availableRails, dealRails, publicPayoutDeps, RAILS_EVERY_MS, runningRails, type Network } from './rails/runtime';
 import { BitcoinAdapter } from './rails/bitcoin/adapter';
 import { bitcoinMapEntry, bitcoinReserveReport, unavailableBitcoinReserve } from './rails/bitcoin/reserve';
@@ -55,7 +57,7 @@ import { BITCOIN_PASS_LOCK_NAMESPACE, bitcoinAlarms } from './rails/bitcoin/tick
 import {
   abandonConflictedAsOperator, abandonSweepAsOperator, abandonUnsignedAsOperator, type BitcoinOperatorDeps,
 } from './rails/bitcoin/operator';
-import { bitcoinMinimumOn, bitcoinReceives, bitcoinWalletRefusal, blockSecondsOf, hotBalanceOf, knownRail, maxPerWithdrawalOf, originOf, railBackingOf, railFor, railUnitsOf } from './rails/rail-of';
+import { bitcoinMinimumOn, bitcoinReceives, bitcoinWalletRefusal, blockSecondsOf, btcMirrorOn, hotBalanceOf, knownRail, maxPerWithdrawalOf, originOf, railBackingOf, railFor, railUnitsOf } from './rails/rail-of';
 import { depositQuote, withdrawalAmounts, type DepositWant, type OpenedDeposit, type Redemption } from './rails/rail';
 import { reserveDrivers, reservePolicy, reserveReport, reservesPass, sumByMovable, vaultHoldings, withPassLock } from './rails/reserves';
 import { checkEvmTokens, checkMirrorDecimals, depositWallet, devnetMintTo, evmRail, evmRails, recentLogs, tokenUnitsOf } from './rails/evm';
@@ -1912,14 +1914,17 @@ app.get('/v1/deals/:id/payouts', { preHandler: requireAuth }, async (req, reply)
   if (!isDealParty((req as any).user, deal)) return reply.code(404).send({ error: 'not_found' });
   // A public fiat deal's payouts are wire orders: GET /v1/deals/:id/wire.
   if (deal.privacy !== 'PUBLIC' || deal.rail !== 'CRYPTO') return reply.send({ network: null, withdrawFeeBps: Number(WITHDRAW_FEE_BPS), payouts: [], waitingForWallet: [] });
-  const env = await securexEnv();
-  const f = (v: string) => ethers.formatUnits(BigInt(v), env.decimals);
+  // In the mirror of the deal's chain: a BTC deal's rows are in mBTC, whether or not its rail runs now.
+  const decimals = mirrorDecimalsOn(deal.chain, (await securexEnv()).decimals);
+  const f = (v: string) => ethers.formatUnits(BigInt(v), decimals);
   const rows = await repo.listPublicPayouts(id);
   // On a back-to-back sale the end buyer sees their own refunds only (b2b/view.ts hidesSellerMoney).
   const hide = hidesSellerMoney(viewerOf((req as any).user, deal), deal.b2bRole);
   const shown = hide ? rows.filter((w) => w.party === 'BUYER') : rows;
   return reply.send({
     network: deal.chain ?? null,
+    // What the amounts below are in, when not dollars.
+    ...(isBtcDeal(deal) ? { currency: BTC.code } : {}),
     withdrawFeeBps: Number(WITHDRAW_FEE_BPS),
     waitingForWallet: (await publicMoneyWaitingForWallet(deal)).filter((w) => !hide || w.party === 'BUYER'),
     payouts: shown.map((w) => ({
@@ -6913,9 +6918,18 @@ async function currentRailLimits(): Promise<Array<RailLimits & { now: bigint }>>
   return applyReserve(await railLimitsBeforeReserve(), reserved);
 }
 
-/** What public crypto deals still hold on each chain (rails/reserve.ts). */
+/** What public USD deals still hold on each chain (rails/reserve.ts): what a withdrawal in USD must leave. */
 async function publicReserved(decimals: number): Promise<Map<string, bigint>> {
   return reservedByChain(await repo.publicReserveRows(decimals));
+}
+
+/**
+ * The same for the operators' reports, the BTC deals' beside: one entry per chain, a USD chain's in the USD mirror's units
+ * and a Bitcoin network's in mBTC's, never added up. Nothing is limited by the Bitcoin ones: what the rail can take is
+ * its treasury's and its ceiling's (RAILS_BITCOIN_MAX_TREASURY).
+ */
+async function publicReservedOnEveryRail(decimals: number): Promise<Map<string, bigint>> {
+  return new Map([...await publicReserved(decimals), ...reservedByChain(await repo.publicReserveRows(BTC.mirrorDecimals, 'BTC'))]);
 }
 
 /**
@@ -7175,7 +7189,7 @@ app.get('/v1/rails/reserves', { preHandler: requireOperator }, async (_req, repl
   const report = await reserveReport(repo, decimals, (network) =>
     railBacking(sx, network),
     { log: (m, x) => app.log.warn({ x }, m) });
-  const reserved = await publicReserved(decimals);
+  const reserved = await publicReservedOnEveryRail(decimals);
   // Bitcoin (Phase A): the treasury only, all of it at risk, in mBTC. One whose explorer cannot be read now is
   // listed as unavailable, in the same full shape zeroed, never left out and never failing the other rails' report.
   const bitcoin = await Promise.all(bitcoinRails().map(async (a) => {
@@ -7213,7 +7227,7 @@ app.get('/v1/rails/map', { preHandler: requireOperator }, async (_req, reply) =>
   // party's wallet to be able to receive: routine, retried every pass, and
   // counted apart so it does not turn the map red.
   const { stuck: stuckAll, held: heldAll } = splitStuckAndHeld(await repo.stuckWithdrawals());
-  const reserved = await publicReserved(env.decimals);
+  const reserved = await publicReservedOnEveryRail(env.decimals);
   // Rail by rail: one that cannot be read is shown as unavailable, with nothing counted, and the others as they are.
   // Every rail this deployment runs, Bitcoin's included (in mBTC, its own entry: the treasury, all of it at risk).
   const chains = await readEachRail(runningRails(), async (network) => {
@@ -7222,7 +7236,8 @@ app.get('/v1/rails/map', { preHandler: requireOperator }, async (_req, reply) =>
       // In mBTC decimals (rails/bitcoin/reserve.ts bitcoinMapEntry), never the USD mirror's.
       const r = await bitcoinReserveOf(btc);
       const limits = await railLimitsFor(network, env.decimals, drivers);
-      return bitcoinMapEntry(r, freeOn(limits), stuckAll.filter((w) => w.network === network), heldAll.filter((w) => w.network === network).length);
+      return bitcoinMapEntry(r, freeOn(limits), stuckAll.filter((w) => w.network === network), heldAll.filter((w) => w.network === network).length,
+        reserved.get(network) ?? 0n);
     }
     const driver = drivers.find((d) => d.network === network);
     const hot = await hotBalanceOf(network, env.decimals);
@@ -7249,9 +7264,10 @@ app.get('/v1/rails/map', { preHandler: requireOperator }, async (_req, reply) =>
     // A Bitcoin rail whose explorer cannot be read still says what it is.
     ...(bitcoinRails().some((a) => a.network === network) ? { currency: 'BTC', protected: false } : {}),
     inDepositAddresses: f(0n), hot: f(0n), vaults: [], inVaults: f(0n), atRisk: f(0n), held: f(0n),
-    owed: f(0n), mintedOnSecurex: f(0n), covered: false, reserved: f(reserved.get(network) ?? 0n),
+    owed: f(0n), mintedOnSecurex: f(0n), covered: false,
+    reserved: ethers.formatUnits(reserved.get(network) ?? 0n, mirrorDecimalsOn(network, env.decimals)),
     stuckPayouts: stuckAll.filter((w) => w.network === network).length,
-    stuckAmount: f(stuckAll.filter((w) => w.network === network).reduce((t, w) => t + BigInt(w.gross), 0n)),
+    stuckAmount: ethers.formatUnits(stuckAll.filter((w) => w.network === network).reduce((t, w) => t + BigInt(w.gross), 0n), mirrorDecimalsOn(network, env.decimals)),
     heldPublicPayouts: heldAll.filter((w) => w.network === network).length,
   }), (msg, detail) => app.log.warn({ detail }, msg));
   const token = new ethers.Contract(cfg.token, ['function totalSupply() view returns (uint256)', 'function balanceOf(address) view returns (uint256)'], hw.provider);
@@ -7277,11 +7293,12 @@ app.get('/v1/rails/map', { preHandler: requireOperator }, async (_req, reply) =>
     recordedAmong: async (refs) => new Set([...await repo.dealReturnRefsAmong(refs), ...await repo.publicCollectRefsAmong(refs)]),
   });
   const hotCheck = hotWalletAgainstAccounts({ inHot, accounts, publicInFlight, b2bSupplierDue, loansInFlight, loanReturnsWaiting: waiting.amount });
-  let onDealAddresses = 0n;
-  for (const k of openKeys) {
-    const a = keyAddress(k.public_key_jwk as any);
-    if (a) onDealAddresses += await sx.tokenBalance(a);
-  }
+  // Each in its deal's token: the USD deals' in the USD mirror, the BTC deals' in mBTC, added apart.
+  const dealAddresses = await onDealAddresses(openKeys, {
+    addressOf: (jwk) => keyAddress(jwk as any),
+    usd: (a) => sx.tokenBalance(a),
+    btc: (chain) => { const t = btcMirrorOn(chain); return t ? (a) => sx.withToken(t).tokenBalance(a) : null; },
+  });
   const testMoney = await sx.backing(ethers.id('devnet-test-funds'));
   // Every origin anything was ever minted under, read from the Issuer's own
   // events: today's rails, test money, and origins from earlier deployments.
@@ -7297,20 +7314,29 @@ app.get('/v1/rails/map', { preHandler: requireOperator }, async (_req, reply) =>
   ], (o) => sx.backing(o));
   // And the mBTC mirror against the Bitcoin origins, read in mBTC.
   const btcRails = bitcoinRails();
-  let btc: { token: string; minted: bigint; backed: bigint; earlierOrigins: bigint } | null = null;
+  let btc: { token: string; minted: bigint; backed: bigint; earlierOrigins: bigint; inHot: bigint; inEscrow: bigint; publicInFlight: bigint } | null = null;
   if (btcRails.length) {
     const btcToken = btcRails[0].mirrorToken();
     const mbtc = new ethers.Contract(btcToken, ['function totalSupply() view returns (uint256)'], hw.provider);
     const btcOrigins = new Set<string>();
     for (const l of await issuer.queryFilter(issuer.filters.Issued(btcToken), 0, 'latest')) btcOrigins.add((l as ethers.EventLog).args[4] as string);
     const b = await backedByOrigins(btcOrigins, btcRails.map((a) => originOf(a.network)), (o) => sx.withToken(btcToken).backing(o));
-    btc = { token: btcToken, minted: (await mbtc.totalSupply()) as bigint, ...b };
+    btc = {
+      token: btcToken, minted: (await mbtc.totalSupply()) as bigint, ...b,
+      inHot: await hotBalance(hotWalletFor(hw, btcToken)), inEscrow: await sx.withToken(btcToken).tokenBalance(cfg.escrow),
+      publicInFlight: await repo.publicPayoutsInHotWallet('BTC'),
+    };
   }
+  const fBtc = (v: bigint) => ethers.formatUnits(v, BTC.mirrorDecimals);
+  // No account holds BTC: the hot wallet's mBTC is the public payouts collected and not burned yet, and nothing else.
+  const btcHotCheck = btc && hotWalletAgainstAccounts({
+    inHot: btc.inHot, accounts: 0n, publicInFlight: btc.publicInFlight, b2bSupplierDue: 0n, loansInFlight: 0n, loanReturnsWaiting: 0n,
+  });
   return reply.send({
     chains,
     securex: {
       minted: f(supply), hotWallet: { address: hw.address, balance: f(inHot) }, companyAccounts: f(accounts),
-      inEscrow: f(inEscrow), onDealAddresses: f(onDealAddresses), testMoney: f(testMoney),
+      inEscrow: f(inEscrow), onDealAddresses: f(dealAddresses.usd), testMoney: f(testMoney),
       publicPayoutsInHotWallet: f(publicInFlight),
       b2bSupplierDueInHotWallet: f(b2bSupplierDue),
       loanRepaymentsInHotWallet: f(loansInFlight),
@@ -7321,11 +7347,22 @@ app.get('/v1/rails/map', { preHandler: requireOperator }, async (_req, reply) =>
       // Minted without going through the Issuer (the devnet faucet): backed by nothing.
       mintedOutsideIssuer: f(supply > backed ? supply - backed : 0n),
       // The mBTC mirror (Bitcoin), when this deployment runs a Bitcoin rail: its supply against the Bitcoin origins' backing.
-      ...(btc ? { btc: { token: btc.token, minted: f(btc.minted), backed: f(btc.backed), earlierOrigins: f(btc.earlierOrigins) } } : {}),
+      // And where that mBTC is, in mBTC: the escrow, the hot wallet (public payouts not burned yet), the deal addresses.
+      ...(btc ? {
+        btc: {
+          token: btc.token, minted: fBtc(btc.minted), backed: fBtc(btc.backed), earlierOrigins: fBtc(btc.earlierOrigins),
+          hotWallet: fBtc(btc.inHot), publicPayoutsInHotWallet: fBtc(btc.publicInFlight), inEscrow: fBtc(btc.inEscrow),
+          onDealAddresses: fBtc(dealAddresses.btc),
+        },
+      } : {}),
+      // BTC deals' addresses whose mBTC could not be read (their rail is off): not zero, unknown.
+      ...(dealAddresses.btcUnread ? { btcDealAddressesUnread: dealAddresses.btcUnread } : {}),
     },
     checks: {
       everythingMintedIsBacked: supply === backed,
       ...(btc ? { btcMintedIsBacked: btc.minted === btc.backed } : {}),
+      // A difference is a collection whose payout is not recorded yet (no fee quote: retried every pass), or a fault.
+      ...(btcHotCheck ? { btcHotWalletEqualsPayouts: btcHotCheck.equal, btcHotWalletMinusPayouts: fBtc(btcHotCheck.difference) } : {}),
       noStuckPayouts: stuckAll.length === 0,
       // Not a fault: public payouts held until the party's wallet can receive.
       heldPublicPayouts: heldAll.length,
@@ -7352,14 +7389,16 @@ app.get('/v1/rails/map', { preHandler: requireOperator }, async (_req, reply) =>
  */
 app.get('/v1/rails/withdrawals/stuck', { preHandler: requireSettlx }, async (_req, reply) => {
   const env = await securexEnv();
-  const f = (v: string) => ethers.formatUnits(BigInt(v), env.decimals);
   const rows = await repo.stuckWithdrawals();
+  // Each row in the mirror of its network: a Bitcoin payout's amounts are mBTC, and say so.
+  const f = (w: { network: string }, v: string) => ethers.formatUnits(BigInt(v), mirrorDecimalsOn(w.network, env.decimals));
   const references = new Map<string, string | null>();
   for (const id of new Set(rows.flatMap((w) => (w.dealId ? [w.dealId] : [])))) {
     references.set(id, (await repo.get(id).catch(() => null))?.reference ?? null);
   }
   return reply.send(rows.map((w) => ({
-    id: w.id, status: w.status, network: w.network, destination: w.destination, amount: f(w.gross), net: f(w.net),
+    id: w.id, status: w.status, network: w.network, destination: w.destination, amount: f(w, w.gross), net: f(w, w.net),
+    ...(bitcoinNetwork(w.network) ? { currency: BTC.code } : {}),
     attempts: w.attempts, error: w.error, createdAt: w.createdAt, updatedAt: w.updatedAt, fromAccount: w.dealId === null,
     purpose: w.purpose, party: w.party, milestoneSeq: w.milestoneSeq,
     deal: w.dealId ? { id: w.dealId, reference: references.get(w.dealId) ?? null } : null,

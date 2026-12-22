@@ -332,11 +332,18 @@ export async function eraseTick(repo: DealRepository, sx: Sx, log: Log) {
   });
   if (undone.cancelled) log('cancelled sales: purchases cancelled', undone);
   if (process.env.SECUREX_ERASE !== 'on' || !complianceEnabled()) return;
+  const closed = new Map<string, Awaited<ReturnType<DealRepository['closedUnerasedSecurexDeals']>>[number]>();
   const r = await eraseClosedDeals({
     candidates: async () => (await repo.closedUnerasedSecurexDeals())
-      .map((d) => ({ id: d.id, closedAt: d.updatedAt, privacy: d.privacy })),
+      .map((d) => { closed.set(d.id, d); return { id: d.id, closedAt: d.updatedAt, privacy: d.privacy }; }),
     readDeal: async (id) => sx.readDeal(chainDealId(id)),
-    balance: (address) => sx.tokenBalance(address),
+    // Candidates are secure deals, in the USD mirror. Were one in BTC, its USD balance would read empty over its mBTC: it
+    // is read in its own token, and waits while that cannot be told (securex/runtime.ts dealToken refuses a secure one).
+    balance: async (address, id) => {
+      const d = closed.get(id)!;
+      const token = isBtcDeal(d) ? await dealToken(repo, d) : null;
+      return (token ? sx.withToken(token) : sx).tokenBalance(address);
+    },
     pendingWithdrawals: (id) => repo.pendingWithdrawalCount(id),
     unissuedArrivals: (id) => repo.unissuedArrivalCount(id),
     owedBeforeErase: (id) => repo.owedBeforeEraseOf(id),

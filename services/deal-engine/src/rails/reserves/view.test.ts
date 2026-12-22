@@ -47,6 +47,9 @@ describe('the reserves view', () => {
     });
     // A USD mirror with 18 decimals: the USD rail follows it, Bitcoin never does.
     const [usd, b] = reservesView([await usdEntry(18)], [btc], 18, new Map([['stellar-testnet', 3n]]));
+    // What public BTC deals still hold on it, in mBTC's decimals beside the USD rail's own.
+    const [u2, b2] = reservesView([await usdEntry(18)], [btc], 18, new Map([['stellar-testnet', 3n], ['bitcoin-testnet', 2_500n]]));
+    expect([u2.reserved, b2.reserved]).toEqual(['0.000000000000000003', '0.0025']);
     expect(usd).toMatchObject({ hot: { balance: '0.0000000000000001' }, reserved: '0.000000000000000003' });
     expect(BTC.mirrorDecimals).toBe(6);
     expect(b).toMatchObject({ hot: { balance: '0.0135' }, held: '0.0135', atRisk: '0.0135', backing: '0.012', maxTreasury: '0.05', reserved: '0.0' });
@@ -59,8 +62,9 @@ describe('the reserves view', () => {
     });
     expect(bitcoinMapEntry(r, 1_000n, [{ gross: '2500' }], 0)).toMatchObject({
       network: 'bitcoin-testnet', currency: 'BTC', protected: false, hot: '0.0135', held: '0.0135', atRisk: '0.0135', owed: '0.0005',
-      mintedOnSecurex: '0.012', covered: true, free: '0.001', stuckPayouts: 1, stuckAmount: '0.0025', heldPublicPayouts: 0,
+      mintedOnSecurex: '0.012', covered: true, free: '0.001', stuckPayouts: 1, stuckAmount: '0.0025', heldPublicPayouts: 0, reserved: '0.0',
     });
+    expect(bitcoinMapEntry(r, 1_000n, [], 2, 7_500n)).toMatchObject({ reserved: '0.0075', free: '0.001', heldPublicPayouts: 2 });
   });
 
   it('reads a Bitcoin deposit’s declared amount in mBTC decimals for its BIP-21 request', () => {

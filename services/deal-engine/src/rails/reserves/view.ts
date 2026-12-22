@@ -6,7 +6,8 @@ import { BTC, SATOSHIS_PER_MIRROR_UNIT } from '@settlx/shared';
  * amounts formatted as decimals. The USD rails (reserveReport) in the
  * deployment's mirror decimals, the Bitcoin rails (rails/bitcoin/reserve.ts)
  * in the mBTC mirror's, never the USD mirror's; `reserved` is what public
- * crypto deals still hold on the chain (rails/reserve.ts).
+ * crypto deals still hold on the chain (rails/reserve.ts), a USD chain's in the
+ * USD mirror's units and a Bitcoin network's in mBTC's.
  */
 
 /** A report entry with every amount formatted in `decimals`, and `reserved` (mirror units) beside it. */
@@ -31,7 +32,7 @@ export function reservesView(
   return [
     ...usd.map((r) => formatReserveEntry(r, usdDecimals, reserved.get(r.network) ?? 0n)),
     ...bitcoin.map((r) => ({
-      ...formatReserveEntry(r, BTC.mirrorDecimals, 0n),
+      ...formatReserveEntry(r, BTC.mirrorDecimals, reserved.get(r.network) ?? 0n),
       maxTreasury: r.maxTreasurySats === null ? null : ethers.formatUnits(r.maxTreasurySats / SATOSHIS_PER_MIRROR_UNIT, BTC.mirrorDecimals),
     })),
   ];
