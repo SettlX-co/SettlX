@@ -111,6 +111,7 @@ describe('fiatTick', () => {
     const payouts: FiatPayoutDeps = {
       repo: {
         openSecurexDealKeys: async () => keys.filter((k) => !closed.includes(k.id)),
+        latestReleasedSeq: async () => null,
         wireCollectRefs: async () => rows.map((r) => r.collectRef),
         recordWireOrder: async (row) => { rows.push(row); return `o-${rows.length}`; },
         wireCollectRefOwner: async () => null,
@@ -133,7 +134,7 @@ describe('fiatTick', () => {
           collect: async (from, amount) => {
             w.balances.set(from, (w.balances.get(from) ?? 0n) - amount);
             transfers.push({ from, ref: `0xc${transfers.length}:0`, tx: `0xc${transfers.length}`, amount });
-            return 'tx';
+            return `0xc${transfers.length - 1}`;
           },
           collectedFrom: async (from) => transfers.filter((t) => t.from === from).map((t) => ({ ...t, block: 1 })),
         },
@@ -164,6 +165,7 @@ describe('fiatTick', () => {
     const payouts: FiatPayoutDeps = {
       repo: {
         openSecurexDealKeys: async () => keys.filter((k) => !w.closedKeys.includes(k.id)),
+        latestReleasedSeq: async () => null,
         wireCollectRefs: async () => rows.map((r) => r.collectRef),
         recordWireOrder: async (row) => { rows.push(row); return `o-${rows.length}`; },
         wireCollectRefOwner: async () => null,
@@ -186,7 +188,7 @@ describe('fiatTick', () => {
           collect: async (from, amount) => {
             w.balances.set(from, (w.balances.get(from) ?? 0n) - amount);
             transfers.push({ from, ref: `0xr${transfers.length}:0`, tx: `0xr${transfers.length}`, amount });
-            return 'tx';
+            return `0xr${transfers.length - 1}`;
           },
           collectedFrom: async (from) => transfers.filter((t) => t.from === from).map((t) => ({ ...t, block: 1 })),
         },
@@ -252,6 +254,7 @@ describe('fiatTick', () => {
     const payouts: FiatPayoutDeps = {
       repo: {
         openSecurexDealKeys: async () => keys,
+        latestReleasedSeq: async () => null,
         wireCollectRefs: async () => w.orders.map((o) => o.collectRef),
         recordWireOrder: async (row) => {
           const id = `o-${w.orders.length + 1}`;
@@ -274,7 +277,7 @@ describe('fiatTick', () => {
           collect: async (from, amount) => {
             w.balances.set(from, (w.balances.get(from) ?? 0n) - amount);
             transfers.push({ from, ref: `0xd${transfers.length}:0`, tx: `0xd${transfers.length}`, amount });
-            return 'tx';
+            return `0xd${transfers.length - 1}`;
           },
           collectedFrom: async (from) => transfers.filter((t) => t.from === from).map((t) => ({ ...t, block: 1 })),
         },

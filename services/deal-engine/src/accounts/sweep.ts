@@ -96,8 +96,13 @@ export async function accountsTick(
     try {
       // A buyer's return whose loan is not seen on the address yet: not credited, and the address is not closed.
       let loanWaiting = false;
-      const creditReturns = async () => {
+      // The collection this pass just made, when the logs answered are still those of before it: not credited yet, and
+      // the address is not closed, or nothing would ever read it again (rails/public-payouts.ts has the same guard).
+      let unseen = false;
+      const creditReturns = async (made?: string) => {
         const transfers = await collectedFrom(hw, address);
+        unseen = made !== undefined && !transfers.some((t) => t.tx.toLowerCase() === made.toLowerCase());
+        if (unseen) log('a collection from a deal address is not in the logs yet; credited on a later pass, the address kept open', { dealId: k.deal_id, tx: made });
         const paidPublicly = await repo.publicCollectRefsAmong(transfers.map((t) => t.ref));
         for (const t of transfers) {
           if (paidPublicly.has(t.ref)) {
@@ -160,9 +165,9 @@ export async function accountsTick(
         } else if (isBuyer && await repo.hasPendingTopUp(k.deal_id)) {
           // A top-up began since the first look: its money is not ours to collect.
         } else {
-          await collect(hw, address, balance);
+          const made = await collect(hw, address, balance);
           collected++;
-          await creditReturns();
+          await creditReturns(made);
           balance = await sx.tokenBalance(address);
         }
       }
@@ -170,7 +175,7 @@ export async function accountsTick(
       // Never while a top-up of the deal is pending: a hot-wallet transfer of it may still land on this
       // address, and a closed key is never swept again (repo.openSecurexDealKeys).
       // Nor while a return waits on the deal's loan: a closed key's transfers are never read again.
-      if (over && balance === 0n && !loanWaiting && !(isBuyer && await repo.hasPendingTopUp(k.deal_id))) {
+      if (over && balance === 0n && !loanWaiting && !unseen && !(isBuyer && await repo.hasPendingTopUp(k.deal_id))) {
         await repo.closeDealKey(k.id);
         closed++;
       }

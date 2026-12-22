@@ -75,8 +75,17 @@ async function mbtcClient(sx: Sx, token: string, alert: (msg: string) => void = 
 
 export type { Network };
 
+/** RAILS_EVERY_MS: 15 s unless set, in whole milliseconds, from 1 s to 1 h. Set but wrong throws, and stops the engine. */
+export function railsEveryMs(env: Record<string, string | undefined> = process.env): number {
+  const raw = env.RAILS_EVERY_MS;
+  if (raw === undefined || raw === '') return 15_000;
+  const ms = /^[0-9]{1,9}$/.test(raw) ? Number(raw) : NaN;
+  if (!(ms >= 1_000 && ms <= 3_600_000)) throw new Error(`RAILS_EVERY_MS must be a whole number of milliseconds from 1000 to 3600000, not ${JSON.stringify(raw)}`);
+  return ms;
+}
+
 /** How often the rails look for deposits and run withdrawals. */
-export const RAILS_EVERY_MS = 15_000;
+export const RAILS_EVERY_MS = railsEveryMs();
 
 export function stellarOrigin(rail: StellarRail): string {
   return stellarOriginId(rail.passphrase);

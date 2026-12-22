@@ -533,6 +533,49 @@ describe('bitcoinWithdrawalDeps', () => {
   });
 });
 
+describe('a treasury too short to pay a burned payout', () => {
+  function run(t: ReturnType<typeof setup>, w: WithdrawalRow) {
+    const alerts: { m: string; d: any }[] = [];
+    const deps = bitcoinWithdrawalDeps(cfg, {
+      mirrorToken: MBTC, sx: { withToken: () => ({ redeemWithPermit: async () => ({ txHash: '0x' }) }) }, chain: t.deps().chain, store: t.store,
+      rows: { pending: async () => [w], update: async (_id, patch) => { Object.assign(w, patch); } },
+      now: () => t.clock.now, alarms: new Alarms(() => t.clock.now), alert: (m, d) => { alerts.push({ m, d }); },
+    });
+    return { alerts, pass: () => runWithdrawals(deps) };
+  }
+
+  // The end-to-end run's own figures: 0.0011 BTC deposited, swept for 223 sat, and refunded whole.
+  it('is raised, with what is missing, once per interval: no vault refills this rail and nothing else would move the payout', async () => {
+    const t = setup({ utxos: [109_977] });
+    const w = row(DEST.tr, 1_100n, 7n);
+    const r = run(t, w);
+    await r.pass();
+    expect(w.status).toBe('BURNED');
+    expect(r.alerts).toHaveLength(1);
+    expect(r.alerts[0].m).toMatch(/treasury cannot pay a burned payout/);
+    expect(r.alerts[0].d).toEqual({ withdrawalId: w.id, treasury: TREASURY, heldSats: '109977', needSats: '110330', shortSats: '353' });
+    await r.pass();
+    expect(r.alerts).toHaveLength(1);
+    // Sent what it lacks, it pays.
+    t.chain.send({ txid: txidOf('float'), outs: [{ script: TREASURY_SCRIPT, address: TREASURY, value: 1_000 }] });
+    t.chain.mine(N);
+    await r.pass();
+    expect(w.status).toBe('PAID');
+  });
+
+  it('is not raised while a sweep or a change on its way is enough', async () => {
+    const t = setup({ utxos: [50_000] });
+    t.chain.send({ txid: txidOf('sweep'), outs: [{ script: TREASURY_SCRIPT, address: TREASURY, value: 100_000 }] });
+    const w = row(DEST.tr, 1_100n, 7n);
+    const r = run(t, w);
+    await r.pass();
+    expect([w.status, r.alerts]).toEqual(['BURNED', []]);
+    t.chain.mine(N);
+    await r.pass();
+    expect([w.status, r.alerts]).toEqual(['PAID', []]);
+  });
+});
+
 describe('review round 1', () => {
   /** runWithdrawals over Bitcoin deps whose rows take their own patches, as the repository would. */
   function runner(t: ReturnType<typeof setup>, rows: WithdrawalRow[]) {

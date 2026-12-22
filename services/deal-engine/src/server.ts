@@ -50,7 +50,7 @@ import { startRails, availableRails, dealRails, publicPayoutDeps, RAILS_EVERY_MS
 import { BitcoinAdapter } from './rails/bitcoin/adapter';
 import { bitcoinMapEntry, bitcoinReserveReport, unavailableBitcoinReserve } from './rails/bitcoin/reserve';
 import { bitcoinPaymentRequest } from './rails/bitcoin/fees';
-import { payoutTooSmall, refundsTooSmall } from './rails/bitcoin/minimum';
+import { acceptTooSmall, partDepositTooSmall, refundsTooSmall, type payoutTooSmall } from './rails/bitcoin/minimum';
 import { reservesView } from './rails/reserves/view';
 import { bitcoinPaymentStore, bitcoinSweepStore } from './rails/bitcoin/store';
 import { bitcoinDepositFacts, bitcoinDepositView, bitcoinPaymentsOf, bitcoinSweepsOf, bitcoinUnconfirmedOf, bitcoinUncreditedOf, type BitcoinDepositView } from './rails/bitcoin/views';
@@ -2694,11 +2694,8 @@ app.post('/v1/deals/:id/accept', { preHandler: requireAuth }, async (req, reply)
     if (isBtcDeal(deal)) {
       const minimum = bitcoinMinimumsOn(deal.chain);
       const sellerWallet = accepted.stamp.sellerPayoutWallet;
-      const { tranche, refund } = await smallestAmounts(deal);
-      if (await refuseTooSmall(reply, payoutTooSmall(tranche, 'TRANCHE', () => minimum(sellerWallet)))) return;
-      // A refund once all but one milestone is released: the buyer's wallet may be of a type that takes more.
-      const buyerWallet = deal.buyerRefundWallet;
-      if (buyerWallet && await refuseTooSmall(reply, payoutTooSmall(refund, 'REFUND', () => minimum(buyerWallet)))) return;
+      // The tranches, then all it can owe the buyer: the miner fee may have risen since the deal was created.
+      if (await refuseTooSmall(reply, acceptTooSmall(deal as any, await smallestAmounts(deal), sellerWallet, minimum))) return;
     }
   }
   // On SecureX, accepting IS the seller's signature on activation: the
@@ -5735,8 +5732,11 @@ app.post('/v1/deals/:id/securex/deposits', { preHandler: requireAuth }, async (r
   }
   if (want === 0n) return reply.code(409).send({ error: 'the deposits already open cover what the deal needs; pay those' });
   // A part of a BTC deal's funding must itself be payable back: were the deal cancelled then, it is what the buyer is owed.
-  if (isBtcDeal(deal) && deal.buyerRefundWallet && pos.balance + want < pos.toFund
-    && await refuseTooSmall(reply, payoutTooSmall(pos.balance + want, 'DEPOSIT', () => bitcoinMinimumsOn(network)(deal.buyerRefundWallet)))) return;
+  if (isBtcDeal(deal) && deal.buyerRefundWallet) {
+    const minimum = bitcoinMinimumsOn(network);
+    const part = { balance: pos.balance, onItsWay, want, toFund: pos.toFund };
+    if (await refuseTooSmall(reply, partDepositTooSmall(part, () => minimum(deal.buyerRefundWallet)))) return;
+  }
 
   // The escrow's fee in the token's units and the rounding down to mirror units are counted (fees.ts), or the
   // rail's own quote where it gives one (Bitcoin: rails/rail.ts depositQuote).

@@ -8,6 +8,8 @@ const collected: Array<{ from: string; amount: bigint }> = [];
 const credits: Array<{ userId: string; kind: string; ref: string }> = [];
 const transfers = new Map<string, Array<{ ref: string; tx: string; amount: bigint }>>();
 const balances = new Map<string, bigint>();
+/** The logs answered are those of before the collection just made. */
+const logsBehind = { on: false };
 
 jest.mock('../securex.service', () => ({
   securex: () => ({
@@ -27,7 +29,7 @@ jest.mock('./hot-wallet', () => ({
     transfers.set(from, [...(transfers.get(from) ?? []), { ref: `0xc:${collected.length}`, tx: '0xc', amount }]);
     return '0xc';
   },
-  collectedFrom: async (_hw: unknown, from: string) => transfers.get(from) ?? [],
+  collectedFrom: async (_hw: unknown, from: string) => (logsBehind.on ? [] : transfers.get(from) ?? []),
 }));
 jest.mock('./ledger', () => ({
   credit: async (e: { userId: string; kind: string; ref: string }) => { credits.push(e); return true; },
@@ -98,6 +100,21 @@ describe('accountsTick', () => {
     await accountsTick(repo([key('sec', 'SECURE', '0xSecureSeller'), key('pub', 'PUBLIC', '0xPublicSeller')]), 6, () => {});
     expect(collected).toEqual([{ from: '0xSecureSeller', amount: 500n }]);
     expect(credits.map((c) => [c.userId, c.kind])).toEqual([['u-seller', 'DEAL_RETURN']]);
+  });
+
+  it('keeps an address open while the collection it just made is not in the logs yet, and credits it on the next pass', async () => {
+    balances.set('0xSecureSeller', 500n);
+    const closed: string[] = [];
+    const r = repo([{ ...key('sec', 'SECURE', '0xSecureSeller'), state: 'CANCELLED' }]);
+    r.closeDealKey = async (id: string) => { closed.push(id); };
+    logsBehind.on = true;
+    try { await accountsTick(r, 6, () => {}); } finally { logsBehind.on = false; }
+    expect(collected).toEqual([{ from: '0xSecureSeller', amount: 500n }]);
+    expect([credits, closed]).toEqual([[], []]);
+    await accountsTick(r, 6, () => {});
+    expect(credits.map((c) => [c.userId, c.kind])).toEqual([['u-seller', 'DEAL_RETURN']]);
+    expect(collected).toHaveLength(1);
+    expect(closed).toEqual(['k-sec-u-seller']);
   });
 
   // The money on the address is the top-up's: collected, the top-up could not

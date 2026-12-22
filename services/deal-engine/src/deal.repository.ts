@@ -4651,6 +4651,13 @@ export class DealRepository {
     return (rows as unknown as unknown[]).length > 0;
   }
 
+  /** The latest milestone of a deal recorded as released, now; null when none is. */
+  async latestReleasedSeq(dealId: string): Promise<number | null> {
+    const [r] = await db.select({ seq: sql<number | null>`max(${schema.milestones.seq})` }).from(schema.milestones)
+      .where(and(eq(schema.milestones.dealId, dealId), sql`${schema.milestones.releasedAt} IS NOT NULL`));
+    return r?.seq ?? null;
+  }
+
   /** The collect references a deal's public payouts carry. */
   async publicCollectRefs(dealId: string): Promise<string[]> {
     const rows = await db.select({ ref: schema.securexWithdrawals.collectRef }).from(schema.securexWithdrawals)

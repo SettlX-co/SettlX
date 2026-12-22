@@ -101,6 +101,7 @@ function world(over: Partial<PublicDealKey> = {}, extra: PublicDealKey[] = []) {
   const deps: PublicPayoutDeps = {
     repo: {
       openSecurexDealKeys: async () => keys.filter((k) => !closed.includes(k.id)).map((k) => ({ ...k, released_seq: k.released_seq ?? state.released })),
+      latestReleasedSeq: async (d) => keys.find((k) => k.deal_id === d)?.released_seq ?? state.released,
       publicCollectRefs: async (d) => rows.filter((r) => r.dealId === d).map((r) => r.collectRef),
       recordPublicPayout: async (r) => {
         if (rows.some((x) => x.collectRef === r.collectRef)) return false;

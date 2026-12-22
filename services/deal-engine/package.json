@@ -41,7 +41,8 @@
     "custody:sign": "tsx src/rails/reserves/manual-sign.ts",
     "custody:sign:host": "dotenv -e .env -- tsx src/rails/reserves/host-sign.ts",
     "fiat:token": "dotenv -e .env -- tsx src/fiat/deploy-token.ts",
-    "btc:token": "dotenv -e .env -- tsx src/rails/bitcoin/deploy-mirror.ts"
+    "btc:token": "dotenv -e .env -- tsx src/rails/bitcoin/deploy-mirror.ts",
+    "e2e:bitcoin": "tsx src/rails/e2e-bitcoin.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.115.0",

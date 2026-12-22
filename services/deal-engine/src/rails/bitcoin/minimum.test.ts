@@ -3,7 +3,7 @@ import { pubECDSA } from '@scure/btc-signer/utils.js';
 import { withdrawNet } from '../fees';
 import { formatUnits, parseUnits } from 'ethers';
 import { amountsOf } from '../../securex/actions';
-import { bitcoinMinimumPayout, payoutTooSmall, refundsTooSmall } from './minimum';
+import { acceptTooSmall, bitcoinMinimumPayout, partDepositTooSmall, payoutTooSmall, refundsTooSmall } from './minimum';
 
 const NET = 'bitcoin-testnet';
 const key = (n: number) => new Uint8Array(32).fill(n);
@@ -83,5 +83,63 @@ describe('refundsTooSmall: what a BTC deal can owe its buyer', () => {
 
   it('cannot tell with no quote: 503', async () => {
     expect(await refundsTooSmall({ totalAmount: '1', feeBps: 100 }, async () => { throw new Error('no estimate'); })).toMatchObject({ status: 503, code: 'RAIL_UNAVAILABLE' });
+  });
+});
+
+describe('acceptTooSmall: what is asked again when the seller accepts', () => {
+  const deal = { totalAmount: '0.001', feeBps: 100, buyerRefundWallet: WPKH }; // a fund of 100 units, 10 of fee, 90 back
+  const smallest = { tranche: 300n, refund: 390n };
+  const at = (minerFee: bigint, over: Partial<typeof deal> = {}) =>
+    acceptTooSmall({ ...deal, ...over }, smallest, TR, async (a) => bitcoinMinimumPayout(NET, a, minerFee));
+
+  it('accepts while everything is payable, a fund the fee takes whole included', async () => {
+    expect(await at(12n)).toBeNull();
+    expect(await at(200n, { feeBps: 1000 })).toBeNull();
+  });
+
+  it('refuses when the miner fee rose over what is left of the guaranty fund, with the code and figures of the creation', async () => {
+    const r = await at(200n); // the tranche and the refund still pass
+    expect(r).toMatchObject({ status: 409, code: 'BTC_AMOUNT_TOO_SMALL' });
+    expect(r).toEqual(await refundsTooSmall(deal, async () => bitcoinMinimumPayout(NET, WPKH, 200n)));
+    expect(r!.error).toMatch(/^the guaranty fund of this deal/);
+  });
+
+  it('still refuses the smallest tranche, then the smallest refund, first', async () => {
+    expect((await at(300n))!.error).toMatch(/^the smallest payment of this deal/);
+    const r = await acceptTooSmall(deal, { tranche: 1000n, refund: 100n }, TR, async (a) => bitcoinMinimumPayout(NET, a, 200n));
+    expect(r!.error).toMatch(/^the smallest refund of this deal/);
+  });
+
+  it('cannot tell with no quote: 503', async () => {
+    expect(await acceptTooSmall(deal, smallest, TR, async () => { throw new Error('no estimate'); })).toMatchObject({ status: 503, code: 'RAIL_UNAVAILABLE' });
+  });
+});
+
+describe('partDepositTooSmall: a deposit that does not complete the funding', () => {
+  const least = async () => bitcoinMinimumPayout(NET, WPKH, 12n); // 15 units
+  const at = (p: { balance?: bigint; onItsWay?: bigint; want: bigint }) => partDepositTooSmall({ balance: 0n, onItsWay: 0n, toFund: 1000n, ...p }, least);
+
+  it('refuses one that could not be paid back, counting what is credited', async () => {
+    const r = await at({ want: 5n });
+    expect(r).toMatchObject({ status: 409, code: 'BTC_AMOUNT_TOO_SMALL' });
+    expect(r!.error).not.toMatch(/already open/);
+    expect(await at({ balance: 10n, want: 5n })).toBeNull();
+    expect(await at({ balance: 995n, want: 5n })).toBeNull();
+  });
+
+  it('with others on their way it is refused all the same, and says it clears once they are credited', async () => {
+    const r = await at({ want: 5n, onItsWay: 10n });
+    expect(r).toMatchObject({ status: 409, code: 'BTC_AMOUNT_TOO_SMALL' });
+    expect(r!.error).toMatch(/Deposits already open bring 0\.00001 BTC more and are not credited yet: this amount can be brought once they are$/);
+  });
+
+  it('does not promise what they would not be enough for', async () => {
+    expect((await at({ want: 5n, onItsWay: 9n }))!.error).not.toMatch(/already open/);
+  });
+
+  it('cannot tell with no quote: 503; and asks for none when the deposit completes the funding', async () => {
+    const none = async () => { throw new Error('no estimate'); };
+    expect(await partDepositTooSmall({ balance: 0n, onItsWay: 10n, want: 5n, toFund: 1000n }, none)).toMatchObject({ status: 503 });
+    expect(await partDepositTooSmall({ balance: 0n, onItsWay: 0n, want: 1000n, toFund: 1000n }, none)).toBeNull();
   });
 });
