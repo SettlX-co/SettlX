@@ -173,6 +173,8 @@ export interface FiatPayoutDeps {
     openSecurexDealKeys(): Promise<FiatDealKey[]>;
     /** The collect references this deal's wire orders already carry. */
     wireCollectRefs(dealId: string): Promise<string[]>;
+    /** The latest milestone recorded as released, read when an order is recorded (rails/public-payouts.ts). */
+    latestReleasedSeq(dealId: string): Promise<number | null>;
     /** Insert, unless an order with the same collect reference exists; the new order's id, or null. */
     recordWireOrder(row: WireOrderRow): Promise<string | null>;
     /** The deal whose wire order holds this collect reference, if any. */
@@ -304,7 +306,7 @@ export async function fiatPayoutsTick(deps: FiatPayoutDeps): Promise<{ queued: n
             dealId, bankId: head.bank_id, currency, party: p.party, userId: p.key.subject_id, bankAccountId,
             purpose: p.party === 'SELLER' ? 'PAYOUT' : 'REFUND',
             reason: p.party === 'BUYER' ? refundReason(onChain, head.state) : null,
-            milestoneSeq: p.party === 'SELLER' ? head.released_seq ?? null : null,
+            milestoneSeq: p.party === 'SELLER' ? await repo.latestReleasedSeq(dealId) : null,
             gross: a.gross.toString(), fee: a.fee.toString(), net: a.net.toString(),
             status: dust ? 'SENT' : problem ? 'HELD' : 'QUEUED', heldReason: problem ? 'ACCOUNT' : null,
             attempt: dust ? 1 : 0, sentBy: dust ? SYSTEM_SENT : null,

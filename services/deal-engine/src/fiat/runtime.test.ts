@@ -111,6 +111,7 @@ describe('fiatTick', () => {
     const payouts: FiatPayoutDeps = {
       repo: {
         openSecurexDealKeys: async () => keys.filter((k) => !closed.includes(k.id)),
+        latestReleasedSeq: async () => null,
         wireCollectRefs: async () => rows.map((r) => r.collectRef),
         recordWireOrder: async (row) => { rows.push(row); return `o-${rows.length}`; },
         wireCollectRefOwner: async () => null,
@@ -164,6 +165,7 @@ describe('fiatTick', () => {
     const payouts: FiatPayoutDeps = {
       repo: {
         openSecurexDealKeys: async () => keys.filter((k) => !w.closedKeys.includes(k.id)),
+        latestReleasedSeq: async () => null,
         wireCollectRefs: async () => rows.map((r) => r.collectRef),
         recordWireOrder: async (row) => { rows.push(row); return `o-${rows.length}`; },
         wireCollectRefOwner: async () => null,
@@ -252,6 +254,7 @@ describe('fiatTick', () => {
     const payouts: FiatPayoutDeps = {
       repo: {
         openSecurexDealKeys: async () => keys,
+        latestReleasedSeq: async () => null,
         wireCollectRefs: async () => w.orders.map((o) => o.collectRef),
         recordWireOrder: async (row) => {
           const id = `o-${w.orders.length + 1}`;

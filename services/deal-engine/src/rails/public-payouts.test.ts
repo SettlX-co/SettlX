@@ -113,6 +113,7 @@ function world(keys: PublicDealKey[], balances: Record<string, bigint>, escrowSt
   const deps: PublicPayoutDeps = {
     repo: {
       openSecurexDealKeys: async () => keys.filter((k) => !closed.includes(k.id)),
+      latestReleasedSeq: async (dealId) => keys.find((k) => k.deal_id === dealId)?.released_seq ?? null,
       publicCollectRefs: async (dealId) => rows.filter((r) => r.dealId === dealId).map((r) => r.collectRef),
       recordPublicPayout: async (row) => {
         if (rows.some((r) => r.collectRef === row.collectRef)) return false;
@@ -184,6 +185,15 @@ describe('publicPayoutsTick', () => {
     expect(await publicPayoutsTick(w.deps)).toEqual({ queued: 1 });
     expect(w.calls).toEqual([]);
     expect(w.rows.map((r) => [r.collectRef, r.gross])).toEqual([['0xold:3', '500']]);
+  });
+
+  // The end-to-end run: the escrow had released milestone 1 when the balance was read, and the database when the deals were
+  // listed had not; the payout said no milestone, and a second one would have said the first.
+  it('names the milestone released by the time it records the payout, not by the time the pass began', async () => {
+    const w = world([key({ released_seq: 1 }), buyerKey({ released_seq: 1 })], { '0xSellerAddr': 1_000_000n });
+    w.deps.repo.latestReleasedSeq = async () => 2;
+    await publicPayoutsTick(w.deps);
+    expect(w.rows.map((r) => [r.party, r.milestoneSeq])).toEqual([['SELLER', 2]]);
   });
 
   // The end-to-end run on a chain that mines at once: the logs read just after the collection were those read just before

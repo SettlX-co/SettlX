@@ -205,6 +205,8 @@ export interface PayoutChain { tokenBalance(address: string): Promise<bigint>; r
 export interface PublicPayoutDeps {
   repo: {
     openSecurexDealKeys(): Promise<PublicDealKey[]>;
+    /** The latest milestone recorded as released, read when a payout is recorded: a release can land after the pass listed the deals. */
+    latestReleasedSeq(dealId: string): Promise<number | null>;
     /** The collect references this deal's payout rows already carry. */
     publicCollectRefs(dealId: string): Promise<string[]>;
     /** Insert, unless a row with the same collect reference exists; true when inserted. */
@@ -445,7 +447,7 @@ export async function publicPayoutsTick(deps: PublicPayoutDeps): Promise<{ queue
             redemptionRef: ref.redemptionRef, payoutNonce: ref.payoutNonce,
             permitDeadline: String(Math.floor(now() / 1000) + NO_PERMIT_DAYS * 86_400), permitSignature: '0x', intentSignature: '',
             purpose: p.party === 'SELLER' ? 'PUBLIC_PAYOUT' : 'PUBLIC_REFUND',
-            milestoneSeq: p.party === 'SELLER' ? head.released_seq ?? null : null,
+            milestoneSeq: p.party === 'SELLER' ? await repo.latestReleasedSeq(dealId) : null,
             reason: p.party === 'BUYER' ? refundReason(onChain, head.state) : null,
             collectRef: t.ref,
           });

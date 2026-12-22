@@ -107,7 +107,7 @@ describe('several BTC balances waiting in one pass', () => {
     const rows: any[] = [];
     const made: any[] = [];
     const db = {
-      openSecurexDealKeys: async () => keys, publicCollectRefs: async () => [], dealReturnRefsAmong: async () => new Set(), collectRefOwner: async () => null,
+      openSecurexDealKeys: async () => keys, publicCollectRefs: async () => [], latestReleasedSeq: async () => 1, dealReturnRefsAmong: async () => new Set(), collectRefOwner: async () => null,
       recordPublicPayout: async (r: any) => { rows.push(r); return true; }, recordAudit: async () => undefined, bitcoinMoneyMoving: async () => ({ payouts: 0, deposits: 0 }),
     } as unknown as DealRepository;
     const usd = (token: string): any => ({ ...client(token), tokenBalance: async () => 40_000n, withToken: (t: string) => usd(t) });
