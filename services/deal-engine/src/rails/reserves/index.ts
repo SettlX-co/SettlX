@@ -152,7 +152,8 @@ export const PASS_LOCK_NAMESPACE = 'rails-reserves:';
 
 /**
  * Run `fn` holding the Postgres session advisory lock of `network`'s reserve
- * pass, or not at all: `{ ran: false }` when another pass holds it. Two
+ * pass (or another pass's, under its own `namespace`: the Bitcoin deposit
+ * pass), or not at all: `{ ran: false }` when another pass holds it. Two
  * passes at once (the background tick and the rotate endpoint, or two
  * processes) would each read the same moves before either records its own,
  * and plan every drain, refill and new vault twice (audit DE:M-3).
@@ -164,8 +165,10 @@ export const PASS_LOCK_NAMESPACE = 'rails-reserves:';
  * with it, and a live one is closed by postgres-js within its max_lifetime
  * (30 to 60 minutes), which releases them.
  */
-export async function withPassLock<T>(sql: PassLockSql, network: string, fn: () => Promise<T>): Promise<{ ran: true; value: T } | { ran: false }> {
-  const key = `${PASS_LOCK_NAMESPACE}${network}`;
+export async function withPassLock<T>(
+  sql: PassLockSql, network: string, fn: () => Promise<T>, namespace: string = PASS_LOCK_NAMESPACE,
+): Promise<{ ran: true; value: T } | { ran: false }> {
+  const key = `${namespace}${network}`;
   const conn = await sql.reserve();
   let held = false;
   try {

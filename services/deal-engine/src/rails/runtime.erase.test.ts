@@ -200,3 +200,25 @@ describe('erasing a back-to-back pair (eraseTick)', () => {
     expect(calls).toEqual(['cancel purchase of s8 by system', 'audit null B2B_UNLINKED s8->p-of-s8']);
   });
 });
+
+describe('a closed deal in BTC, were one ever a candidate', () => {
+  it('waits, and is never taken for empty from its USD balance', async () => {
+    const read: string[] = [];
+    const w = pair();
+    const deals = [
+      { id: 'b1', state: 'COMPLETED', updatedAt: LONG_AGO, privacy: 'SECURE', rail: 'CRYPTO', currency: 'BTC', chain: 'bitcoin-regtest' },
+      { id: 'u1', state: 'COMPLETED', updatedAt: LONG_AGO, privacy: 'SECURE', rail: 'CRYPTO', currency: null, chain: null },
+    ];
+    const repo = Object.assign(w.repo, {
+      closedUnerasedSecurexDeals: async () => deals, closedUnerasedPurchaseDeals: async () => [], partySignatures: async () => ({}),
+    }) as DealRepository;
+    const chain = { ...sx, readDeal: async () => ({ state: 'Settled', buyer: '0xb', seller: '0xs' }), tokenBalance: async (a: string) => { read.push(a); return 0n; } };
+    const said: string[] = [];
+    await eraseTick(repo, chain, (m, x) => { said.push(`${m} ${x ?? ''}`); });
+    expect(calls).toEqual([]);
+    // The USD deal's two addresses, and none for the BTC one.
+    expect(read).toEqual(['0xb', '0xs']);
+    expect(said.find((s) => s.startsWith('deal b1'))).toMatch(/erase failed, will retry.*BTC deal/);
+    expect(said.find((s) => s.startsWith('deal u1'))).toMatch(/waiting for a party's attestation/);
+  });
+});

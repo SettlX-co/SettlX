@@ -76,6 +76,13 @@ export type StepUpOperation =
   /** Giving a stuck payout back to the account it came from (operators). */
   | { op: 'withdrawal-return'; withdrawalId: string }
   /**
+   * SettlX giving up a Bitcoin sweep, or a withdrawal's payment (unsigned, or proven never to confirm): the coins it held
+   * may be spent again, and the withdrawal paid again. Bound to the sweep or the withdrawal, and to which of the two.
+   */
+  | { op: 'bitcoin-sweep-abandon'; sweepId: string }
+  | { op: 'bitcoin-payment-abandon-unsigned'; redemptionRef: string }
+  | { op: 'bitcoin-payment-abandon-conflicted'; redemptionRef: string }
+  /**
    * A bank's operator confirming a wire that landed for a public fiat deal:
    * it issues mirror tokens, so it is bound to the expected wire, the bank's
    * reference and the amount the operator typed.
@@ -158,6 +165,11 @@ export function parseStepUpOperation(raw: any): StepUpOperation | null {
       return raw.network ? { op: 'reserves-rotate', network: String(raw.network) } : null;
     case 'withdrawal-return':
       return raw.withdrawalId ? { op: 'withdrawal-return', withdrawalId: String(raw.withdrawalId) } : null;
+    case 'bitcoin-sweep-abandon':
+      return raw.sweepId ? { op: 'bitcoin-sweep-abandon', sweepId: String(raw.sweepId) } : null;
+    case 'bitcoin-payment-abandon-unsigned':
+    case 'bitcoin-payment-abandon-conflicted':
+      return raw.redemptionRef ? { op: raw.op, redemptionRef: String(raw.redemptionRef) } : null;
     case 'account-withdraw':
       return raw.userId && raw.legs ? { op: 'account-withdraw', userId: String(raw.userId), legs: String(raw.legs) } : null;
     case 'compliance-read':

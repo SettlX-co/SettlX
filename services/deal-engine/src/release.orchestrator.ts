@@ -7,7 +7,9 @@ import {
   Networks,
   BASE_FEE,
 } from '@stellar/stellar-sdk';
-import { fundingBlocked, publicOffSecurex } from './modes-guards';
+import { ethers } from 'ethers';
+import { BTC } from '@settlx/shared';
+import { fundingBlocked, isBtcDeal, publicOffSecurex } from './modes-guards';
 import {
   deployEscrowInstance,
   mintToContract,
@@ -40,6 +42,7 @@ import { secretOrUndefined } from './secrets';
 import { activeChain, chainOf } from './chain-wallets';
 import { securexSettlement, dealToken } from './securex/runtime';
 import { securex } from './securex.service';
+import { runningBtcMirror } from './rails/rail-of';
 
 function settlxKey(): Keypair {
   return Keypair.fromSecret(reqEnv('SETTLX_SECRET'));
@@ -885,8 +888,9 @@ export class ReleaseOrchestrator {
     const { items: activeDeals } = await this.repo.list({ state: 'ACTIVE', limit: 1000 });
     // The balance below is the escrow's in the USDC mirror: the deals counted
     // are those funded in it. A fiat deal's escrow is in its currency's token
-    // (fiat/banks.ts dealTokenOf), which the bank desk's backing check covers.
-    const withEscrow = activeDeals.filter((d) => d.escrowContractId && d.rail !== 'FIAT');
+    // (fiat/banks.ts dealTokenOf), which the bank desk's backing check covers; a
+    // BTC deal's is in mBTC, which is never counted as dollars: it is told apart (btcEscrowOverview).
+    const withEscrow = activeDeals.filter((d) => d.escrowContractId && d.rail !== 'FIAT' && !isBtcDeal(d));
 
     const cfg = securex();
     if (!cfg) throw new Error('CHAIN=securex but SecureX is not configured');
@@ -900,10 +904,24 @@ export class ReleaseOrchestrator {
       // zero because there is none -- not because none was found.
       escrowTvl: { USDC: asUnits, EURC: '0.0000000' },
       activeDealCount: withEscrow.length,
+      ...(await this.btcEscrowOverview(cfg, activeDeals.filter((d) => d.escrowContractId && isBtcDeal(d)).length)),
       feeAccount: { USDC: '0', EURC: '0' },
       feeAccountUnavailable:
         'fees are taken on the origin chain, into a FeeVault per chain; the private chain cannot see them',
     };
+  }
+
+  /**
+   * What the escrow holds in mBTC, and the active deals it is for, in `btc`: apart from the dollars, never added to them.
+   * Absent with no Bitcoin rail and no BTC deal; `escrowTvl` null when it cannot be read (the rail off, the token not
+   * answering), which never takes the USD figure with it.
+   */
+  private async btcEscrowOverview(cfg: NonNullable<ReturnType<typeof securex>>, activeDealCount: number)
+    : Promise<{ btc?: { escrowTvl: string | null; activeDealCount: number } }> {
+    const mirror = runningBtcMirror();
+    if (!mirror && !activeDealCount) return {};
+    const held = mirror ? await cfg.sx.withToken(mirror).tokenBalance(cfg.escrow).catch(() => null) : null;
+    return { btc: { escrowTvl: held === null ? null : ethers.formatUnits(held, BTC.mirrorDecimals), activeDealCount } };
   }
 
   /** Cached view of {@link treasuryOverviewLive} — see `treasuryCache` for why. */

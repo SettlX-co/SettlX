@@ -10,7 +10,7 @@ import { Modal } from './components/Modal';
 import { PageHeader } from './components/PageHeader';
 import { CreateDealModal } from './components/CreateDealModal';
 import { SelectModal } from './components/SelectModal';
-import { fmtMoney } from './format';
+import { fmtAmount } from './format';
 import { useOnboarding } from './useOnboarding';
 import { usePolling } from './usePolling';
 import { FirstSteps, type FirstStepsScreen } from './FirstSteps';
@@ -401,7 +401,7 @@ export function Deals({ onOpen, onVerify, onGo }: {
 
                 <div className="flex items-end justify-between gap-2 mt-auto">
                   <div>
-                    <div className="text-xl font-bold text-cream">{fmtMoney(d.totalAmount)} <span className="text-sm font-normal text-cream-dim">{d.fundingCurrency}</span></div>
+                    <div className="text-xl font-bold text-cream">{fmtAmount(d.totalAmount, d.fundingCurrency)} <span className="text-sm font-normal text-cream-dim">{d.fundingCurrency}</span></div>
                     <div className="text-cream-dim/70 text-xs">{d.fundingCurrency}→{d.payoutCurrency}</div>
                   </div>
                   {hint && (

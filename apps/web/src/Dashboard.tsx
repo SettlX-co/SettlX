@@ -1,13 +1,14 @@
 import { useEffect, useState } from 'react';
 import type { ComponentType, ReactNode } from 'react';
 import { api } from './api';
-import { fmtMoney } from './format';
+import { fmtAmount, fmtMoney } from './format';
+import { addBtc, isPositive } from './btc';
 import { useTranslation } from 'react-i18next';
 import { dealStateTone, dealStateLabel, TONE_BAR_CLASS } from './components/StatusPill';
 import { TileSkeleton, Skeleton } from './components/Loading';
 import {
   TrendingUp, Users, AlertTriangle, Landmark, RefreshCw, Wand2, X,
-  Layers, Clock, CheckCircle2, Star, Wallet,
+  Layers, Clock, CheckCircle2, Star, Wallet, Bitcoin,
 } from 'lucide-react';
 import { PageHeader } from './components/PageHeader';
 import { useSession } from './session';
@@ -72,7 +73,7 @@ function SectionHeader({ icon: Icon, children }: { icon: Icon; children: ReactNo
 // secondary label — gluing both into one gold string reads as one long
 // bright block instead of "a number, with its unit".
 function Money({ amount, ccy }: { amount: string; ccy: string }) {
-  return <>{fmtMoney(amount)} <span className="text-base text-cream-dim/60 font-normal">{ccy}</span></>;
+  return <>{fmtAmount(amount, ccy)} <span className="text-base text-cream-dim/60 font-normal">{ccy}</span></>;
 }
 
 function fmtDuration(secs: number | null, t: (k: string, o?: any) => string): string {
@@ -110,6 +111,12 @@ export function Dashboard({ onNavigate }: { onNavigate?: (view: NavTarget) => vo
   const maxCount = Math.max(1, ...(data?.volume.byState ?? []).map((r) => r.count));
   const totalUsdcVolume = (data?.volume.byState ?? [])
     .reduce((s, r) => s + Number(r.totalAmount || 0), 0);
+  // Never added to the figure above: BTC is no dollar. Shown once there is a deal in it.
+  const btcVolume = addBtc((data?.volume.byState ?? []).map((r) => r.btcTotalAmount ?? '0'));
+  const hasBtcVolume = isPositive(btcVolume);
+  const btcEscrow = data?.treasury.btc;
+  const btcTvl = btcEscrow && (btcEscrow.escrowTvl === null
+    ? <span className="text-base text-cream-dim font-normal">{t('btc.ops.tvlUnread')}</span> : <Money amount={btcEscrow.escrowTvl} ccy="BTC" />);
 
   const acceptRate = data
     ? (() => {
@@ -168,14 +175,16 @@ export function Dashboard({ onNavigate }: { onNavigate?: (view: NavTarget) => vo
       {data && (
         <>
           {/* --- headline numbers, one glance --- */}
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <div className={`grid grid-cols-1 gap-4 ${hasBtcVolume ? 'sm:grid-cols-2' : 'sm:grid-cols-3'}`}>
             <Tile hero icon={Layers} label={t('dashboard.totalDeals')} value={String(totalDeals)}
               onClick={onNavigate ? () => onNavigate('deals') : undefined} />
-            <Tile hero icon={TrendingUp} label={t('dashboard.totalVolume')} value={fmtMoney(String(totalUsdcVolume))} hint={t('dashboard.totalVolumeHint')} />
+            <Tile hero icon={TrendingUp} label={t(hasBtcVolume ? 'btc.ops.otherVolume' : 'dashboard.totalVolume')} value={fmtMoney(String(totalUsdcVolume))} hint={t('dashboard.totalVolumeHint')} />
+            {hasBtcVolume && <Tile hero icon={Bitcoin} label={t('btc.ops.volume')} value={<Money amount={btcVolume} ccy="BTC" />} hint={t('btc.ops.volumeHint')} />}
             <Tile hero icon={Landmark} tone="emerald" label={t('dashboard.escrowTvl')} value={
               <div className="space-y-0.5">
                 <div><Money amount={data.treasury.escrowTvl.USDC} ccy="USDC" /></div>
                 <div><Money amount={data.treasury.escrowTvl.EURC} ccy="EURC" /></div>
+                {btcTvl && <div>{btcTvl}</div>}
               </div>
             } onClick={onNavigate ? () => onNavigate('treasury') : undefined} />
           </div>
@@ -259,6 +268,7 @@ export function Dashboard({ onNavigate }: { onNavigate?: (view: NavTarget) => vo
             <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
               <Tile icon={Landmark} tone="emerald" label={t('treasury.escrowTvlUsdc')} value={<Money amount={data.treasury.escrowTvl.USDC} ccy="USDC" />} />
               <Tile icon={Landmark} tone="emerald" label={t('treasury.escrowTvlEurc')} value={<Money amount={data.treasury.escrowTvl.EURC} ccy="EURC" />} />
+              {btcEscrow && <Tile icon={Bitcoin} tone="emerald" label={t('btc.ops.tvl')} value={btcTvl} hint={t('btc.ops.tvlHint', { count: btcEscrow.activeDealCount })} />}
               <Tile icon={Layers} tone="emerald" label={t('treasury.activeDeals')} value={String(data.treasury.activeDealCount)}
                 onClick={onNavigate ? () => onNavigate('treasury') : undefined} />
               <Tile icon={Wallet} tone="emerald" label={t('treasury.feeAccount')} value={

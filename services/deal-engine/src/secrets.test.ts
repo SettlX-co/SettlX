@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  initSecrets, requireSecret, secretOrUndefined, secretProvider,
+  initSecrets, refetchSecret, requireSecret, secretOrUndefined, secretProvider,
   resolvedSecretNames, __resetSecretsForTest,
 } from './secrets';
 
@@ -33,6 +33,22 @@ describe('the environment provider', () => {
   it('rejects an unrecognised provider rather than silently reading the environment', () => {
     process.env.SECRET_PROVIDER = 'vault';
     expect(() => secretProvider()).toThrow(/must be 'env', 'file' or 'command'/);
+  });
+});
+
+describe('refetchSecret', () => {
+  it('asks the provider again for what it did not give at boot, and keeps the answer', async () => {
+    const at = mkdtempSync(join(tmpdir(), 'settlx-refetch-'));
+    try {
+      process.env.SECRET_PROVIDER = 'file';
+      process.env.SECRET_DIR = at;
+      expect((await initSecrets(['TEST_SIGNING_KEY'])).missing).toEqual(['TEST_SIGNING_KEY']);
+      expect(await refetchSecret('TEST_SIGNING_KEY')).toBe(false);
+      writeFileSync(join(at, 'TEST_SIGNING_KEY'), 'SABC\n');
+      expect(secretOrUndefined('TEST_SIGNING_KEY')).toBeUndefined();
+      expect(await refetchSecret('TEST_SIGNING_KEY')).toBe(true);
+      expect(secretOrUndefined('TEST_SIGNING_KEY')).toBe('SABC');
+    } finally { rmSync(at, { recursive: true, force: true }); }
   });
 });
 

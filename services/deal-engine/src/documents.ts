@@ -1,5 +1,6 @@
 import PDFDocument from 'pdfkit';
 import { createHash } from 'node:crypto';
+import { insuredSuggestion } from './deal-amount';
 import { countryName, governingLawLabel, governingLawCaution } from './jurisdictions';
 
 export type DocType =
@@ -728,7 +729,7 @@ function renderInsuranceCertificate(doc: PDFKit.PDFDocument, c: DocContext) {
 
   labelValue(doc, fr ? 'Marchandise / description' : 'Goods / description', c.assetDescription ?? '—');
 
-  const suggestedInsured = c.insuredValue ?? (Number(scope.amount.split(' ')[0]) * 1.1).toFixed(2);
+  const suggestedInsured = c.insuredValue ?? insuredSuggestion(scope.amount.split(' ')[0], c.fundingCurrency);
   twoCol(doc,
     [fr ? 'Montant assuré' : 'Insured value', `${suggestedInsured} ${c.fundingCurrency}`],
     [fr ? 'Type de couverture' : 'Coverage type', c.coverageType || (fr ? 'Non précisé' : 'Not specified')]);

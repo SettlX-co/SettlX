@@ -16,6 +16,7 @@
  * Pure, so it is tested without a server; the route and the repository
  * apply it (the repository again, on the locked row).
  */
+import { CurrencyTokenMissingError } from './fiat/banks';
 
 /** The states a deal can be cancelled from: nothing has been funded yet. */
 export const CANCELLABLE_STATES = ['DRAFT', 'PROPOSED', 'ACCEPTED'] as const;
@@ -99,4 +100,22 @@ export function cancelRefusal(f: CancelFacts): CancelRefusal | null {
     };
   }
   return null;
+}
+
+/**
+ * The refund permit a public deal's buyer gives when cancelling (`gate`: true
+ * once given, false when it has answered). While the deal's token cannot be
+ * resolved (its rail is off) no permit can be signed or read: a deal nothing
+ * was paid into (`holdsMoney`) is cancelled without it, so the buyer is not
+ * held to a deal that cannot be funded. Money that arrives later is still
+ * the buyer's, and the permit can be given then. Once something was paid in,
+ * the missing token is the answer.
+ */
+export async function permitBeforeCancel(gate: () => Promise<boolean>, holdsMoney: () => Promise<boolean>): Promise<boolean> {
+  try {
+    return await gate();
+  } catch (e) {
+    if (!(e instanceof CurrencyTokenMissingError) || await holdsMoney()) throw e;
+    return true;
+  }
 }

@@ -1,4 +1,4 @@
-import { supplierWriter, type TxSink } from './writers';
+import { supplierRedemption, supplierWriter, type TxSink } from './writers';
 import type { SupplierPayContext } from './supplier-pay';
 
 function sink() {
@@ -73,5 +73,16 @@ describe("the supplier's money, by channel", () => {
     const k = sink();
     await expect(supplierWriter(SUPPLIER, ENV, k.s)(tx, { ...ROW, releaseTx: null })).rejects.toThrow('release transaction');
     expect(k.credits).toEqual([]);
+  });
+});
+
+describe('supplierRedemption', () => {
+  it("asks the supplier's chain, and never a Bitcoin network: the share is in USD and a payout there burns mBTC", async () => {
+    const asked: string[] = [];
+    const redemption = async (network: string) => { asked.push(network); return { redemptionRef: '0xr', payoutNonce: null }; };
+    const on = (supplierChain: string) => supplierRedemption({ ...SUPPLIER, channel: 'WALLET', supplierChain, supplierWallet: 'w' } as any, ROW, 'ref', redemption);
+    expect(await on('ethereum-sepolia')).toEqual({ redemptionRef: '0xr', payoutNonce: null });
+    for (const n of ['bitcoin', 'bitcoin-testnet', 'bitcoin-regtest']) expect(await on(n)).toBeNull();
+    expect(asked).toEqual(['ethereum-sepolia']);
   });
 });

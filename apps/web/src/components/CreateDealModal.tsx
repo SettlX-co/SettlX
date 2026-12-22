@@ -1,9 +1,12 @@
 import { useEffect, useState } from 'react';
 import { api, COUNTRIES, INCOTERMS } from '../api';
-import type { Currency, Contact, Incoterm, MyProfile, Rail } from '../api';
+import type { Currency, Contact, DealCurrency, Incoterm, MyProfile, Rail } from '../api';
+import { btcAmountProblem, fmtBtc } from '../btc';
+import { BTC_CODE, btcChains, btcCreateFields, btcOffered, pickFundingCurrency } from '../btc-deal';
+import { TestNetworkNotice } from './TestNetworkNotice';
 import { modeRefusal } from '../mode-refusal';
 import type { ModeField, ModeRefusal } from '../mode-refusal';
-import { VerifiedAccountPicker, bankAccountLabel, railsOf, walletFormatOk } from './RailDetails';
+import { VerifiedAccountPicker, bankAccountLabel, railsOf, walletFormatOk, walletProblem } from './RailDetails';
 import { useTranslation } from 'react-i18next';
 import { Modal } from './Modal';
 import { Checkbox } from './Checkbox';
@@ -12,7 +15,7 @@ import { SelectModal } from './SelectModal';
 import { Spinner } from './Loading';
 import { StepperProgress } from './Stepper';
 import { Sparkles, X, CheckCircle2 } from 'lucide-react';
-import { railLabel } from '../rail-names';
+import { isTestNetwork, railLabel } from '../rail-names';
 import { InspectionTermsEditor, inspectionDraftValid } from './InspectionTermsEditor';
 import type { InspectionDraft } from './InspectionTermsEditor';
 import { inspectionRefusal } from '../inspection-refusal';
@@ -51,8 +54,9 @@ type DealForm = {
   sellerId: string;
   assetDescription: string;
   totalAmount: string;
-  fundingCurrency: Currency;
-  payoutCurrency: Currency;
+  /** BTC on both for a deal in BTC (btc-deal.ts pickFundingCurrency). */
+  fundingCurrency: DealCurrency;
+  payoutCurrency: DealCurrency;
   /** Public deals: the rail ('' until chosen), then what that rail needs. A private deal has none of these. */
   rail: Rail | '';
   currency: string;
@@ -102,7 +106,8 @@ export function CreateDealModal({ sellers, buyerEmail, initial, onClose, onCreat
   const [form, setForm] = useState<DealForm>(() => ({
     sellerId: '',
     assetDescription: '',
-    totalAmount: '100.00',
+    // A figure in dollars is no figure in bitcoin: a deal in BTC starts with none.
+    totalAmount: initial?.fundingCurrency === BTC_CODE ? '' : '100.00',
     fundingCurrency: 'EURC',
     payoutCurrency: 'USDC',
     rail: '',
@@ -166,11 +171,16 @@ export function CreateDealModal({ sellers, buyerEmail, initial, onClose, onCreat
   const isPublic = profile?.mode === 'PUBLIC';
   const bothDeal = selectedSeller && profile
     ? railsOf(profile.rails).filter((r) => railsOf(selectedSeller.rails).includes(r)) : [];
+  // A deal in BTC: only where the server runs a Bitcoin rail, on its networks only, and on crypto whatever else is shared.
+  const bitcoinChains = btcChains(profile);
+  const btc = form.fundingCurrency === BTC_CODE;
+  const canBtc = btcOffered({ mode: profile?.mode, rails: profile?.rails, sellerRails: selectedSeller ? selectedSeller.rails ?? null : undefined, chains: bitcoinChains });
+  const btcBlocked = !btc || !profile || canBtc ? '' : t(isPublic && bitcoinChains.length > 0 ? 'btc.create.sellerNoCrypto' : 'btc.create.unavailable');
   // The chains this deployment settles public crypto deals on, Ethereum first,
   // from the server. With none, crypto cannot be offered at all.
-  const chains = profile?.availableChains ?? [];
+  const chains = btc ? bitcoinChains : profile?.availableChains ?? [];
   const cryptoUnavailable = bothDeal.includes('CRYPTO') && chains.length === 0;
-  const sharedRails = bothDeal.filter((r) => r !== 'CRYPTO' || chains.length > 0);
+  const sharedRails = bothDeal.filter((r) => (r === 'CRYPTO' ? chains.length > 0 : !btc));
   // One usable rail is chosen without asking.
   const rail: Rail | '' = sharedRails.length === 1 ? sharedRails[0]
     : sharedRails.includes(form.rail as Rail) ? form.rail : '';
@@ -187,7 +197,7 @@ export function CreateDealModal({ sellers, buyerEmail, initial, onClose, onCreat
   const myAccounts = profile?.bankAccounts ?? [];
   const refundAccount = myAccounts.find((a) => a.id === form.bankAccountId && a.currency === form.currency && !!a.verifiedAt);
   const walletOk = walletFormatOk(chain, form.refundWallet);
-  const railReady = !isPublic
+  const railReady = btc ? canBtc && rail === 'CRYPTO' && !!chain && walletOk : !isPublic
     || (rail === 'FIAT' && !!form.currency && !!refundAccount)
     || (rail === 'CRYPTO' && !!chain && walletOk);
   // Always a string. Returning `string | undefined` forced every call site to
@@ -205,6 +215,8 @@ export function CreateDealModal({ sellers, buyerEmail, initial, onClose, onCreat
   ];
   const productTypeOptions = PRODUCT_TYPES.map((p) => ({ value: p, label: t(`deals.product.${p}`) }));
   const CURRENCY_OPTIONS = [{ value: 'EURC', label: 'EURC' }, { value: 'USDC', label: 'USDC' }];
+  // BTC is listed where it can be chosen, and while it is chosen (a duplicated deal), to say why it cannot be.
+  const FUNDING_OPTIONS = canBtc || btc ? [...CURRENCY_OPTIONS, { value: BTC_CODE, label: t('btc.create.option') }] : CURRENCY_OPTIONS;
   const railOptions = sharedRails.map((r) => ({ value: r, label: t(`modes.rails.${r}`) }));
   const fiatOptions = fiatList.map((c) => ({ value: c, label: c }));
   const chainOptions = chains.map((c) => ({ value: c, label: railLabel(c) }));
@@ -220,7 +232,7 @@ export function CreateDealModal({ sellers, buyerEmail, initial, onClose, onCreat
   const pctSharesOk = milestones.every((m) => m.pct > 0 && m.pct <= 100);
   const milestonesNamed = milestones.every((m) => m.title.trim().length > 0);
   // Every deal settles on SecureX here; a deployment that settles elsewhere is refused by the server (INSPECTION_NEEDS_SECUREX), shown by inspectionRefusal.
-  const inspectionsValid = (customMilestones ? milestones : milestones.slice(0, 1)).every((m) => inspectionDraftValid(m.inspection));
+  const inspectionsValid = btc || (customMilestones ? milestones : milestones.slice(0, 1)).every((m) => inspectionDraftValid(m.inspection));
   const milestonesValid = inspectionsValid && (!customMilestones || (pctOk && pctSharesOk && milestonesNamed));
 
   const setMilestone = (i: number, patch: Partial<MilestoneRow>) =>
@@ -232,7 +244,10 @@ export function CreateDealModal({ sellers, buyerEmail, initial, onClose, onCreat
   // Mirrors the server's totalAmount pattern (digits, optional 2-decimal
   // fraction) plus a > 0 check — a mistyped or negative amount should fail
   // right here with a plain "check the amount" hint, not a raw HTTP 400.
-  const amountValid = /^\d+(\.\d{1,2})?$/.test(form.totalAmount.trim()) && Number(form.totalAmount) > 0;
+  const amountValid = btc ? btcAmountProblem(form.totalAmount) === null
+    : /^\d+(\.\d{1,2})?$/.test(form.totalAmount.trim()) && Number(form.totalAmount) > 0;
+  const amountHint = !btc ? t('deals.amountInvalid')
+    : t(btcAmountProblem(form.totalAmount) === 'DECIMALS' ? 'btc.create.amountDecimals' : 'btc.create.amountInvalid');
   // The goods and where they travel: anti-money-laundering rules require them
   // of every deal, and the server refuses a deal without them.
   const hsValid = /^[0-9]{6}([0-9]{2}){0,2}$/.test(form.hsCode);
@@ -252,9 +267,12 @@ export function CreateDealModal({ sellers, buyerEmail, initial, onClose, onCreat
       setForm((f) => ({
         ...f,
         assetDescription: fields.assetDescription || f.assetDescription,
-        totalAmount: fields.totalAmount || f.totalAmount,
-        fundingCurrency: fields.fundingCurrency || f.fundingCurrency,
-        payoutCurrency: fields.payoutCurrency || f.payoutCurrency,
+        // The assistant reads prices in dollars and euros only: a form in BTC keeps its currency and its amount.
+        ...(f.fundingCurrency === BTC_CODE ? {} : {
+          totalAmount: fields.totalAmount || f.totalAmount,
+          fundingCurrency: fields.fundingCurrency || f.fundingCurrency,
+          payoutCurrency: fields.payoutCurrency || f.payoutCurrency,
+        }),
         timelockWindowSecs: fields.timelockWindowSecs || f.timelockWindowSecs,
         productType: fields.productType || f.productType,
         destinationPort: fields.destinationPort || f.destinationPort,
@@ -282,10 +300,12 @@ export function CreateDealModal({ sellers, buyerEmail, initial, onClose, onCreat
       const deal = await api.createDeal({
         sellerId: form.sellerId,
         assetDescription: form.assetDescription || undefined,
-        totalAmount: form.totalAmount,
-        fundingCurrency: form.fundingCurrency,
-        payoutCurrency: form.payoutCurrency,
-        ...(isPublic ? {
+        totalAmount: btc ? form.totalAmount.trim() : form.totalAmount,
+        ...(btc ? btcCreateFields(chain, form.refundWallet) : {
+          fundingCurrency: form.fundingCurrency as Currency,
+          payoutCurrency: form.payoutCurrency as Currency,
+        }),
+        ...(isPublic && !btc ? {
           rail: rail || undefined,
           ...(rail === 'FIAT' ? { currency: form.currency, buyerBankAccountId: form.bankAccountId } : {}),
           ...(rail === 'CRYPTO' ? { chain, buyerRefundWallet: form.refundWallet.trim() } : {}),
@@ -300,22 +320,22 @@ export function CreateDealModal({ sellers, buyerEmail, initial, onClose, onCreat
       });
       await api.setTerms(deal.id, { timelockWindowSecs: form.timelockWindowSecs });
       const finalMilestones = customMilestones
-        ? milestones.map((m, i) => ({ seq: i + 1, title: m.title.trim(), pct: Math.round(m.pct), inspection: m.inspection }))
-        : [{ seq: 1, title: t('deals.defaultMilestoneTitle'), pct: 100, inspection: milestones[0].inspection }];
+        ? milestones.map((m, i) => ({ seq: i + 1, title: m.title.trim(), pct: Math.round(m.pct), inspection: btc ? null : m.inspection }))
+        : [{ seq: 1, title: t('deals.defaultMilestoneTitle'), pct: 100, inspection: btc ? null : milestones[0].inspection }];
       await api.setMilestones(deal.id, finalMilestones);
       // Auto-submit — the quick path goes straight to the seller instead of
       // sitting as a DRAFT the buyer has to remember to send.
       await api.submitDeal(deal.id);
       onCreated(deal.id);
     } catch (e: any) {
-      const r = modeRefusal(e, t, 'create');
-      if (r) {
+      const r = modeRefusal(e, t, 'create', btc ? chain : null);
+      if (r && r.field !== 'funding') {
         // Every field these rules concern is on the first step: go back to it,
         // with the sentence under the field.
         setRefusal(r);
         setStep(1);
       } else {
-        setErr(inspectionRefusal(e, t) ?? e.message);
+        setErr(r?.text ?? inspectionRefusal(e, t) ?? e.message);
         setErrCode(e?.body?.code ?? null);
       }
     } finally {
@@ -329,7 +349,7 @@ export function CreateDealModal({ sellers, buyerEmail, initial, onClose, onCreat
     : rail === 'FIAT'
       ? [[t('deals.rail'), t('modes.rails.FIAT')], [t('deals.currency'), form.currency],
         [t('deals.refundAccount'), refundAccount ? bankAccountLabel(refundAccount) : t('deals.reviewNotSet')]]
-      : [[t('deals.rail'), t('modes.rails.CRYPTO')], [t('deals.chain'), railLabel(chain)],
+      : [[t('deals.rail'), t('modes.rails.CRYPTO')], [t('deals.chain'), isTestNetwork(chain) ? `${railLabel(chain)} (${t('btc.testNetwork')})` : railLabel(chain)],
         [t('deals.refundWallet'), form.refundWallet.trim()]];
   const refundWindowLabel = TIMELOCK_OPTIONS.find((o) => o.secs === form.timelockWindowSecs);
   const incotermLabel = form.incoterm ? incotermOptions.find((o) => o.value === form.incoterm)?.label : t('deals.incotermNone');
@@ -402,20 +422,32 @@ export function CreateDealModal({ sellers, buyerEmail, initial, onClose, onCreat
                   onChange={(e) => setForm({ ...form, assetDescription: e.target.value })} />
               </Field>
               <Field label={t('deals.amount')}>
-                <input className="field" value={form.totalAmount} onChange={(e) => setForm({ ...form, totalAmount: e.target.value })} />
+                <input className="field" value={form.totalAmount} inputMode={btc ? 'decimal' : undefined} placeholder={btc ? '0.05' : undefined}
+                  onChange={(e) => { if (btc) setRefusal(null); setForm({ ...form, totalAmount: e.target.value }); }} />
                 {form.totalAmount.trim().length > 0 && !amountValid && (
-                  <p className="text-red-600 dark:text-red-400 text-xs mt-1">{t('deals.amountInvalid')}</p>
+                  <p className="text-red-600 dark:text-red-400 text-xs mt-1">{amountHint}</p>
                 )}
+                {refusalAt('amount') && <p className="text-red-600 dark:text-red-400 text-xs mt-1">{refusalAt('amount')}</p>}
+                {btc && form.totalAmount.trim().length === 0 && <p className="text-cream-dim/70 text-xs mt-1">{t('btc.create.amountHint')}</p>}
                 {/* SettlX sets the fee; the buyer does not choose it. Shown so it is no surprise. */}
                 {feeLine && <p className="text-cream-dim/70 text-xs mt-1">{feeLine}</p>}
               </Field>
               <Field label={t('deals.funding')}>
-                <SelectModal value={form.fundingCurrency} options={CURRENCY_OPTIONS} placeholder={t('deals.funding')}
-                  title={t('deals.funding')} onChange={(v) => setForm({ ...form, fundingCurrency: v as Currency })} />
+                <SelectModal value={form.fundingCurrency} options={FUNDING_OPTIONS} placeholder={t('deals.funding')}
+                  title={t('deals.funding')} onChange={(v) => { if (btc) setRefusal(null); setForm(pickFundingCurrency(form, v as DealCurrency)); }} />
+                {btcBlocked && <p className="text-red-600 dark:text-red-400 text-xs mt-1">{btcBlocked}</p>}
+                {btc && refusalAt('currency') && <p className="text-red-600 dark:text-red-400 text-xs mt-1">{refusalAt('currency')}</p>}
               </Field>
               <Field label={t('deals.payout')}>
-                <SelectModal value={form.payoutCurrency} options={CURRENCY_OPTIONS} placeholder={t('deals.payout')}
-                  title={t('deals.payout')} onChange={(v) => setForm({ ...form, payoutCurrency: v as Currency })} />
+                {btc ? (
+                  <>
+                    <input className="field" readOnly disabled value={t('btc.create.option')} />
+                    <p className="text-cream-dim/70 text-xs mt-1">{t('btc.create.both')}</p>
+                  </>
+                ) : (
+                  <SelectModal value={form.payoutCurrency} options={CURRENCY_OPTIONS} placeholder={t('deals.payout')}
+                    title={t('deals.payout')} onChange={(v) => setForm({ ...form, payoutCurrency: v as Currency })} />
+                )}
               </Field>
               <Field label={t('deals.buyerCountry')}>
                 <SelectModal value={form.buyerCountry} options={countryOptions} placeholder={t('deals.selectCountry')}
@@ -446,7 +478,7 @@ export function CreateDealModal({ sellers, buyerEmail, initial, onClose, onCreat
             {profile && !isPublic && (
               <p className="text-cream-dim text-xs">{t('deals.railSecureHint')}</p>
             )}
-            {isPublic && selectedSeller && !selectedSeller.pendingSecure && !sellerWrongMode && (
+            {isPublic && selectedSeller && !selectedSeller.pendingSecure && !sellerWrongMode && !btcBlocked && (
               <div className="panel-flat p-4 space-y-4">
                 <h5 className="label">{t('deals.rail')}</h5>
                 {refusalAt('rail') && !noSharedRail && (
@@ -466,6 +498,11 @@ export function CreateDealModal({ sellers, buyerEmail, initial, onClose, onCreat
                         <SelectModal value={rail} options={railOptions} placeholder={t('deals.pickRail')}
                           title={t('deals.rail')} onChange={(v) => { setRefusal(null); setForm({ ...form, rail: v as Rail }); }} />
                       </Field>
+                    ) : btc ? (
+                      <div className="sm:col-span-2 space-y-3">
+                        <TestNetworkNotice network={chain} />
+                        <p className="text-cream-dim text-xs">{t('btc.create.minerFee')}</p>
+                      </div>
                     ) : (
                       <p className="sm:col-span-2 text-cream-dim text-sm">
                         {t('deals.railOnly', { rail: t(`modes.rails.${sharedRails[0]}`) })}
@@ -508,14 +545,12 @@ export function CreateDealModal({ sellers, buyerEmail, initial, onClose, onCreat
                         <Field label={t('deals.refundWallet')}>
                           <input className="field font-mono" value={form.refundWallet} spellCheck={false} autoComplete="off"
                             onChange={(e) => { setRefusal(null); setForm({ ...form, refundWallet: e.target.value }); }} />
-                          {form.refundWallet.trim().length > 0 && !walletOk && !refusalAt('wallet') && (
-                            <p className="text-red-600 dark:text-red-400 text-xs mt-1">
-                              {t('deals.walletInvalidFor', { chain: railLabel(chain) })}
-                            </p>
+                          {!refusalAt('wallet') && walletProblem(chain, form.refundWallet, t) && (
+                            <p className="text-red-600 dark:text-red-400 text-xs mt-1">{walletProblem(chain, form.refundWallet, t)}</p>
                           )}
                           {refusalAt('wallet')
                             ? <p className="text-red-600 dark:text-red-400 text-xs mt-1">{refusalAt('wallet')}</p>
-                            : <p className="text-cream-dim/60 text-xs mt-1">{t('deals.refundWalletHint')}</p>}
+                            : <p className="text-cream-dim/60 text-xs mt-1">{t(btc ? 'btc.create.refundWalletHint' : 'deals.refundWalletHint')}</p>}
                         </Field>
                       </>
                     )}
@@ -586,14 +621,15 @@ export function CreateDealModal({ sellers, buyerEmail, initial, onClose, onCreat
                       <button onClick={() => removeMilestone(i)} disabled={milestones.length <= 1}
                         className="icon-btn hover:!text-red-400 disabled:opacity-30" aria-label={t('common.remove')}><X size={14} /></button>
                     </div>
-                    <InspectionTermsEditor value={m.inspection} onChange={(inspection) => setMilestone(i, { inspection })} />
+                    {!btc && <InspectionTermsEditor value={m.inspection} onChange={(inspection) => setMilestone(i, { inspection })} />}
                     </div>
                     );
                   })}
                   <button onClick={addMilestone} type="button" className="text-gold hover:text-gold-soft text-sm">{t('deals.addMilestone')}</button>
                 </div>
               )}
-              {!customMilestones && (
+              {btc && <p className="text-cream-dim/70 text-xs mt-3">{t('btc.create.noInspections')}</p>}
+              {!customMilestones && !btc && (
                 <InspectionTermsEditor value={milestones[0].inspection} onChange={(inspection) => setMilestone(0, { inspection })} />
               )}
             </div>
@@ -606,7 +642,7 @@ export function CreateDealModal({ sellers, buyerEmail, initial, onClose, onCreat
               <ReviewRow label={t('deals.productType')} value={t(`deals.product.${form.productType}`)} />
               <ReviewRow label={t('deals.seller')} value={selectedSeller?.name ?? t('deals.reviewNotSet')} />
               <ReviewRow label={t('deals.asset')} value={form.assetDescription || t('deals.reviewNotSet')} />
-              <ReviewRow label={t('deals.amount')} value={`${form.totalAmount} ${form.fundingCurrency}`} />
+              <ReviewRow label={t('deals.amount')} value={btc ? `${fmtBtc(form.totalAmount)} BTC` : `${form.totalAmount} ${form.fundingCurrency}`} />
               {profile?.dealFeeBps != null && <ReviewRow label={t('deals.dealFee')} value={`${profile.dealFeeBps / 100}%`} />}
               <ReviewRow label={t('deals.funding')} value={form.fundingCurrency} />
               <ReviewRow label={t('deals.payout')} value={form.payoutCurrency} />
@@ -626,7 +662,7 @@ export function CreateDealModal({ sellers, buyerEmail, initial, onClose, onCreat
               <ul className="text-sm text-cream space-y-1">
                 {(customMilestones ? milestones : [{ title: t('deals.defaultMilestoneTitle'), pct: 100, inspection: milestones[0].inspection }]).map((m, i) => (
                   <li key={i} className="flex justify-between">
-                    <span className="text-cream-dim">{i + 1}. {m.title || t('deals.reviewNotSet')}{m.inspection ? ` · ${t('inspections.inspected')}` : ''}</span>
+                    <span className="text-cream-dim">{i + 1}. {m.title || t('deals.reviewNotSet')}{m.inspection && !btc ? ` · ${t('inspections.inspected')}` : ''}</span>
                     <span>{m.pct}%</span>
                   </li>
                 ))}

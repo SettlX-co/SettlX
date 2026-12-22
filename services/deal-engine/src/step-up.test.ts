@@ -91,6 +91,21 @@ describe('reconstructing an operation from request input', () => {
   });
 });
 
+describe('giving up a Bitcoin sweep or payment', () => {
+  it('is bound to the sweep, or to the withdrawal and which of the two abandons it is', () => {
+    expect(parseStepUpOperation({ op: 'bitcoin-sweep-abandon', sweepId: 's1', network: 'x' })).toEqual({ op: 'bitcoin-sweep-abandon', sweepId: 's1' });
+    for (const op of ['bitcoin-payment-abandon-unsigned', 'bitcoin-payment-abandon-conflicted'] as const) {
+      expect(parseStepUpOperation({ op, redemptionRef: '0xa', extra: 1 })).toEqual({ op, redemptionRef: '0xa' });
+      expect(parseStepUpOperation({ op })).toBeNull();
+      expect(stepUpAction({ op, redemptionRef: '0xa' })).not.toBe(stepUpAction({ op, redemptionRef: '0xb' }));
+    }
+    expect(parseStepUpOperation({ op: 'bitcoin-sweep-abandon' })).toBeNull();
+    // A ceremony for the harmless one never gives up a signed payment.
+    expect(stepUpAction({ op: 'bitcoin-payment-abandon-unsigned', redemptionRef: '0xa' }))
+      .not.toBe(stepUpAction({ op: 'bitcoin-payment-abandon-conflicted', redemptionRef: '0xa' }));
+  });
+});
+
 describe('the bank desk operations', () => {
   it('reads an arrival bound to its expected wire, bank reference and amount, and drops anything else', () => {
     const op = { op: 'fiat-arrival', expectedId: 'w1', bankRef: 'DLB-1', amount: '500.00' };

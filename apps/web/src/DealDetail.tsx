@@ -7,7 +7,7 @@ import { api, COUNTRIES } from './api';
 import type { Deal, Milestone, DealDocument, Contact, Mission, GeneratedDocument, OfficialDocType, Amendment, MyProfile, DealInspections, B2bSaleView } from './api';
 import { modeRefusal } from './mode-refusal';
 import type { ModeRefusal } from './mode-refusal';
-import { VerifiedAccountPicker, walletFormatOk } from './components/RailDetails';
+import { VerifiedAccountPicker, walletFormatOk, walletProblem } from './components/RailDetails';
 import { useSession } from './session';
 import { useTranslation } from 'react-i18next';
 import {
@@ -51,7 +51,11 @@ import { PurchaseAcceptModal } from './components/PurchaseAcceptModal';
 import { b2bRefusal } from './mode-refusal';
 import { canResignRider } from './b2b-sale-actions';
 import { SelectModal } from './components/SelectModal';
-import { fmtMoney } from './format';
+import { fmtAmount, fmtMoney } from './format';
+import { btcTranches, fmtBtc, isPositive } from './btc';
+import { uncountedTotal } from './btc-funding';
+import { isBtcDeal } from './btc-deal';
+import { TestNetworkNotice } from './components/TestNetworkNotice';
 import { RailsPanel } from './RailsPanel';
 import { PublicDealPanel } from './PublicDealPanel';
 import { PublicFiatPanel } from './PublicFiatPanel';
@@ -243,6 +247,8 @@ export function DealDetail({ id, onBack, onProfile, onOpenDeal }: {
   const [resignErr, setResignErr] = useState('');
   // The buyer calling off a deal that is not funded yet, after a confirmation.
   const [cancelOpen, setCancelOpen] = useState(false);
+  // On a deal in BTC: what of the buyer's bitcoin a cancellation does not give back; null while that is not known.
+  const [uncounted, setUncounted] = useState<string | null>(null);
   const [cancelBusy, setCancelBusy] = useState(false);
   const [cancelErr, setCancelErr] = useState('');
   const [audit, setAudit] = useState<{
@@ -309,7 +315,7 @@ export function DealDetail({ id, onBack, onProfile, onOpenDeal }: {
     } catch (e: any) {
       // A SettlX operator whose co-sign met a stale buyer permit is told it is the buyer's to approve again.
       setLog((l) => [{ label, ok: false, detail: (isOperator && label.startsWith('co-sign finalise') ? stalePermitForOperator(e, t) : null)
-        ?? modeRefusal(e, t, 'accept')?.text ?? loanRefusal(e, t) ?? inspectionRefusal(e, t) ?? securexRefusal(e) ?? e.message }, ...l]);
+        ?? modeRefusal(e, t, 'accept', deal?.chain)?.text ?? loanRefusal(e, t) ?? inspectionRefusal(e, t) ?? securexRefusal(e) ?? e.message }, ...l]);
     } finally {
       setBusy('');
     }
@@ -334,7 +340,7 @@ export function DealDetail({ id, onBack, onProfile, onOpenDeal }: {
       await reload();
     } catch (e: any) {
       setCancelErr(e?.body?.code === 'DEAL_NOT_CANCELLABLE' ? t('dealDetail.cancel.notCancellable')
-        : modeRefusal(e, t, 'accept')?.text ?? inspectionRefusal(e, t) ?? securexRefusal(e) ?? e.message);
+        : modeRefusal(e, t, 'accept', deal?.chain)?.text ?? inspectionRefusal(e, t) ?? securexRefusal(e) ?? e.message);
     } finally {
       setCancelBusy(false);
     }
@@ -396,7 +402,7 @@ export function DealDetail({ id, onBack, onProfile, onOpenDeal }: {
       setAcceptOpen(false);
       await reload();
     } catch (e: any) {
-      const r = modeRefusal(e, t, 'accept');
+      const r = modeRefusal(e, t, 'accept', deal.chain);
       // A linked sale's own refusals (its purchase not accepted yet, the trader's return permit) are back-to-back words.
       if (r) setAcceptRefusal(r);
       else if (e instanceof RiderMismatchError) setAcceptErr(t('b2b.sale.rider.mismatch'));
@@ -486,6 +492,11 @@ export function DealDetail({ id, onBack, onProfile, onOpenDeal }: {
   }
 
   const cross = deal.fundingCurrency !== deal.payoutCurrency;
+  // In BTC every figure is worked out and shown by its digits (btc.ts); any other deal's stay as they were.
+  const btc = isBtcDeal(deal);
+  const money = (v: string) => fmtAmount(v, deal.fundingCurrency);
+  const tranches = btc ? btcTranches(deal.totalAmount, milestones) : null;
+  const trancheText = (m: Milestone) => tranches?.get(m.seq) ?? fmtMoney(((m.pct / 100) * Number(deal.totalAmount)).toFixed(2));
   const state = deal.state;
 
   // --- contact name resolution ---
@@ -659,7 +670,7 @@ export function DealDetail({ id, onBack, onProfile, onOpenDeal }: {
     }));
   const cosignDealRefund = () =>
     run(`co-sign refund (${me})`, async () => api.cosignRefund(id, undefined, await signedBody(deal, me, 'refund')), (r) => ({
-      detail: r.status === 'EXECUTED' ? `EXECUTED · refunded ${fmtMoney(r.refundedAmount)}` : `${r.signaturesCollected}/${r.threshold}`,
+      detail: r.status === 'EXECUTED' ? `EXECUTED · refunded ${money(r.refundedAmount)}` : `${r.signaturesCollected}/${r.threshold}`,
       tx: r.txHash,
     }));
   const proposeMs = (m: Milestone) =>
@@ -853,7 +864,7 @@ export function DealDetail({ id, onBack, onProfile, onOpenDeal }: {
       payoutCurrency: deal.payoutCurrency,
       // A public deal's rail carries over; the accounts and wallets do not,
       // they are asked again for the new deal.
-      ...(deal.privacy === 'PUBLIC' ? { rail: deal.rail, currency: deal.currency ?? undefined, chain: deal.chain ?? undefined } : {}),
+      ...(deal.privacy === 'PUBLIC' ? { rail: deal.rail, currency: btc ? undefined : deal.currency ?? undefined, chain: deal.chain ?? undefined } : {}),
       productType: deal.productType ?? 'AGRI',
       destinationPort: deal.destinationPort ?? '',
       lcMode: deal.lcMode ?? false,
@@ -939,7 +950,12 @@ export function DealDetail({ id, onBack, onProfile, onOpenDeal }: {
               )}
               {buyerCanCancel && (
                 <button disabled={!!busy || cancelBusy} className="btn border-red-500/40 hover:border-red-400 hover:text-red-300"
-                  onClick={() => { setCancelErr(''); setCancelOpen(true); }}>
+                  onClick={() => {
+                    setCancelErr(''); setCancelOpen(true);
+                    if (!btc) return;
+                    setUncounted(null);
+                    api.dealPayouts(id).then((p) => setUncounted(uncountedTotal(p.uncredited))).catch(() => { /* said as not known */ });
+                  }}>
                   {t('dealDetail.cancelDeal')}
                 </button>
               )}
@@ -965,14 +981,14 @@ export function DealDetail({ id, onBack, onProfile, onOpenDeal }: {
         </div>
         <div className="hr-gold !mx-0 !my-5" />
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
-          <Meta icon={Coins} label={t('dealDetail.invoice')} value={`${fmtMoney(deal.totalAmount)} ${deal.fundingCurrency}`} />
-          <Meta icon={Coins} label={t('dealDetail.fee')} value={deal.feeAmount != null ? `${fmtMoney(deal.feeAmount)} ${deal.fundingCurrency}` : '—'} />
+          <Meta icon={Coins} label={t('dealDetail.invoice')} value={`${money(deal.totalAmount)} ${deal.fundingCurrency}`} />
+          <Meta icon={Coins} label={t('dealDetail.fee')} value={deal.feeAmount != null ? `${money(deal.feeAmount)} ${deal.fundingCurrency}` : '—'} />
           {Number(deal.b2bFeeBps ?? 0) > 0 && (
             <Meta icon={Coins} label={t('b2b.feeLine')} value={`${fmtMoney(deal.b2bFeeAmount ?? '0')} ${deal.fundingCurrency}`} />
           )}
           <Meta icon={Coins} label={t('dealDetail.buffer')}
             value={deal.bufferAmount != null
-              ? `${fmtMoney(deal.bufferAmount)} ${deal.fundingCurrency}${Number(deal.bufferUsed ?? 0) > 0 ? ` (${t('dealDetail.bufferUsed', { amount: fmtMoney(deal.bufferUsed!) })})` : ''}`
+              ? `${money(deal.bufferAmount)} ${deal.fundingCurrency}${isPositive(deal.bufferUsed ?? '0') ? ` (${t('dealDetail.bufferUsed', { amount: money(deal.bufferUsed!) })})` : ''}`
               : '—'} />
           <Meta icon={Package} label={t('dealDetail.asset')} value={deal.assetDescription ?? '—'} />
           <Meta icon={ArrowLeftRight} label={t('dealDetail.fx')} value={cross ? `${deal.fundingCurrency}→${deal.payoutCurrency}` : t('dealDetail.sameCcy')} />
@@ -991,12 +1007,13 @@ export function DealDetail({ id, onBack, onProfile, onOpenDeal }: {
         ? <PublicDealPanel deal={deal} me={me} finalise={finalise} busy={busy} onApprove={approveFunding} />
         : <RailsPanel deal={deal} me={me} />)}
 
-      {deal.settlementChain === 'securex' && deal.rail !== 'FIAT'
+      {/* No loan, back-to-back purchase or fund top-up on a deal in BTC: the server refuses them (CURRENCY_NOT_SUPPORTED). */}
+      {deal.settlementChain === 'securex' && deal.rail !== 'FIAT' && !btc
         && ((isOperator && session?.institution === 'SETTLX') || (!!session?.userId && deal.buyerId === session.userId)) && (
         <FinancingPanel deal={deal} isBuyer={!!session?.userId && deal.buyerId === session.userId} onChanged={reload} />
       )}
 
-      {(deal.b2bRole === 'SALE' || (me === 'SELLER' && deal.state === 'PROPOSED' && !purchase)) && (
+      {(deal.b2bRole === 'SALE' || (me === 'SELLER' && deal.state === 'PROPOSED' && !purchase && !btc)) && (
         <B2bSalePanel deal={deal} milestones={milestones} me={me} isSettlx={isOperator && session?.institution === 'SETTLX'}
           onReload={reload} onOpenDeal={onOpenDeal} />
       )}
@@ -1037,8 +1054,14 @@ export function DealDetail({ id, onBack, onProfile, onOpenDeal }: {
         >
           {deal.settlementChain === 'securex' && state === 'ACCEPTED' && (
             <p className="text-cream-dim text-sm">
-              {publicCrypto ? t('dealDetail.cancel.publicRefund', { chain: chainName })
+              {btc ? t('btc.cancel.refund', { chain: chainName, transfer: 0.2 })
+                : publicCrypto ? t('dealDetail.cancel.publicRefund', { chain: chainName })
                 : publicFiat ? t('dealDetail.cancel.fiatRefund') : t('dealDetail.cancel.secureRefund')}
+            </p>
+          )}
+          {btc && state === 'ACCEPTED' && (uncounted === null || isPositive(uncounted)) && (
+            <p className="text-amber-700 dark:text-amber-300 text-sm">
+              {uncounted === null ? t('btc.cancel.uncountedUnknown') : t('btc.cancel.uncounted', { amount: uncounted })}
             </p>
           )}
           {cancelErr && <p className="text-red-600 dark:text-red-400 text-sm">{cancelErr}</p>}
@@ -1068,17 +1091,17 @@ export function DealDetail({ id, onBack, onProfile, onOpenDeal }: {
             </>
           ) : (
             <>
+              <TestNetworkNotice network={deal.chain ?? ''} />
               <p className="text-cream-dim text-sm">
-                {t('dealDetail.acceptCryptoHint', { chain: chainName })}
+                {btc ? t('btc.accept.hint', { chain: chainName, transfer: (acceptProfile?.transferFeeBps ?? 20) / 100 })
+                  : t('dealDetail.acceptCryptoHint', { chain: chainName })}
               </p>
               <label className="block">
                 <span className="label block mb-1.5">{t('dealDetail.payoutWallet')}</span>
                 <input className="field w-full font-mono" value={acceptWallet} spellCheck={false} autoComplete="off"
                   onChange={(e) => { setAcceptRefusal(null); setAcceptWallet(e.target.value); }} />
-                {acceptWallet.trim().length > 0 && !walletFormatOk(deal.chain ?? '', acceptWallet) && acceptRefusal?.field !== 'wallet' && (
-                  <p className="text-red-600 dark:text-red-400 text-xs mt-1">
-                    {t('deals.walletInvalidFor', { chain: railLabel(deal.chain ?? '') })}
-                  </p>
+                {acceptRefusal?.field !== 'wallet' && walletProblem(deal.chain ?? '', acceptWallet, t) && (
+                  <p className="text-red-600 dark:text-red-400 text-xs mt-1">{walletProblem(deal.chain ?? '', acceptWallet, t)}</p>
                 )}
                 {acceptRefusal?.field === 'wallet' && <p className="text-red-600 dark:text-red-400 text-xs mt-1">{acceptRefusal.text}</p>}
               </label>
@@ -1491,7 +1514,7 @@ export function DealDetail({ id, onBack, onProfile, onOpenDeal }: {
             </div>
 
             <p>{t('lc.amountClause', {
-              amount: deal.totalAmount,
+              amount: btc ? fmtBtc(deal.totalAmount) : deal.totalAmount,
               currency: deal.fundingCurrency,
               payoutCurrency: deal.payoutCurrency,
             })}</p>
@@ -1508,7 +1531,7 @@ export function DealDetail({ id, onBack, onProfile, onOpenDeal }: {
                 <ol className="list-decimal ml-5 space-y-1">
                   {milestones.map((m) => (
                     <li key={m.id}>
-                      {m.title} — {m.pct}% ({fmtMoney(((m.pct / 100) * Number(deal.totalAmount)).toFixed(2))} {deal.fundingCurrency})
+                      {m.title} — {m.pct}% ({trancheText(m)} {deal.fundingCurrency})
                     </li>
                   ))}
                 </ol>
@@ -1578,7 +1601,7 @@ export function DealDetail({ id, onBack, onProfile, onOpenDeal }: {
                   <div className="min-w-0">
                     <div className="text-cream font-medium truncate">{m.title}</div>
                     <div className="text-cream-dim text-xs mt-0.5">
-                      {m.pct}% · {fmtMoney(((m.pct / 100) * Number(deal.totalAmount)).toFixed(2))} {deal.fundingCurrency}
+                      {m.pct}% · {trancheText(m)} {deal.fundingCurrency}
                     </div>
                   </div>
                 </div>
@@ -1593,7 +1616,7 @@ export function DealDetail({ id, onBack, onProfile, onOpenDeal }: {
         )}
       </section>
 
-      {deal.settlementChain === 'securex' && !purchase && (state === 'ACTIVE' || state === 'DISPUTED') && (
+      {deal.settlementChain === 'securex' && !purchase && !btc && (state === 'ACTIVE' || state === 'DISPUTED') && (
         <TopUpPanel dealId={deal.id} currency={deal.rail === 'FIAT' && deal.currency ? deal.currency : deal.fundingCurrency}
           isBuyer={isBuyer} onChanged={reload} />
       )}
@@ -1729,7 +1752,7 @@ export function DealDetail({ id, onBack, onProfile, onOpenDeal }: {
             }))}
           onCosign={() =>
             run(`co-sign release (${me})`, () => api.cosignRelease(id), (r) => ({
-              detail: r.status === 'EXECUTED' ? `EXECUTED · paid ${fmtMoney(r.sellerPayout)}` : `${r.signaturesCollected}/${r.threshold}`,
+              detail: r.status === 'EXECUTED' ? `EXECUTED · paid ${money(r.sellerPayout)}` : `${r.signaturesCollected}/${r.threshold}`,
               tx: r.txHash,
             }))}
         />
@@ -1750,7 +1773,7 @@ export function DealDetail({ id, onBack, onProfile, onOpenDeal }: {
             }))}
           onCosign={() =>
             run(`co-sign refund (${me})`, async () => api.cosignRefund(id, undefined, await signedBody(deal, me, 'refund')), (r) => ({
-              detail: r.status === 'EXECUTED' ? `EXECUTED · refunded ${fmtMoney(r.refundedAmount)}` : `${r.signaturesCollected}/${r.threshold}`,
+              detail: r.status === 'EXECUTED' ? `EXECUTED · refunded ${money(r.refundedAmount)}` : `${r.signaturesCollected}/${r.threshold}`,
               tx: r.txHash,
             }))}
         />
@@ -1795,7 +1818,7 @@ export function DealDetail({ id, onBack, onProfile, onOpenDeal }: {
                     <p className="text-cream-dim/70 text-xs">{new Date(tx.at).toLocaleString()}</p>
                   </div>
                   <div className="text-right shrink-0">
-                    <p className="text-cream-dim text-sm">{tx.amount ? `${fmtMoney(tx.amount)} ${tx.currency}` : '—'}</p>
+                    <p className="text-cream-dim text-sm">{tx.amount ? `${fmtAmount(tx.amount, tx.currency)} ${tx.currency}` : '—'}</p>
                     <TxLink hash={tx.txHash} chain={deal.settlementChain} className="text-gold hover:text-gold-soft text-xs" />
                   </div>
                 </div>

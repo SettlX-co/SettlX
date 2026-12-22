@@ -25,6 +25,9 @@ jest.mock('drizzle-orm', () => {
   };
 });
 
+/** What the transaction wrote over the deal row. */
+const updated: Array<Record<string, unknown>> = [];
+
 jest.mock('./db/client', () => {
   const tableProxy = (table: string) => new Proxy({ __table: table }, {
     get: (t, col) => (col === '__table' ? t.__table : `${table}.${String(col)}`),
@@ -52,7 +55,7 @@ jest.mock('./db/client', () => {
     select: txSelect,
     execute: async (q: unknown) => { txReads.push('execute'); txExecuted.push(JSON.stringify(q)); return txExecuteResults.shift() ?? []; },
     delete: (t: { __table: string }) => ({ where: async () => { deleted.push(t.__table); } }),
-    update: () => ({ set: () => ({ where: async () => undefined }) }),
+    update: () => ({ set: (v: Record<string, unknown>) => ({ where: async () => { updated.push(v); } }) }),
     insert: (t: { __table: string }) => ({
       values: (v: Record<string, unknown>) => ({
         onConflictDoUpdate: async () => undefined,
@@ -86,7 +89,7 @@ const DEAL = '11111111-1111-4111-8111-111111111111';
 
 beforeEach(() => {
   deleted.length = 0; blobs.length = 0; selectResults.length = 0; txSelectResults.length = 0; txReads.length = 0; inserted.length = 0;
-  txExecuteResults.length = 0; txExecuted.length = 0;
+  txExecuteResults.length = 0; txExecuted.length = 0; updated.length = 0;
 });
 
 /** The reads eraseDeal makes before its transaction: privacy, deposit intents, LC documents, inspection files. */
@@ -105,6 +108,8 @@ it("erases a deal's inspections with it: children before orders, stored files af
     expect(at(t)).toBeLessThan(at('inspectionOrders'));
   }
   expect(blobs).toEqual(['file:lc-1', 'file:insp-1', 'file:insp-2']);
+  // The amount goes, and reads '0.00' as it always did: the column no longer adds the decimals (migration 0046).
+  expect(updated.map((u) => u.totalAmount)).toEqual(['0.00']);
   // Its guaranty-fund top-ups are its history too.
   expect(deleted).toContain('fundTopUps');
 });

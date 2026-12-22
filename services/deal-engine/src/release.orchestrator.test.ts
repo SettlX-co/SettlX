@@ -880,7 +880,7 @@ describe('the approvers who agreed are the ones who sign', () => {
 });
 
 describe('the SecureX treasury overview', () => {
-  it('counts only the deals whose escrow is in the USDC mirror it sums: a fiat deal\'s is in its currency\'s token', async () => {
+  it('counts only the deals whose escrow is in the USDC mirror it sums: a fiat deal\'s is in its currency\'s token, a BTC deal\'s in mBTC', async () => {
     // eslint-disable-next-line @typescript-eslint/no-var-requires
     const service = require('./securex.service');
     const spy = jest.spyOn(service, 'securex').mockReturnValue({
@@ -894,6 +894,7 @@ describe('the SecureX treasury overview', () => {
             { id: 'crypto', rail: 'CRYPTO', escrowContractId: '0x01' },
             { id: 'private', rail: null, escrowContractId: '0x02' },
             { id: 'fiat', rail: 'FIAT', currency: 'EUR', escrowContractId: '0x03' },
+            { id: 'btc', rail: 'CRYPTO', currency: 'BTC', escrowContractId: '0x04' },
             { id: 'unfunded', rail: 'CRYPTO', escrowContractId: null },
           ],
         })),
@@ -901,8 +902,45 @@ describe('the SecureX treasury overview', () => {
       const view = await (new ReleaseOrchestrator(repo) as any).securexTreasuryOverview();
       expect(view.escrowTvl.USDC).toBe('2.5000000');
       expect(view.activeDealCount).toBe(2);
+      // The rail is off here: the BTC deal is told apart, its amount unknown, never zero and never in the dollars.
+      expect(view.btc).toEqual({ escrowTvl: null, activeDealCount: 1 });
     } finally {
       spy.mockRestore();
     }
+  });
+
+  describe('with a Bitcoin rail', () => {
+    const MBTC = '0x' + 'b7'.repeat(20);
+    const overview = async (items: unknown[], mbtc: () => Promise<bigint>, mirror: string | null = MBTC) => {
+      /* eslint-disable @typescript-eslint/no-var-requires */
+      const asked: string[] = [];
+      const spies = [
+        jest.spyOn(require('./securex.service'), 'securex').mockReturnValue({
+          escrow: '0xESCROW',
+          sx: { tokenBalance: async () => 2_500_000n, tokenDecimals: async () => 6, withToken: (t: string) => { asked.push(t); return { tokenBalance: mbtc }; } },
+        } as never),
+        jest.spyOn(require('./rails/rail-of'), 'runningBtcMirror').mockReturnValue(mirror as never),
+      ];
+      try {
+        const repo = { list: jest.fn(async () => ({ items })) } as unknown as DealRepository;
+        return { view: await (new ReleaseOrchestrator(repo) as any).securexTreasuryOverview(), asked };
+      } finally { for (const s of spies) s.mockRestore(); }
+    };
+    const usd = { id: 'usd', rail: 'CRYPTO', escrowContractId: '0x01' };
+    const btc = { id: 'btc', rail: 'CRYPTO', currency: 'BTC', escrowContractId: '0x04' };
+
+    it('gives the mBTC in the escrow and its deals beside the dollars, to the unit', async () => {
+      const { view, asked } = await overview([usd, btc], async () => 135_801n);
+      expect(view).toMatchObject({ escrowTvl: { USDC: '2.5000000' }, activeDealCount: 1, btc: { escrowTvl: '0.135801', activeDealCount: 1 } });
+      expect(asked).toEqual([MBTC]);
+    });
+    it('still answers the dollars when mBTC cannot be read', async () => {
+      const { view } = await overview([usd, btc], async () => { throw new Error('rpc down'); });
+      expect(view).toMatchObject({ escrowTvl: { USDC: '2.5000000' }, btc: { escrowTvl: null, activeDealCount: 1 } });
+    });
+    it('says nothing of BTC on a deployment with no Bitcoin rail and no BTC deal', async () => {
+      const { view } = await overview([usd], async () => 0n, null);
+      expect(view).not.toHaveProperty('btc');
+    });
   });
 });

@@ -2,8 +2,8 @@ import {
   parseMode, parseRails, normaliseCurrency, fundingBlocked, accountRefused,
   INVITED_SELLER, secureInvitePending, parseBankAccount, UUID_RE, modeChangeBlock, acceptRefusedInState,
   contactsVisibleTo, parseSeenAt, verifyBlockedByKyc,
-  publicOffSecurex, depositChainRefused, depositNetworksFor, permitRequired, accountMayFund, mustWaitForDeposit, sweptToAccount, dealWithdrawalRefused,
-  legacyLifecycleRefused,
+  publicOffSecurex, depositChainRefused, depositClosedRefusal, btcProductRefusal, depositNetworksFor, permitRequired, accountMayFund, mustWaitForDeposit, sweptToAccount, dealWithdrawalRefused,
+  legacyLifecycleRefused, isBtcDeal,
 } from './modes-guards';
 import { checkCreate } from './modes';
 
@@ -94,6 +94,15 @@ describe("the chain lock on a public deal's deposits", () => {
     expect(depositNetworksFor(pub, rails)).toEqual(['ethereum-sepolia']);
     expect(depositNetworksFor({ privacy: 'PUBLIC', chain: 'bnb-mainnet' }, rails)).toEqual([]);
     expect(depositNetworksFor({ privacy: 'SECURE' }, rails)).toEqual(rails);
+  });
+});
+
+describe('isBtcDeal', () => {
+  it("is a crypto deal stamped BTC: a USD one holds no currency, and a fiat deal's is its bank's", () => {
+    expect(isBtcDeal({ rail: 'CRYPTO', currency: 'BTC' })).toBe(true);
+    for (const d of [{ rail: 'CRYPTO', currency: null }, { rail: 'CRYPTO' }, {}, { rail: 'FIAT', currency: 'EUR' }, { rail: 'FIAT', currency: 'BTC' }]) {
+      expect(isBtcDeal(d)).toBe(false);
+    }
   });
 });
 
@@ -342,5 +351,25 @@ describe('legacyLifecycleRefused', () => {
     expect(legacyLifecycleRefused({ privacy: 'PUBLIC' })).toBe(true);
     expect(legacyLifecycleRefused({ privacy: 'SECURE' })).toBe(false);
     expect(legacyLifecycleRefused({ privacy: null })).toBe(false);
+  });
+});
+
+describe('a deposit on a deal that is over', () => {
+  it('is refused once the escrow is closed or the buyer address was, and not before', () => {
+    for (const on of ['Settled', 'Refunded', 'Shredded']) expect(depositClosedRefusal(on, null)).toMatchObject({ status: 409, code: 'DEAL_CLOSED' });
+    expect(depositClosedRefusal(null, new Date())).toMatchObject({ code: 'DEAL_CLOSED' });
+    expect(depositClosedRefusal('Active', new Date())).toMatchObject({ code: 'DEAL_CLOSED' });
+    for (const on of [null, 'None', 'Created', 'Funded', 'Active', 'Disputed']) expect(depositClosedRefusal(on, null)).toBeNull();
+  });
+});
+
+describe('the products a deal in BTC refuses', () => {
+  it('names the product, and refuses no other deal', () => {
+    const btc = { rail: 'CRYPTO', currency: 'BTC' };
+    expect(btcProductRefusal(btc, 'INSPECTION')).toMatchObject({ status: 409, code: 'CURRENCY_NOT_SUPPORTED', error: expect.stringMatching(/inspection.*BTC/) });
+    expect(btcProductRefusal(btc, 'TOP_UP')).toMatchObject({ code: 'CURRENCY_NOT_SUPPORTED', error: expect.stringMatching(/guaranty fund.*BTC.*topped up/) });
+    for (const d of [{ rail: 'CRYPTO', currency: null }, { rail: 'FIAT', currency: 'EUR' }, {}]) {
+      for (const p of ['INSPECTION', 'TOP_UP'] as const) expect(btcProductRefusal(d, p)).toBeNull();
+    }
   });
 });

@@ -2475,5 +2475,211 @@
     "invalidPct": "Un pourcentage de {{min}} à {{max}}, avec deux décimales au plus.",
     "invalidTerm": "Un nombre entier de jours de {{min}} à {{max}}.",
     "saved": "Réglage enregistré."
+  },
+  "btc": {
+    "testNetwork": "Réseau de test",
+    "testTitle": "{{chain}} est un réseau de test",
+    "testBody": "Utilisez uniquement des bitcoins de test : ils ne valent rien, et de vrais bitcoins ne peuvent pas servir ici.",
+    "sats": "{{sats}} sats",
+    "create": {
+      "option": "BTC (Bitcoin)",
+      "amountHint": "En BTC, 6 décimales au plus, par exemple 0.05.",
+      "amountInvalid": "Entrez un montant en BTC supérieur à zéro, avec un point, par exemple 0.05.",
+      "amountDecimals": "Un deal en BTC prend 6 décimales au plus.",
+      "both": "Un deal en BTC est financé et payé en BTC, sur Bitcoin uniquement. Rien n’est converti.",
+      "sellerNoCrypto": "Vous ou ce vendeur ne traitez pas en crypto : ce deal ne peut pas être en BTC. Choisissez une autre devise ou un autre vendeur.",
+      "unavailable": "Les deals en BTC ne sont pas disponibles pour le moment. Choisissez une autre devise.",
+      "minerFee": "Bitcoin prélève aussi des frais de minage sur chaque paiement et chaque remboursement. Ils sont pris sur le montant envoyé et varient selon les jours.",
+      "noInspections": "Les inspections commandées via SettlX ne sont pas disponibles sur un deal en BTC.",
+      "refundWalletHint": "Les remboursements, et ce qui reste du fonds de garantie, sont envoyés en BTC à cette adresse. Vérifiez-la : elle ne peut plus être changée une fois le deal créé."
+    },
+    "address": {
+      "SHAPE": "Ce n’est pas une adresse Bitcoin complète. Copiez-la de nouveau depuis votre portefeuille.",
+      "NETWORK": "Cette adresse appartient à un autre réseau Bitcoin. Pour {{chain}}, donnez-en une qui commence par {{starts}}."
+    },
+    "accept": {
+      "hint": "Donnez l’adresse {{chain}} où vous voulez être payé. Vous êtes payé en BTC, moins les frais de transfert de {{transfer}} % et les frais de minage Bitcoin au moment de chaque paiement."
+    },
+    "fund": {
+      "needs": "Ce deal a besoin de {{needed}} BTC : le prix plus le fonds de garantie de 10 %, qui paie aussi les frais de deal de {{fee}} % (ce qu’il en reste vous revient à la fin). {{balance}} BTC sont arrivés pour l’instant.",
+      "missing": "Il manque encore {{missing}} BTC après les frais de transfert.",
+      "openHint": "Vous obtenez une adresse Bitcoin réservée à ce deal. Le montant à envoyer est un peu supérieur à ce qui manque : les frais de transfert de {{pct}} % en sont prélevés.",
+      "loading": "Lecture de ce dont ce deal a besoin…",
+      "paused": "Les paiements Bitcoin sont suspendus sur SettlX pour le moment : ce deal ne peut pas encore être financé. N’envoyez rien à une adresse notée auparavant. Cette page vérifie de nouveau toute seule.",
+      "rest": "Une partie est déjà arrivée. Envoyez seulement ce qui manque encore.",
+      "onItsWay": "{{amount}} BTC sont en route : Bitcoin les montre, mais ils ne sont pas encore comptés. Ne les envoyez pas de nouveau.",
+      "wait": "Votre paiement est en route. Il n’y a rien de plus à envoyer.",
+      "newTitle": "Ne payez plus l’adresse qui vous a été donnée",
+      "newBody": "Elle a atteint sa limite de temps : un paiement envoyé maintenant ne serait pas compté. Oubliez-la si vous l’avez notée, et obtenez-en une nouvelle ici.",
+      "newButton": "Obtenir une nouvelle adresse",
+      "late": "{{amount}} BTC sont arrivés après la limite de temps de leur adresse : ils n’ont pas été comptés et ne sont pas remboursés tout seuls. SettlX les a : contactez-les avec cette transaction.",
+      "tooSmall": "{{amount}} BTC sont arrivés, trop peu pour être comptés. Cela ne réduit pas ce que vous avez à envoyer.",
+      "tooSmallAfter": "{{amount}} BTC sont arrivés, trop peu pour être comptés, et ne sont pas remboursés tout seuls. Contactez SettlX avec cette transaction."
+    },
+    "pay": {
+      "title": "Envoyez exactement ce montant",
+      "titleRest": "Envoyez ce qui manque",
+      "address": "Adresse Bitcoin",
+      "network": "Réseau",
+      "copyAmount": "Copier le montant",
+      "copyAddress": "Copier l’adresse",
+      "copyNetwork": "Copier le réseau",
+      "copied": "Copié",
+      "copyFailed": "Sélectionnez pour copier",
+      "feeIncluded": "Les frais de transfert de {{pct}} % ({{fee}} BTC) sont déjà dans ce montant : {{net}} BTC vont au deal.",
+      "walletFee": "Votre portefeuille ajoute ses propres frais de minage. Depuis une plateforme d’échange, vérifiez que le montant entier arrive : certaines y prélèvent leurs frais.",
+      "onlyNetwork": "Envoyez des bitcoins sur {{chain}} uniquement. Tout autre envoi à cette adresse n’est pas crédité.",
+      "time": "Bitcoin ajoute un bloc toutes les 10 minutes environ, et nous en attendons plusieurs avant que le paiement compte. Prévoyez une heure ou plus.",
+      "openWallet": "Ouvrir dans un portefeuille Bitcoin",
+      "scan": "Scannez avec un portefeuille Bitcoin : il remplit l’adresse et le montant.",
+      "deadline": "Envoyez avant le {{date}}. Ensuite, cette adresse ne compte plus ce qu’elle reçoit.",
+      "already": "Déjà envoyé ? N’envoyez pas de nouveau : un paiement peut mettre du temps à s’afficher ici.",
+      "marked": "Vous nous avez dit avoir envoyé {{amount}} BTC. Le paiement s’affiche ici dès que Bitcoin l’a reçu. Déjà envoyé ? N’envoyez pas de nouveau : cela peut mettre du temps à s’afficher.",
+      "unmark": "Je ne l’ai pas envoyé : montrer l’adresse"
+    },
+    "progress": {
+      "waiting": "Rien de visible pour l’instant. Un paiement s’affiche quelques minutes après avoir quitté votre portefeuille ; une plateforme d’échange peut mettre plus de temps à l’envoyer.",
+      "counted": "Compté sur votre deal",
+      "seen": "Vu sur {{chain}}",
+      "confirming": "Un bloc arrive toutes les 10 minutes environ. Vous pouvez fermer cette page : le suivi continue tout seul.",
+      "held": "Le paiement est confirmé et SettlX l’a reçu, mais sa trésorerie Bitcoin est à son plafond. Il sera compté tout seul dès qu’il y aura de la place. Il n’y a rien à renvoyer.",
+      "reorganised": "Bitcoin a écarté ce paiement après qu’il a été compté. Il compte toujours pour votre deal, et SettlX s’en occupe. Ne l’envoyez pas de nouveau."
+    },
+    "out": {
+      "minerFee": "Frais de minage Bitcoin : pris sur chaque paiement et chaque remboursement, au tarif du jour.",
+      "status": {
+        "REQUESTED": "En file",
+        "BURNED": "Envoi en cours",
+        "PAID": "Envoyé",
+        "HELD": "Retenu"
+      },
+      "sent": "{{net}} BTC envoyés",
+      "toSend": "{{net}} BTC à envoyer",
+      "parts": "{{gross}} BTC, moins {{transfer}} BTC de frais de transfert et {{miner}} BTC de frais de minage",
+      "partsOne": "{{gross}} BTC, moins {{fee}} BTC de frais",
+      "finality": "« Envoyé » veut dire que le paiement est entre les mains du réseau Bitcoin. Il est définitif une fois confirmé, souvent dans l’heure : ouvrez la transaction pour le suivre.",
+      "loading": "Lecture des paiements…",
+      "unreadable": "Les paiements n’ont pas pu être lus. Cette page réessaie dans quelques secondes."
+    },
+    "held": {
+      "mine": "{{amount}} BTC sont retenus pour vous",
+      "SELLER": "{{amount}} BTC sont retenus pour le vendeur",
+      "BUYER": "{{amount}} BTC sont retenus pour l’acheteur",
+      "MINER_FEE": "C’est trop peu pour être envoyé aujourd’hui : les frais de minage Bitcoin en prendraient une trop grande part. Le portefeuille n’est pas en cause. Nouvel essai toutes les quelques minutes ; le paiement part dès que les frais sont assez bas.",
+      "NO_FEE_QUOTE": "Les frais de minage Bitcoin ne peuvent pas être lus pour le moment. Le portefeuille n’est pas en cause. Nouvel essai toutes les quelques minutes ; le paiement part dès que les frais sont connus."
+    },
+    "wallet": {
+      "mineBody": "{{amount}} BTC libérés pour vous ne peuvent pas être envoyés : l’adresse donnée sur ce deal ne peut pas être payée. L’argent reste à vous. Contactez SettlX.",
+      "otherBody": "{{amount}} BTC libérés ne peuvent pas être envoyés : l’adresse donnée par cette partie sur le deal ne peut pas être payée. L’argent reste à elle."
+    },
+    "refusal": {
+      "CURRENCY_NOT_SUPPORTED": "Le BTC n’est pas possible ici. Seul un deal public payé en crypto peut être en BTC, sans inspection, complément du fonds de garantie, prêt ni achat adossé.",
+      "CURRENCY_CHAIN_MISMATCH": "Cette devise et ce réseau ne vont pas ensemble : le BTC se paie sur Bitcoin, toute autre devise sur ses propres réseaux. Choisissez de nouveau.",
+      "CURRENCY_TOKEN_MISSING": "SettlX ne peut pas traiter la devise de ce deal pour le moment. Rien n’a été fait. Réessayez plus tard, et contactez SettlX si cela dure.",
+      "DEAL_CLOSED": "Ce deal est terminé : plus rien ne peut y être versé. N’envoyez rien.",
+      "WALLET_CANNOT_RECEIVE": "SettlX ne peut pas payer à cette adresse. Donnez une adresse de réception de votre propre portefeuille Bitcoin, jamais une adresse que SettlX vous a montrée pour un dépôt.",
+      "RAIL_UNAVAILABLE": "Bitcoin est injoignable pour le moment : la vérification n’a pas pu se faire. Rien n’a été fait : réessayez dans quelques minutes.",
+      "tooSmall": {
+        "FUND": "Ce prix est trop petit pour Bitcoin. À la fin, {{left}} BTC du fonds de garantie vous reviennent, et Bitcoin ne peut pas porter moins de {{least}} BTC vers ce portefeuille aujourd’hui (dont {{miner}} BTC de frais de minage). Mettez un prix de {{price}} BTC ou plus.",
+        "PRICE": "Ce prix, {{amount}} BTC, est trop petit pour Bitcoin : un paiement vers ce portefeuille demande au moins {{least}} BTC aujourd’hui (dont {{miner}} BTC de frais de minage). Mettez un prix plus élevé.",
+        "TRANCHE": "Le plus petit paiement de ce deal est de {{amount}} BTC, trop petit pour Bitcoin : un paiement vers ce portefeuille demande au moins {{least}} BTC aujourd’hui (dont {{miner}} BTC de frais de minage). Il faut un prix plus élevé, ou moins de jalons.",
+        "REFUND": "Le plus petit remboursement de ce deal est de {{amount}} BTC, trop petit pour Bitcoin : un paiement vers le portefeuille de l’acheteur demande au moins {{least}} BTC aujourd’hui (dont {{miner}} BTC de frais de minage). Il faut un prix plus élevé, ou moins de jalons.",
+        "DEPOSIT": "Avec ce dépôt, le deal détiendrait {{amount}} BTC, trop peu pour être remboursé : un paiement vers votre portefeuille demande au moins {{least}} BTC aujourd’hui (dont {{miner}} BTC de frais de minage). Envoyez davantage en une fois.",
+        "OTHER": "Un montant de ce deal est trop petit pour que Bitcoin le porte aujourd’hui : choisissez-en un plus grand. ({{detail}})"
+      }
+    },
+    "ops": {
+      "apart": "En BTC, jamais ajouté aux montants en dollars.",
+      "treasury": "Dans la trésorerie",
+      "atRisk": "À risque (une clé, aucun coffre)",
+      "free": "Payable dès maintenant",
+      "securex": "SecureX, en BTC",
+      "toPayOut": "Portefeuille chaud (paiements à envoyer)",
+      "unread": "Adresses de deals illisibles : {{count}}. Leurs BTC manquent dans ces montants.",
+      "backed": "Tous les BTC émis sur SecureX sont couverts par des bitcoins",
+      "mirrorUnread": "Les BTC émis sur SecureX ne peuvent pas être lus pour le moment : ils ne sont pas vérifiés",
+      "payoutsMatch": "Le portefeuille chaud détient exactement les paiements en BTC encore à envoyer",
+      "payoutsDiffer": "écart {{diff}} BTC : un paiement qui attend ses frais de minage, ou une anomalie si cela dure",
+      "noReturn": "Aucun compte SecureX ne détient de BTC : ce versement ne peut pas être rendu à un compte. Appuyez sur Réessayer. Si son paiement Bitcoin ne peut plus aboutir, un bouton ci-dessus permet d’abord de l’abandonner.",
+      "unavailable": "Bitcoin ne peut pas être lu pour le moment : les montants de la trésorerie ne sont pas affichés. Cette page réessaie toute seule.",
+      "treasuryHolds": "Trésorerie : {{amount}}",
+      "noVault": "Une seule clé sur le serveur de SettlX et aucun coffre derrière : tout ce qu’elle contient est à risque.",
+      "ceiling": "Plafond : {{amount}}. Un dépôt qui ferait dépasser ce plafond attend.",
+      "noCeiling": "Aucun plafond n’est fixé.",
+      "reserved": "Réservé aux deals en BTC : {{amount}}",
+      "volume": "Volume en BTC",
+      "volumeHint": "Tous les deals en BTC, quel que soit leur état. Comptés à part, jamais convertis.",
+      "otherVolume": "Volume total (hors BTC)",
+      "tvl": "TVL escrow (BTC)",
+      "tvlHint": "Deals actifs en BTC : {{count}}",
+      "tvlUnread": "Illisible pour le moment",
+      "minutes": "{{n}} min",
+      "paymentLine": "Paiement Bitcoin : {{state}} · préparé il y a {{age}}",
+      "noPayment": "Aucun paiement Bitcoin préparé pour l’instant.",
+      "payment": {
+        "PLANNED": "préparé, non signé",
+        "SIGNED": "signé, pas encore envoyé",
+        "BROADCAST": "envoyé, non confirmé",
+        "CONFIRMED": "confirmé",
+        "REORGED_AFTER_PAY": "écarté par Bitcoin après confirmation",
+        "ABANDONED": "abandonné avant signature",
+        "ABANDONED_CONFLICTED": "abandonné, il ne pouvait plus être confirmé"
+      },
+      "unchecked": "Bitcoin ne peut pas être lu pour le moment : on ne sait pas si cela peut encore aboutir.",
+      "sweep": "Regroupement en cours",
+      "sweepLine": "{{state}} · préparé il y a {{age}}",
+      "sweepState": {
+        "PLANNED": "signé, pas encore envoyé",
+        "BROADCAST": "envoyé, non confirmé"
+      },
+      "unconfirmed": "Versements Bitcoin pas encore confirmés",
+      "unconfirmedHint": "Envoyés, en attente de Bitcoin : il n’y a normalement rien à faire. Un bouton n’apparaît que sur un versement qui ne pourra jamais être confirmé.",
+      "heldTitle": "Versements Bitcoin retenus",
+      "heldCount": "Versements Bitcoin retenus : {{count}}. Leur paiement n’a pas abouti et est retenté tout seul",
+      "heldHint": "Un versement Bitcoin est retenu quand son paiement n’a pas abouti : le portefeuille est rarement en cause. SettlX réessaie toutes les quelques minutes. Il n’y a quelque chose à faire que si un bouton apparaît : son paiement ne pourra jamais être confirmé, et l’abandonner permet de payer de nouveau le versement.",
+      "uncredited": "Bitcoins reçus et non crédités",
+      "uncreditedHint": "Ils sont arrivés après la limite de temps de leur adresse, ou étaient trop petits. Rien ne les renvoie tout seul : voyez avec l’acheteur du deal, qui les voit aussi.",
+      "uncreditedKind": {
+        "late": "trop tard",
+        "too_small": "trop petit"
+      },
+      "seenAgo": "vu il y a {{age}}",
+      "noDeal": "aucun deal",
+      "uncreditedMore": "Les {{shown}} derniers sur {{total}}."
+    },
+    "rescue": {
+      "button": "Abandonner…",
+      "confirm": "Abandonner",
+      "keep": "Ne rien changer",
+      "sweep": {
+        "title": "Abandonner un regroupement",
+        "when": "Un regroupement rassemble les dépôts dans la trésorerie. À utiliser quand Bitcoin ne l’a jamais reçu et qu’il fait attendre les suivants.",
+        "effect": "Le regroupement est abandonné définitivement et ses dépôts passent dans le suivant. Refusé si Bitcoin connaît ce regroupement, ou si l’un de ses dépôts a déjà été dépensé.",
+        "done": "Fait. Ses dépôts passent dans le prochain regroupement."
+      },
+      "unsigned": {
+        "title": "Abandonner un paiement jamais signé",
+        "when": "Pour un versement bloqué dont le paiement Bitcoin a été préparé mais jamais signé, donc jamais envoyé. Un versement retenu est retenté tout seul et n’est pas accepté ici.",
+        "effect": "Les fonds mis de côté pour lui sont libérés. Le versement reste bloqué et toujours dû : appuyez ensuite sur Réessayer, sinon personne n’est payé.",
+        "done": "Fait. Le versement est toujours dû : appuyez maintenant sur Réessayer."
+      },
+      "conflicted": {
+        "title": "Abandonner un paiement qui ne sera jamais confirmé",
+        "when": "Pour un paiement signé que Bitcoin ne peut plus confirmer, parce qu’une autre transaction a dépensé les mêmes fonds.",
+        "effect": "Le versement redevient bloqué et reste dû : appuyez sur Réessayer et il est payé de nouveau, par une nouvelle transaction. Refusé tant que Bitcoin ne prouve pas que le premier est mort, pour que personne ne soit payé deux fois.",
+        "done": "Fait. Le versement est parmi les versements bloqués et toujours dû : appuyez maintenant sur Réessayer."
+      },
+      "refusal": {
+        "BITCOIN_PASS_RUNNING": "SettlX travaillait sur Bitcoin à ce moment-là : rien n’a été changé. Réessayez dans une minute ; votre clé d’accès sera redemandée.",
+        "NOT_ABANDONED": "Rien n’a été changé : rien ne prouve que la transaction est morte. La vérification dit : {{detail}}",
+        "WRONG_WITHDRAWAL_STATUS": "Rien n’a été changé : l’état de ce versement ne permet pas cette action. La vérification dit : {{detail}}"
+      }
+    },
+    "testOthers": "Testnet4 et Signet sont d’autres réseaux, même si leurs adresses se ressemblent : des bitcoins envoyés là-bas n’arrivent jamais.",
+    "cancel": {
+      "refund": "Les bitcoins comptés sur ce deal reviennent à votre portefeuille de remboursement sur {{chain}}, moins les frais de transfert de {{transfer}} %, pris une fois à l’entrée et une fois à la sortie, et les frais de minage Bitcoin du jour. L’annulation n’arrête pas un paiement que Bitcoin n’a pas encore confirmé : il est remboursé une fois confirmé, ce qui peut prendre une heure ou plus. Un remboursement trop petit pour les frais de minage attend qu’ils baissent. N’envoyez plus rien. Votre coffre de clés peut vous demander de signer d’abord le permis de remboursement.",
+      "uncounted": "{{amount}} BTC ne reviennent pas tout seuls : ils sont arrivés trop tard ou étaient trop petits pour être comptés. Contactez SettlX à ce sujet, avec les transactions affichées sur cette page.",
+      "uncountedUnknown": "Un paiement arrivé trop tard, ou trop petit pour être compté, ne revient pas tout seul : contactez SettlX à ce sujet."
+    }
   }
 }

@@ -5,6 +5,7 @@ import type { RailReserves } from './api';
 import { fmtMoney } from './format';
 import { Spinner } from './components/Loading';
 import { railLabel } from './rail-names';
+import { BtcReserve } from './BtcReserves';
 
 /**
  * Where each rail's reserves sit, for operators.
@@ -14,7 +15,8 @@ import { railLabel } from './rail-names';
  * transfers between them and when each may run, and the check that what is
  * held covers everything minted and everything owed. Money in vaults SettlX
  * cannot move (quarantined, or keys that are not SettlX's) is shown as at risk,
- * never as held, with what must be made good.
+ * never as held, with what must be made good. A Bitcoin network has no vault
+ * and is in BTC: it has its own entry (BtcReserves.tsx).
  */
 export function ReservesPanel() {
   const { t } = useTranslation();
@@ -45,7 +47,7 @@ export function ReservesPanel() {
       <h2 className="text-lg">{t('reserves.heading')}</h2>
       <p className="text-cream-dim text-sm">{t('reserves.subtitle')}</p>
       {err && <p className="text-red-600 dark:text-red-400 text-sm">{err}</p>}
-      {data.map((r) => (
+      {data.map((r) => r.currency === 'BTC' ? <BtcReserve key={r.network} r={r} /> : (
         <div key={r.network} className="panel p-5 space-y-3 text-sm">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="font-medium">{railLabel(r.network)}</h3>

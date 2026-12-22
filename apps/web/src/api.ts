@@ -1,6 +1,6 @@
 import { isEd25519PublicKey } from '@settlx/shared';
 import type {
-  EvmNetwork, InspectionCriterion, InspectionFileKind, InspectionGoods, InspectionOfferStatus, InspectionOrderStatus,
+  BitcoinNetwork, EvmNetwork, InspectionCriterion, InspectionFileKind, InspectionGoods, InspectionOfferStatus, InspectionOrderStatus,
   InspectionScope, InspectionSite, InspectionTerms, InspectionVerdict, InspectionWindow,
 } from '@settlx/shared';
 import { getAssertion, describeCeremonyError } from './webauthn';
@@ -9,6 +9,8 @@ import type { RegistrationOptionsJSON, AssertionOptionsJSON } from './webauthn';
 const BASE = import.meta.env.VITE_API_BASE ?? 'http://localhost:3000';
 
 export type Currency = 'USDC' | 'EURC';
+/** What a deal is priced in: a public crypto deal may be in BTC. */
+export type DealCurrency = Currency | 'BTC';
 
 /** Platform modes: SettlX sets a user's mode; the user chooses their rails. */
 export type Mode = 'PUBLIC' | 'SECURE';
@@ -29,6 +31,8 @@ export interface MyProfile {
   mode: Mode; rails: Rails; bankAccounts: BankAccount[];
   /** The chains a public crypto deal can settle on here, Ethereum first. Empty: no crypto deal can be made. */
   availableChains: string[];
+  /** The same by the deal's currency: `USD` as above, `BTC` the Bitcoin networks. Empty BTC: no Bitcoin rail runs, no deal can be in it. */
+  chainsByCurrency?: { USD?: string[]; BTC?: string[] };
   /** Invited by a secure buyer, and SettlX has not made this account secure yet. */
   pendingSecure?: boolean;
   /** What a deal I propose costs: the deal fee for my mode, and the transfer fee on every deposit and payout (basis points). */
@@ -81,6 +85,8 @@ export type StepUpOperation =
   | { op: 'compliance-read'; dealId: string }
   | { op: 'account-withdraw'; userId: string; legs: string }
   | { op: 'withdrawal-return'; withdrawalId: string }
+  | { op: 'bitcoin-sweep-abandon'; sweepId: string }
+  | { op: 'bitcoin-payment-abandon-unsigned' | 'bitcoin-payment-abandon-conflicted'; redemptionRef: string }
   | { op: 'fiat-arrival'; expectedId: string; bankRef: string; amount: string }
   | { op: 'wire-sent'; orderId: string; bankRef: string }
   | { op: 'wire-returned'; orderId: string }
@@ -359,12 +365,12 @@ export interface AssistantAutofillResult {
 
 type TypedMessage = { domain: any; types: Record<string, Array<{ name: string; type: string }>>; value: Record<string, any> };
 
-export type RailNetwork = 'stellar-testnet' | EvmNetwork;
+export type RailNetwork = 'stellar-testnet' | EvmNetwork | BitcoinNetwork;
 
 export interface RailInfo {
   network: RailNetwork;
   /** What the screens branch on: never the network's name. */
-  kind: 'evm' | 'stellar';
+  kind: 'evm' | 'stellar' | 'bitcoin';
   /** The chain's name, e.g. "Base Sepolia". */
   label: string;
   testnet: boolean;
@@ -380,8 +386,10 @@ export interface RailInfo {
 
 export interface RailDeposit {
   id: string; network: RailNetwork; createdAt: string;
-  /** Stellar: the account to pay. Sepolia: the reference to deposit with. */
+  /** Stellar: the account to pay. Sepolia: the reference to deposit with. Bitcoin: this deposit's own address. */
   address: string;
+  /** Bitcoin only: the amount in satoshis, and the payment link (BIP-21) that carries the address and the amount. */
+  sats?: string; paymentRequest?: string;
   /** EVM only: the deposit contract, the token, the chain. amountUnits is in 6-decimal mirror units. */
   escrow?: string; token?: string; chainId?: number; amountUnits: string;
   /** EVM only: the amount to send in the token's own base units, and the token's decimals. */
@@ -403,6 +411,8 @@ export interface DealFunding {
   /** Still missing once every open deposit has fully arrived: what another rail may bring. */
   missing: string;
   depositFeeBps: number; deposits: RailDeposit[];
+  /** A deal in BTC, to its parties and operators. */
+  bitcoin?: BitcoinFunding;
 }
 
 export interface DealWithdrawals {
@@ -442,7 +452,7 @@ export function isSecurexAccount(a: SecurexAccount | PublicAccount): a is Secure
 }
 export interface DepositProgress {
   id: string; network: RailNetwork; openedAt: string; amount: string;
-  /** Seen on its chain: when, which transaction, and (Ethereum) which block. */
+  /** Seen on its chain: when, which transaction, and which block (none on Stellar, nor on Bitcoin while it is in no block). */
   paid: { at: string | null; tx: string; block?: number } | null;
   /** Ethereum only: how deep the payment is, and how deep it must be. */
   confirmations: { have: number; need: number } | null;
@@ -453,6 +463,35 @@ export interface DepositProgress {
   /** A plain transfer, once forwarded into the deposit contract. */
   forwarded?: { tx: string; block: number; confirmations: { have: number; need: number } } | null;
   blockSeconds: number; passSeconds: number;
+  /** Bitcoin only: the deposit's state in a word, and every payment seen at its address. */
+  bitcoin?: BitcoinDepositProgress;
+}
+export type BitcoinDepositState = 'waiting' | 'seen' | 'confirming' | 'minting' | 'credited' | 'held' | 'too_small' | 'expired' | 'reorganised';
+export interface BitcoinDepositProgress {
+  seen: boolean; state: BitcoinDepositState; seenSats: string; countedSats: string;
+  /** Confirmations a payment takes; null while the rail is off. */
+  need: number | null;
+  payments: Array<{ txid: string; vout: number; sats: string; state: BitcoinDepositState; confirmations: number; blockHeight: number | null; seenAt: string }>;
+  /** Which of `payments` the state is about. */
+  at: number | null;
+  payBy: string; creditUntil: string;
+}
+/** Bitcoin that came for a deal and is not credited: after its address's time limit, or too small. */
+export interface BitcoinUncredited { late: Array<{ txid: string; amount: string }>; tooSmall: Array<{ txid: string; amount: string }> }
+/** What the buyer of a deal in BTC is to do now, all its deposits together. */
+export interface BitcoinFunding extends BitcoinUncredited {
+  step: 'funded' | 'open' | 'pay' | 'wait' | 'new_address';
+  pay: {
+    depositId: string; address: string; sats: string; amount: string; paymentRequest: string;
+    /** A part has come already: this is what is left. */
+    rest: boolean;
+    /** Not to be paid from `payBy`, a day before the address stops counting what it receives. */
+    payBy: string; creditUntil: string;
+  } | null;
+  /** The deposit whose payment is on its way. */
+  following: string | null;
+  /** Seen and not counted yet, in BTC. */
+  onItsWay: string;
 }
 export interface WithdrawalLatest {
   requestedAt: string | null; passSeconds: number;
@@ -472,6 +511,10 @@ export interface AccountAvailability {
 }
 export interface BridgeMap {
   chains: Array<{
+    /** BTC on a Bitcoin network, where every figure is in it: never to be added to the others. */
+    currency?: 'BTC';
+    /** Bitcoin only: what the treasury can pay out now, and the open sweep of its deposits (one at most). */
+    free?: string; sweeps?: BitcoinSweep[];
     network: RailNetwork; inDepositAddresses: string; hot: string; inVaults: string; atRisk: string; held: string; owed: string; reserved?: string;
     /** The chain could not be read just now: its figures are not shown, and it pays nothing out until it can be. */
     unavailable?: boolean;
@@ -484,16 +527,29 @@ export interface BridgeMap {
     minted: string; hotWallet: { address: string; balance: string }; companyAccounts: string;
     inEscrow: string; onDealAddresses: string; testMoney: string; publicPayoutsInHotWallet?: string;
     earlierOrigins: string; mintedOutsideIssuer: string;
+    /** Where the BTC minted on SecureX is, in BTC; absent with no Bitcoin rail. */
+    btc?: {
+      token: string; minted: string; backed: string; earlierOrigins: string;
+      hotWallet: string; publicPayoutsInHotWallet: string; inEscrow: string; onDealAddresses: string;
+    };
+    /** Deal addresses whose BTC could not be read: unknown, not zero. */
+    btcDealAddressesUnread?: number;
   };
   checks: {
     everythingMintedIsBacked: boolean; noStuckPayouts: boolean; hotWalletEqualsAccounts: boolean; hotWalletMinusAccounts: string;
     /** Public deals' payouts held until a wallet can receive (counted apart from the stuck ones). */
     heldPublicPayouts?: number;
+    /** In BTC, with a Bitcoin rail only: its minted total against the bitcoin behind it, and its hot wallet against the payouts to go out. */
+    /** The mBTC mirror could not be read: no BTC figure or check is given. */
+    btcUnread?: boolean;
+    btcMintedIsBacked?: boolean; btcHotWalletEqualsPayouts?: boolean; btcHotWalletMinusPayouts?: string;
   };
 }
 export interface StuckPayout {
   id: string; network: RailNetwork; destination: string; amount: string; net: string;
   attempts: number; error: string | null; createdAt: string; updatedAt: string; fromAccount: boolean;
+  /** What `amount` and `net` are in when not dollars: a Bitcoin payout, with its reference and its payment (null: none prepared yet). */
+  currency?: 'BTC'; redemptionRef?: string; payment?: BitcoinPayment | null;
   /** STUCK (an operator retries or returns it), or HELD: a public deal's payout, retried every pass, never returned. */
   status: 'STUCK' | 'HELD';
   purpose: 'ACCOUNT' | 'PUBLIC_PAYOUT' | 'PUBLIC_REFUND'; party: string; milestoneSeq: number | null;
@@ -510,6 +566,28 @@ export interface PublicPayout {
   heldReason?: 'WALLET' | 'PAYMENT' | null;
   createdAt: string; updatedAt: string;
 }
+/** A payout's payment on Bitcoin; `abandon` is the way out the server would accept now, `unchecked` that the chain could not be asked. */
+export interface BitcoinPayment {
+  state: 'PLANNED' | 'SIGNED' | 'BROADCAST' | 'CONFIRMED' | 'ABANDONED' | 'REORGED_AFTER_PAY' | 'ABANDONED_CONFLICTED';
+  txid: string | null; createdAt: string; abandon: 'unsigned' | 'conflicted' | null; unchecked?: true;
+}
+export interface BitcoinSweep { id: string; state: 'PLANNED' | 'BROADCAST'; txid: string; amount: string; createdAt: string; abandon: boolean; unchecked?: true }
+/** A payout taken as sent whose Bitcoin payment has not confirmed. */
+export interface UnconfirmedPayout {
+  id: string; status: 'PAID' | 'BURNED'; network: RailNetwork; destination: string; amount: string; net: string; currency: 'BTC';
+  dealId: string | null; purpose: string; party: string; milestoneSeq: number | null; redemptionRef: string; payment: BitcoinPayment;
+}
+/** The same for SettlX, over every deal: the latest, and how many in all. */
+export interface UncreditedPayments {
+  total: number;
+  rows: Array<{
+    txid: string; vout: number; network: RailNetwork; amount: string; kind: 'late' | 'too_small'; seenAt: string;
+    deal: { id: string; reference: string | null } | null;
+  }>;
+}
+/** What giving up a Bitcoin sweep or payment answers when it was done; a refusal carries NOT_ABANDONED and the reason. */
+export interface BitcoinAbandon { ok: true; abandoned: true; already?: boolean; reason: string; sweepId?: string; withdrawalId?: string }
+
 export interface DealPayouts {
   network: RailNetwork | null; withdrawFeeBps: number; payouts: PublicPayout[];
   /**
@@ -518,6 +596,15 @@ export interface DealPayouts {
    * waits on their deal address, still theirs, until the wallet can be paid.
    */
   waitingForWallet?: Array<{ party: 'SELLER' | 'BUYER'; amount: string }>;
+  /** What the amounts are in when not dollars: a deal in BTC. */
+  currency?: 'BTC';
+  /**
+   * A deal in BTC only: money no wallet is at fault for, waiting for the
+   * Bitcoin miner fee to fall (MINER_FEE) or to be known (NO_FEE_QUOTE).
+   */
+  heldAmounts?: Array<{ party: 'SELLER' | 'BUYER'; amount: string; reason: 'MINER_FEE' | 'NO_FEE_QUOTE' }>;
+  /** A deal in BTC, to its buyer and operators, in every state: what came and is not credited, nor refunded by itself. */
+  uncredited?: BitcoinUncredited;
 }
 
 export type ComplianceRead =
@@ -529,6 +616,10 @@ export interface ComplianceAccess { id: string; recordId: string; dealId: string
 
 export interface RailReserves {
   network: RailNetwork;
+  /** A Bitcoin network's entry: in BTC, one treasury key and no vault. */
+  currency?: 'BTC';
+  /** Bitcoin only: the most the treasury may hold (null: no ceiling), and whether it could not be read now (every figure is then zero). */
+  maxTreasury?: string | null; unavailable?: boolean;
   hot: { address: string; balance: string; target: string };
   inflow: string; vaultCap: string;
   vaults: Array<{ id: string; address: string; status: 'ANNOUNCED' | 'ACTIVE' | 'ROTATING' | 'RETIRED' | 'QUARANTINED'; balance: string; movable: boolean; unreadable: boolean; activeAt: string; createdAt: string; owners: string[] }>;
@@ -536,6 +627,9 @@ export interface RailReserves {
   /** `held` counts only vaults the engine can move; `atRisk` is what sits in the others, and `shortfall` what held lacks of backing + owed. */
   backing: string; owed: string; held: string; atRisk: string; shortfall: string; covered: boolean; reserved?: string;
 }
+
+/** What the escrow holds in BTC (null: it could not be read) and for how many active deals; absent with no Bitcoin rail and no deal in BTC. */
+export interface BtcEscrow { escrowTvl: string | null; activeDealCount: number }
 
 export interface WithdrawalBatchTerms {
   permit: TypedMessage; intents: TypedMessage[]; permitDeadline: string; destroy?: TypedMessage | null;
@@ -578,13 +672,13 @@ export interface Deal {
   buyerId: string;
   sellerId: string;
   totalAmount: string;
-  fundingCurrency: Currency;
-  payoutCurrency: Currency;
+  fundingCurrency: DealCurrency;
+  payoutCurrency: DealCurrency;
   /** Stamped at creation from the parties' shared mode; never changes. Secure deals show a "Privé" badge. */
   privacy: Mode;
   /** The one rail the deal funds and pays on, stamped at creation. */
   rail: Rail;
-  /** Fiat deals: the ISO 4217 currency. */
+  /** Fiat deals: the ISO 4217 currency. A deal in BTC: `BTC`. Any other crypto deal: none. */
   currency?: string | null;
   /** Public crypto deals: the rails network the money comes in and goes out on. */
   chain?: string | null;
@@ -1236,10 +1330,20 @@ export const api = {
   bridgeMap: () => req<BridgeMap>('GET', '/v1/rails/map'),
   /** Operators: payouts that keep failing after their burn. */
   stuckPayouts: () => req<StuckPayout[]>('GET', '/v1/rails/withdrawals/stuck'),
+  /** SettlX operators: Bitcoin payouts sent and not confirmed. */
+  unconfirmedBitcoinPayouts: () => req<UnconfirmedPayout[]>('GET', '/v1/rails/bitcoin/unconfirmed'),
+  /** SettlX operators: bitcoin that came too late or too small to be credited. */
+  uncreditedBitcoin: () => req<UncreditedPayments>('GET', '/v1/rails/bitcoin/uncredited'),
   dealPayouts: (dealId: string) => req<DealPayouts>('GET', `/v1/deals/${dealId}/payouts`),
   retryPayout: (id: string) => req<{ ok: boolean }>('POST', `/v1/rails/withdrawals/${id}/retry`, {}),
   /** Give a stuck payout back to the account it came from (passkey). */
   returnPayout: (id: string) => withStepUp<{ ok: boolean; txHash: string | null }>('POST', `/v1/rails/withdrawals/${id}/return`, {}),
+  /** SettlX operators, on the Bitcoin rail (passkey): give up a sweep the chain never saw, or a withdrawal's payment, unsigned or proven dead. */
+  abandonBitcoinSweep: (sweepId: string) => withStepUp<BitcoinAbandon>('POST', `/v1/rails/bitcoin/sweeps/${sweepId}/abandon`, {}),
+  abandonUnsignedBitcoinPayment: (redemptionRef: string) =>
+    withStepUp<BitcoinAbandon>('POST', `/v1/rails/bitcoin/payments/${redemptionRef}/abandon-unsigned`, {}),
+  abandonConflictedBitcoinPayment: (redemptionRef: string) =>
+    withStepUp<BitcoinAbandon>('POST', `/v1/rails/bitcoin/payments/${redemptionRef}/abandon-conflicted`, {}),
   /** SettlX operators: open a deal's compliance record (reason + passkey; logged). */
   complianceRecord: (dealId: string, reason: string) => withStepUp<ComplianceRead>('POST', `/v1/compliance/deals/${dealId}`, { reason }),
   complianceAccess: (dealId?: string) => req<ComplianceAccess[]>('GET', `/v1/compliance/access${dealId ? `?dealId=${dealId}` : ''}`),
@@ -1626,12 +1730,14 @@ export const api = {
     escrowTvl: { USDC: string; EURC: string };
     activeDealCount: number;
     feeAccount: { USDC: string; EURC: string };
+    btc?: BtcEscrow;
   }>('GET', '/v1/treasury/overview'),
 
   // operator dashboard KPIs: deal volume, controller performance, disputes/SLA, treasury
   dashboardKpis: () => req<{
     volume: {
-      byState: Array<{ state: string; count: number; totalAmount: string }>;
+      /** `totalAmount` leaves out the deals in BTC, summed in `btcTotalAmount`. */
+      byState: Array<{ state: string; count: number; totalAmount: string; btcTotalAmount?: string }>;
       avgSecsDraftToProposed: number | null;
       avgSecsProposedToAccepted: number | null;
       avgSecsAcceptedToActive: number | null;
@@ -1655,6 +1761,7 @@ export const api = {
       escrowTvl: { USDC: string; EURC: string };
       activeDealCount: number;
       feeAccount: { USDC: string; EURC: string };
+      btc?: BtcEscrow;
     };
   }>('GET', '/v1/dashboard/kpis'),
 
@@ -1673,8 +1780,9 @@ export const api = {
 
   createDeal: (b: {
     sellerId: string; totalAmount: string;
-    fundingCurrency: Currency; payoutCurrency: Currency;
-    /** Public deals only: the rail (the server presets it when only one is shared) and what that rail needs. */
+    /** Left out of a deal in BTC: the server stamps BTC on both. */
+    fundingCurrency?: Currency; payoutCurrency?: Currency;
+    /** Public deals only: the rail (the server presets it when only one is shared) and what that rail needs. `currency` is a fiat deal's, or BTC. */
     rail?: Rail; currency?: string; buyerBankAccountId?: string;
     chain?: string; buyerRefundWallet?: string;
     assetDescription?: string;

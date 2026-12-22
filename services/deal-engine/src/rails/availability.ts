@@ -1,5 +1,5 @@
 import { planLegs } from '@settlx/securex';
-import type { EvmNetwork } from '@settlx/shared';
+import type { Network } from './rail';
 
 /**
  * What each rail can pay out right now, and how a withdrawal is split.
@@ -16,7 +16,7 @@ import type { EvmNetwork } from '@settlx/shared';
  * customer's deposits on it.
  */
 
-export type Network = 'stellar-testnet' | EvmNetwork;
+export type { Network };
 
 export interface RailLimits {
   network: Network;
@@ -53,6 +53,65 @@ export async function readEachRail<T>(
       return unreadable(network);
     }
   }));
+}
+
+/** What a rail's limits are read from, one figure each, in mirror units of the rail's own mirror. */
+export interface RailReads {
+  /** What the hot wallet (Bitcoin: the treasury outputs N deep and unclaimed) can pay now. */
+  hot(): Promise<bigint>;
+  /** What vaults the engine can move hold (none on Bitcoin in Phase A). */
+  inVaults(): Promise<bigint>;
+  /** Deposits not yet swept. */
+  inflow(): Promise<bigint>;
+  /** Burned and not yet paid. */
+  owed(): Promise<bigint>;
+  /** Requested and not yet burned. */
+  queued(): Promise<bigint>;
+  /** The Issuer's backing of the rail's origin, in the token the rail mints. */
+  backing(): Promise<bigint>;
+  maxPerWithdrawal(): Promise<bigint | null>;
+}
+
+/**
+ * A rail's limits from its reads, in this order (as the routes always read
+ * them): capacity is what it holds less what it owes, `now` what the hot
+ * wallet can pay at once once owed and queued are taken off.
+ */
+export async function railLimitsOf(network: Network, r: RailReads): Promise<RailLimits & { now: bigint }> {
+  const hot = await r.hot();
+  const inVaults = await r.inVaults();
+  const inflow = await r.inflow();
+  const owed = await r.owed();
+  const queued = await r.queued();
+  const capacity = hot + inVaults + inflow - owed;
+  const backing = await r.backing();
+  const nowPart = hot - owed - queued;
+  return {
+    network, backing, capacity: capacity > 0n ? capacity : 0n, queued,
+    maxPerWithdrawal: await r.maxPerWithdrawal(),
+    now: nowPart > 0n ? nowPart : 0n,
+  };
+}
+
+/**
+ * What a mirror's supply is backed by: the Issuer's backing, in that mirror,
+ * of every origin it was ever minted under (read from its own Issued events),
+ * and the part of it under origins this deployment no longer runs. Each
+ * mirror against its own origins: the USD mirror's supply is never compared
+ * with a Bitcoin origin's mBTC backing, nor mBTC's with a USD rail's.
+ */
+export async function backedByOrigins(
+  origins: Iterable<string>, known: Iterable<string>, backingOf: (origin: string) => Promise<bigint>,
+): Promise<{ backed: bigint; earlierOrigins: bigint }> {
+  const knownSet = new Set([...known].map((o) => o.toLowerCase()));
+  let backed = 0n;
+  let earlierOrigins = 0n;
+  for (const o of origins) {
+    const b = await backingOf(o);
+    backed += b;
+    if (!knownSet.has(o.toLowerCase())) earlierOrigins += b;
+  }
+  return { backed, earlierOrigins };
 }
 
 /** What the rail can pay out now, across all the payments asked of it. */

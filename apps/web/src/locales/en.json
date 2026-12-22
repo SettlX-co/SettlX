@@ -2475,5 +2475,211 @@
     "invalidPct": "A percentage from {{min}} to {{max}}, with two decimals at most.",
     "invalidTerm": "A whole number of days from {{min}} to {{max}}.",
     "saved": "Setting saved."
+  },
+  "btc": {
+    "testNetwork": "Test network",
+    "testTitle": "{{chain}} is a test network",
+    "testBody": "Use test bitcoin only: it is worth nothing, and real bitcoin cannot be used here.",
+    "sats": "{{sats}} sats",
+    "create": {
+      "option": "BTC (Bitcoin)",
+      "amountHint": "In BTC, up to 6 decimals, for example 0.05.",
+      "amountInvalid": "Enter an amount in BTC above zero, for example 0.05.",
+      "amountDecimals": "A deal in BTC takes at most 6 decimals.",
+      "both": "A deal in BTC is paid in and paid out in BTC, on Bitcoin only. Nothing is converted.",
+      "sellerNoCrypto": "You or this seller do not deal in crypto, so this deal cannot be in BTC. Choose another currency or another seller.",
+      "unavailable": "Deals in BTC are not available right now. Choose another currency.",
+      "minerFee": "Bitcoin also charges a miner fee on every payout and refund. It is taken from the amount sent and changes with the day.",
+      "noInspections": "Inspections ordered through SettlX are not available on a deal in BTC.",
+      "refundWalletHint": "Refunds, and what is left of the guaranty fund, are sent in BTC to this address. Check it: it cannot be changed once the deal is created."
+    },
+    "address": {
+      "SHAPE": "This is not a complete Bitcoin address. Copy it again from your wallet.",
+      "NETWORK": "This address belongs to another Bitcoin network. For {{chain}}, give one that starts with {{starts}}."
+    },
+    "accept": {
+      "hint": "Give the {{chain}} address you want to be paid at. You are paid in BTC, less the {{transfer}}% transfer fee and the Bitcoin miner fee at the time of each payout."
+    },
+    "fund": {
+      "needs": "This deal needs {{needed}} BTC: the price plus the 10% guaranty fund, which also pays the {{fee}}% deal fee (what is left of it comes back to you at the end). {{balance}} BTC has arrived so far.",
+      "missing": "Still missing: {{missing}} BTC after the transfer fee.",
+      "openHint": "You get a Bitcoin address made for this deal alone. The amount to send is a little more than what is missing: the {{pct}}% transfer fee is taken from it.",
+      "loading": "Reading what this deal needs…",
+      "paused": "Bitcoin payments are paused on SettlX right now, so this deal cannot be funded yet. Do not send anything to an address you saved earlier. This page checks again by itself.",
+      "rest": "A part has come already. Send only what is still missing.",
+      "onItsWay": "{{amount}} BTC is on its way: Bitcoin shows it, and it is not counted yet. Do not send it again.",
+      "wait": "Your payment is on its way. There is nothing more to send.",
+      "newTitle": "Do not pay the address you were given",
+      "newBody": "It has reached its time limit: a payment sent to it now would not be counted. Forget it if you saved it, and get a new one here.",
+      "newButton": "Get a new address",
+      "late": "{{amount}} BTC came after the time limit of its address, so it was not counted, and it is not refunded by itself. SettlX has it: contact them with this transaction.",
+      "tooSmall": "{{amount}} BTC came, too small to be counted. It does not reduce what you have to send.",
+      "tooSmallAfter": "{{amount}} BTC came, too small to be counted, and it is not refunded by itself. Contact SettlX with this transaction."
+    },
+    "pay": {
+      "title": "Send exactly this amount",
+      "titleRest": "Send what is missing",
+      "address": "Bitcoin address",
+      "network": "Network",
+      "copyAmount": "Copy the amount",
+      "copyAddress": "Copy the address",
+      "copyNetwork": "Copy the network",
+      "copied": "Copied",
+      "copyFailed": "Select it to copy",
+      "feeIncluded": "The {{pct}}% transfer fee ({{fee}} BTC) is already in this amount: {{net}} BTC goes to the deal.",
+      "walletFee": "Your wallet adds its own miner fee on top. From an exchange, check that the full amount arrives: some take their fee out of it.",
+      "onlyNetwork": "Send bitcoin on {{chain}} only. Anything else sent here is not credited.",
+      "time": "Bitcoin adds a block about every 10 minutes, and we wait for several before the payment counts. Allow an hour or more.",
+      "openWallet": "Open in a Bitcoin wallet",
+      "scan": "Scan with a Bitcoin wallet: it fills in the address and the amount.",
+      "deadline": "Send it before {{date}}. After that, this address no longer counts what it receives.",
+      "already": "Already sent it? Do not send it again: a payment can take a while to show here.",
+      "marked": "You told us you sent {{amount}} BTC. It shows here as soon as Bitcoin has it. Already sent? Do not send it again: it can take a while to show.",
+      "unmark": "I have not sent it: show the address"
+    },
+    "progress": {
+      "waiting": "Nothing seen yet. A payment shows a few minutes after it leaves your wallet; an exchange can take longer to send it.",
+      "counted": "Counted on your deal",
+      "seen": "Seen on {{chain}}",
+      "confirming": "A block comes about every 10 minutes. You can close this page: it goes on by itself.",
+      "held": "The payment is confirmed and SettlX has it, but its Bitcoin treasury is at its limit. It is counted by itself as soon as there is room. There is nothing to send again.",
+      "reorganised": "Bitcoin dropped this payment after it was counted. It still counts for your deal, and SettlX is looking into it. Do not send it again."
+    },
+    "out": {
+      "minerFee": "Bitcoin miner fee: taken from each payout and refund, at the price of the day.",
+      "status": {
+        "REQUESTED": "Queued",
+        "BURNED": "Being sent",
+        "PAID": "Sent",
+        "HELD": "Held"
+      },
+      "sent": "{{net}} BTC sent",
+      "toSend": "{{net}} BTC to be sent",
+      "parts": "{{gross}} BTC, less {{transfer}} BTC transfer fee and {{miner}} BTC miner fee",
+      "partsOne": "{{gross}} BTC, less {{fee}} BTC of fees",
+      "finality": "“Sent” means the payment is with the Bitcoin network. It is final once confirmed, often within the hour: open the transaction to follow it.",
+      "loading": "Reading the payouts…",
+      "unreadable": "The payouts could not be read. This page tries again in a few seconds."
+    },
+    "held": {
+      "mine": "{{amount}} BTC is held for you",
+      "SELLER": "{{amount}} BTC is held for the seller",
+      "BUYER": "{{amount}} BTC is held for the buyer",
+      "MINER_FEE": "It is too small to send today: the Bitcoin miner fee would take too much of it. The wallet is not the problem. We try again every few minutes, and it goes out once the fee is low enough.",
+      "NO_FEE_QUOTE": "The Bitcoin miner fee cannot be read right now. The wallet is not the problem. We try again every few minutes, and it goes out once the fee is known."
+    },
+    "wallet": {
+      "mineBody": "{{amount}} BTC released to you cannot be sent: the address given on this deal cannot be paid. The money is still yours. Contact SettlX.",
+      "otherBody": "{{amount}} BTC released cannot be sent: the address they gave on this deal cannot be paid. The money is still theirs."
+    },
+    "refusal": {
+      "CURRENCY_NOT_SUPPORTED": "BTC is not possible here. Only a public deal paid in crypto can be in BTC, and it takes no inspection, guaranty fund top-up, loan or back-to-back purchase.",
+      "CURRENCY_CHAIN_MISMATCH": "This currency and this network do not go together: BTC is paid on Bitcoin, every other currency on its own networks. Choose again.",
+      "CURRENCY_TOKEN_MISSING": "SettlX cannot handle this deal's currency right now. Nothing was done. Try again later, and contact SettlX if it lasts.",
+      "DEAL_CLOSED": "This deal is over: nothing more can be paid into it. Do not send anything.",
+      "WALLET_CANNOT_RECEIVE": "SettlX cannot pay to this address. Give a receiving address from your own Bitcoin wallet, never one SettlX showed you for a deposit.",
+      "RAIL_UNAVAILABLE": "Bitcoin cannot be reached right now, so this could not be checked. Nothing was done: try again in a few minutes.",
+      "tooSmall": {
+        "FUND": "This price is too small for Bitcoin. At the end, {{left}} BTC of the guaranty fund comes back to you, and Bitcoin can carry no less than {{least}} BTC to this wallet now (that includes {{miner}} BTC of miner fee). Set the price to {{price}} BTC or more.",
+        "PRICE": "This price, {{amount}} BTC, is too small for Bitcoin: a payment to this wallet takes at least {{least}} BTC now (that includes {{miner}} BTC of miner fee). Set a higher price.",
+        "TRANCHE": "The smallest payment of this deal is {{amount}} BTC, too small for Bitcoin: a payment to this wallet takes at least {{least}} BTC now (that includes {{miner}} BTC of miner fee). It takes a higher price, or fewer milestones.",
+        "REFUND": "The smallest refund of this deal is {{amount}} BTC, too small for Bitcoin: a payment to the buyer's wallet takes at least {{least}} BTC now (that includes {{miner}} BTC of miner fee). It takes a higher price, or fewer milestones.",
+        "DEPOSIT": "With this deposit, {{amount}} BTC would be on the deal, too little to be refunded: a payment to your wallet takes at least {{least}} BTC now (that includes {{miner}} BTC of miner fee). Send more at once.",
+        "OTHER": "An amount of this deal is too small for Bitcoin to carry now: choose a larger one. ({{detail}})"
+      }
+    },
+    "ops": {
+      "apart": "In BTC, never added to the dollar figures.",
+      "treasury": "In the treasury",
+      "atRisk": "At risk (one key, no vault)",
+      "free": "Can be paid out now",
+      "securex": "SecureX, in BTC",
+      "toPayOut": "Hot wallet (payouts to go out)",
+      "unread": "Deal addresses that could not be read: {{count}}. Their BTC is missing from these figures.",
+      "backed": "All the BTC minted on SecureX is backed by bitcoin",
+      "mirrorUnread": "The BTC minted on SecureX cannot be read right now, so it is not checked",
+      "payoutsMatch": "The hot wallet holds exactly the BTC payouts still to go out",
+      "payoutsDiffer": "difference {{diff}} BTC: a payout waiting for its miner fee, or a fault if it lasts",
+      "noReturn": "No SecureX account holds BTC, so this cannot be returned to one: press Retry. If its Bitcoin payment can no longer go through, a button above gives that payment up first.",
+      "unavailable": "Bitcoin cannot be read right now, so the treasury's figures are not shown. This page tries again by itself.",
+      "treasuryHolds": "Treasury: {{amount}}",
+      "noVault": "One key on SettlX's server and no vault behind it: everything in it is at risk.",
+      "ceiling": "Ceiling: {{amount}}. A deposit that would take the treasury above it waits.",
+      "noCeiling": "No ceiling is set.",
+      "reserved": "Set aside for deals in BTC: {{amount}}",
+      "volume": "BTC volume",
+      "volumeHint": "Every deal in BTC, whatever its state. Counted apart, never converted.",
+      "otherVolume": "Total volume (without BTC)",
+      "tvl": "Escrow TVL (BTC)",
+      "tvlHint": "Active deals in BTC: {{count}}",
+      "tvlUnread": "Cannot be read right now",
+      "minutes": "{{n}} min",
+      "paymentLine": "Bitcoin payment: {{state}} · prepared {{age}} ago",
+      "noPayment": "No Bitcoin payment prepared yet.",
+      "payment": {
+        "PLANNED": "prepared, not signed",
+        "SIGNED": "signed, not sent yet",
+        "BROADCAST": "sent, not confirmed",
+        "CONFIRMED": "confirmed",
+        "REORGED_AFTER_PAY": "dropped by Bitcoin after it was confirmed",
+        "ABANDONED": "given up before it was signed",
+        "ABANDONED_CONFLICTED": "given up, it could never confirm"
+      },
+      "unchecked": "Bitcoin cannot be read right now, so it is not known whether this can still go through.",
+      "sweep": "Open sweep",
+      "sweepLine": "{{state}} · prepared {{age}} ago",
+      "sweepState": {
+        "PLANNED": "signed, not sent yet",
+        "BROADCAST": "sent, not confirmed"
+      },
+      "unconfirmed": "Bitcoin payouts not confirmed yet",
+      "unconfirmedHint": "Sent, and waiting for Bitcoin: there is normally nothing to do. A button shows only on one that can never confirm.",
+      "heldTitle": "Held Bitcoin payouts",
+      "heldCount": "Bitcoin payouts held: {{count}}. Their payment did not go through, and is tried again by itself",
+      "heldHint": "A Bitcoin payout is held when its payment did not go through: the wallet is rarely the reason. SettlX tries it again every few minutes. There is something to do only when a button shows: its payment can never confirm, and giving it up lets the payout be paid again.",
+      "uncredited": "Bitcoin received and not credited",
+      "uncreditedHint": "It came after the time limit of its address, or was too small. Nothing sends it back by itself: agree with the buyer of the deal, who sees it too.",
+      "uncreditedKind": {
+        "late": "too late",
+        "too_small": "too small"
+      },
+      "seenAgo": "seen {{age}} ago",
+      "noDeal": "no deal",
+      "uncreditedMore": "Showing the latest {{shown}} of {{total}}."
+    },
+    "rescue": {
+      "button": "Give it up…",
+      "confirm": "Give it up",
+      "keep": "Change nothing",
+      "sweep": {
+        "title": "Give up a sweep",
+        "when": "A sweep gathers deposits into the treasury. Use this when Bitcoin never received it and it keeps the next ones waiting.",
+        "effect": "The sweep is dropped for good and its deposits go into the next one. Refused if Bitcoin knows the sweep, or if one of its deposits was already spent.",
+        "done": "Done. Its deposits go into the next sweep."
+      },
+      "unsigned": {
+        "title": "Give up a payment that was never signed",
+        "when": "For a stuck payout whose Bitcoin payment was prepared but never signed, so never sent. A held payout is tried again by itself and is not accepted here.",
+        "effect": "The coins set aside for it are freed. The payout stays stuck and is still owed: press Retry on it afterwards, or nobody is paid.",
+        "done": "Done. The payout is still owed: press Retry on it now."
+      },
+      "conflicted": {
+        "title": "Give up a payment that can never confirm",
+        "when": "For a payment that was signed, and that Bitcoin can no longer confirm because another transaction spent the same coins.",
+        "effect": "The payout goes back to stuck and is still owed: press Retry and it is paid again, with a new transaction. Refused unless Bitcoin proves the first one dead, so that nobody is paid twice.",
+        "done": "Done. The payout is among the stuck ones and still owed: press Retry on it now."
+      },
+      "refusal": {
+        "BITCOIN_PASS_RUNNING": "SettlX was working on Bitcoin at that moment, so nothing was changed. Try again in a minute: your passkey is asked again.",
+        "NOT_ABANDONED": "Nothing was changed: it could not be shown to be dead. The check says: {{detail}}",
+        "WRONG_WITHDRAWAL_STATUS": "Nothing was changed: this payout is not in a state this applies to. The check says: {{detail}}"
+      }
+    },
+    "testOthers": "Testnet4 and Signet are other networks, though their addresses look the same: bitcoin sent there never arrives.",
+    "cancel": {
+      "refund": "The bitcoin counted on this deal comes back to your refund wallet on {{chain}}, less the {{transfer}}% transfer fee, taken once on the way in and once on the way out, and the Bitcoin miner fee of the day. Cancelling does not stop a payment Bitcoin has not confirmed yet: it is refunded once confirmed, which can take an hour or more. A refund too small for the miner fee waits until the fee falls. Send nothing more. Your key vault may ask you to sign the refund permit first.",
+      "uncounted": "{{amount}} BTC does not come back by itself: it came too late or was too small to be counted. Contact SettlX about it, with the transactions shown on this page.",
+      "uncountedUnknown": "A payment that came too late, or was too small to be counted, does not come back by itself: contact SettlX about it."
+    }
   }
 }

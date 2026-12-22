@@ -1,4 +1,4 @@
-import { availableOn, checkLegs, proposeSplit, readEachRail, unreadableRail, type RailLimits } from './availability';
+import { availableOn, backedByOrigins, checkLegs, freeOn, proposeSplit, railLimitsOf, readEachRail, unreadableRail, type RailLimits } from './availability';
 
 const M = 1_000_000n * 1_000_000n; // one million, in 6-decimal units
 const fmt = (v: bigint) => (Number(v) / 1e6).toString();
@@ -80,5 +80,59 @@ describe('one rail that cannot be read', () => {
     expect(warned).toEqual([['base-sepolia: could not read the rail; it pays nothing out until it can be read', 'Error: rpc down']]);
     expect(availableOn(limits[1])).toBe(0n);
     expect(proposeSplit(limits, 5n * M)!.map((l) => l.network).sort()).toEqual(['ethereum-sepolia', 'stellar-testnet']);
+  });
+});
+
+describe("a rail's limits from its reads (railLimitsOf)", () => {
+  const reads = (f: { hot: bigint; inVaults?: bigint; inflow?: bigint; owed?: bigint; queued?: bigint; backing: bigint }, order: string[] = []) => ({
+    hot: async () => { order.push('hot'); return f.hot; },
+    inVaults: async () => { order.push('inVaults'); return f.inVaults ?? 0n; },
+    inflow: async () => { order.push('inflow'); return f.inflow ?? 0n; },
+    owed: async () => { order.push('owed'); return f.owed ?? 0n; },
+    queued: async () => { order.push('queued'); return f.queued ?? 0n; },
+    backing: async () => { order.push('backing'); return f.backing; },
+    maxPerWithdrawal: async () => { order.push('max'); return null; },
+  });
+
+  it('is what the routes always computed: capacity is held less owed, now is the hot wallet less owed and queued, in the same read order', async () => {
+    const order: string[] = [];
+    expect(await railLimitsOf('stellar-testnet', reads({ hot: 100n, inVaults: 50n, inflow: 7n, owed: 20n, queued: 30n, backing: 90n }, order))).toEqual({
+      network: 'stellar-testnet', backing: 90n, capacity: 137n, queued: 30n, maxPerWithdrawal: null, now: 50n,
+    });
+    expect(order).toEqual(['hot', 'inVaults', 'inflow', 'owed', 'queued', 'backing', 'max']);
+    expect(await railLimitsOf('stellar-testnet', reads({ hot: 10n, owed: 30n, queued: 5n, backing: 90n }))).toMatchObject({ capacity: 0n, now: 0n });
+  });
+
+  it('frees min(backing, capacity) less what is queued, never below zero', async () => {
+    expect(freeOn(await railLimitsOf('bitcoin-testnet', reads({ hot: 100n, backing: 60n, queued: 10n })))).toBe(50n);
+    expect(freeOn(await railLimitsOf('bitcoin-testnet', reads({ hot: 40n, backing: 60n, queued: 10n })))).toBe(30n);
+    expect(freeOn(await railLimitsOf('bitcoin-testnet', reads({ hot: 40n, backing: 60n, queued: 99n })))).toBe(0n);
+  });
+});
+
+describe("what a mirror's supply is backed by (backedByOrigins)", () => {
+  const USD_O = ['0xstellar', '0xsepolia'];
+  const BTC_O = '0xbitcoin';
+  // The Issuer keeps backing per (token, origin): the USD mirror has nothing under the Bitcoin origin, mBTC everything there.
+  const usd: Record<string, bigint> = { '0xstellar': 700n, '0xsepolia': 300n, '0xold': 5n, [BTC_O]: 0n };
+  const mbtc: Record<string, bigint> = { [BTC_O]: 42n };
+
+  it("sums the USD mirror's own origins, a Bitcoin origin known or not: the check holds with a Bitcoin rail running", async () => {
+    const issuedInUsd = ['0xstellar', '0xsepolia', '0xold'];
+    const r = await backedByOrigins(issuedInUsd, [...USD_O, BTC_O], async (o) => usd[o] ?? 0n);
+    expect(r).toEqual({ backed: 1_005n, earlierOrigins: 5n });
+    const usdSupply = 1_005n;
+    expect(usdSupply === r.backed).toBe(true);
+  });
+
+  it("compares mBTC's supply with the Bitcoin origins' backing read in mBTC, never the USD mirror's", async () => {
+    const r = await backedByOrigins([BTC_O], [BTC_O], async (o) => mbtc[o] ?? 0n);
+    expect(r).toEqual({ backed: 42n, earlierOrigins: 0n });
+    // Read in the USD mirror the Bitcoin origin backs nothing: 42 mBTC minted would look unbacked.
+    expect((await backedByOrigins([BTC_O], [BTC_O], async (o) => usd[o] ?? 0n)).backed).toBe(0n);
+  });
+
+  it('matches origins whatever their case', async () => {
+    expect(await backedByOrigins(['0xAB'], ['0xab'], async () => 3n)).toEqual({ backed: 3n, earlierOrigins: 0n });
   });
 });

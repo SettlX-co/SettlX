@@ -1,12 +1,12 @@
 import 'dotenv/config';
 import Fastify from 'fastify';
 import { DealRepository, FundingClaimRefused } from './deal.repository';
-import { returnStuckPayout } from './accounts/returns';
+import { PayoutNotReturnableError, returnStuckPayout } from './accounts/returns';
 import { isPublicPurpose, publicWalletReceives } from './rails/public-payouts';
 import { buyerStillFunding as stillFunding, dealDepositProgressRefusal, heldReasonOf, isWaitingForWallet, splitStuckAndHeld } from './rails/public-views';
 import { dealKeyLocked, dealKeyRegistrationRefusal, dealPqRegistrationRefusal } from './deal-key-registration';
 import { checkHybridSettings, pqVerifierSetting } from './securex/pq-deal';
-import { cancelActor, cancelRefusal, finaliseUnderWay } from './deal-cancel';
+import { cancelActor, cancelRefusal, finaliseUnderWay, permitBeforeCancel } from './deal-cancel';
 import { recordMilestoneReleased, type MilestoneReleasedDeps } from './milestone-released';
 import {
   hotWallet, hotWalletFor, hotBalance, ensureIssuerApproval, canCollect, collectedFrom, returnPermitPayload, applyReturnPermit,
@@ -15,7 +15,7 @@ import { hotWalletAgainstAccounts } from './accounts/hot-wallet-check';
 import { AccountShortError, balanceOf, credit, debit, entriesOf, hasEntry, totalBalances } from './accounts/ledger';
 import { ReleaseOrchestrator } from './release.orchestrator';
 import { verifyChain } from './audit';
-import { DealContext, isEvmNetwork, verifyPqProof } from '@settlx/shared';
+import { BITCOIN_NETWORKS, BTC, DealContext, bitcoinNetwork, isEvmNetwork, verifyPqProof } from '@settlx/shared';
 import { platformKemPublicKey, wellFormedSealedShare } from './vault-kem';
 import { db, schema } from './db/client';
 import { eq } from 'drizzle-orm';
@@ -30,7 +30,7 @@ import { checkApprovalSignature, type Approver } from './securex/approvals';
 import { parseAction, payloadFor, displayToBase, chargeActionName, type SecurexAction } from './securex/actions';
 import { securexEnv, securexClient, dealToken, dealKeyLookup, securexSettlement, securexReader, dealPqLive, dealPartyKey } from './securex/runtime';
 import { ethers, keccak256, toUtf8Bytes } from 'ethers';
-import { amountsOf, chainDealId } from './securex/actions';
+import { amountsOf, chainDealId, trancheOf } from './securex/actions';
 import { NONCE } from './securex/nonces';
 import { activateNonceRefusal, expectedRelease, releaseMismatch, releaseNonceSeq } from './securex/relay';
 import { keyAddress, platformPqCommitments, platformPqKey, verifyEscrowSignature, verifyPartySignature } from './securex/seats';
@@ -42,13 +42,33 @@ import { startCompliance, readCompliance, complianceAccessLog, complianceEnabled
 import { startMail } from './mail/runtime';
 import { mailConfig } from './mail/sender';
 import { LOGGER_OPTIONS, redactedNotFound } from './log-redact';
-import { startRails, availableRails, publicPayoutDeps, RAILS_EVERY_MS, type Network } from './rails/runtime';
-import { blockSecondsOf, hotBalanceOf, maxPerWithdrawalOf, originOf, railDescription, railOf, railUnitsOf } from './rails/rail-of';
-import { reserveDrivers, reservePolicy, reserveReport, reservesPass, sumByMovable, vaultHoldings } from './rails/reserves';
-import { checkEvmTokens, checkMirrorDecimals, depositWallet, devnetDeposit, devnetMintTo, evmRail, evmRails, evmRedemptionRef, recentLogs, tokenUnitsOf } from './rails/evm';
-import { freeOn, checkLegs, proposeSplit, readEachRail, unreadableRail, type RailLimits } from './rails/availability';
+import { errorReply } from './error-reply';
+import { dealDepositRail, pickRail } from './rails/deal-rail';
+import { onDealAddresses } from './rails/deal-addresses';
+import { mirrorDecimalsOn } from './rails/mirror-currency';
+import { startRails, bitcoinGate, availableRails, dealRails, publicPayoutDeps, RAILS_EVERY_MS, runningRails, type Network } from './rails/runtime';
+import { BitcoinAdapter } from './rails/bitcoin/adapter';
+import { bitcoinMapEntry, bitcoinReserveReport, unavailableBitcoinReserve } from './rails/bitcoin/reserve';
+import { bitcoinPaymentRequest } from './rails/bitcoin/fees';
+import { acceptTooSmall, partDepositTooSmall, refundsTooSmall, type payoutTooSmall } from './rails/bitcoin/minimum';
+import { reservesView } from './rails/reserves/view';
+import { bitcoinPaymentStore, bitcoinSweepStore } from './rails/bitcoin/store';
+import { btcOnSecurex } from './rails/bitcoin/on-securex';
+import { bitcoinDepositFacts, bitcoinDepositView, bitcoinPaymentsOf, bitcoinSweepsOf, bitcoinUnconfirmedOf, bitcoinUncreditedOf, type BitcoinDepositView } from './rails/bitcoin/views';
+import { bitcoinFunding, bitcoinOnItsWay, bitcoinUncredited, fundingSeenBy } from './rails/bitcoin/funding-view';
+import { depositProgressVisibleTo } from './rails/bitcoin/deposit-progress';
+import { platformFeesPaid } from './rails/bitcoin/read-store';
+import { BITCOIN_PASS_LOCK_NAMESPACE, bitcoinAlarms } from './rails/bitcoin/tick';
+import {
+  abandonConflictedAsOperator, abandonSweepAsOperator, abandonUnsignedAsOperator, redemptionRefRefusal, sweepIdRefusal, type BitcoinOperatorDeps,
+} from './rails/bitcoin/operator';
+import { btcAmountsWaiting, type HeldAmount } from './rails/btc-waiting';
+import { bitcoinMinimumsOn, bitcoinRailForOnePass, bitcoinWalletRefusal, blockSecondsOf, btcMirrorOn, hotBalanceOf, knownRail, maxPerWithdrawalOf, originOf, railBackingOf, railFor, railUnitsOf } from './rails/rail-of';
+import { depositQuote, withdrawalAmounts, type DepositWant, type OpenedDeposit, type Redemption } from './rails/rail';
+import { reserveDrivers, reservePolicy, reserveReport, reservesPass, sumByMovable, vaultHoldings, withPassLock } from './rails/reserves';
+import { checkEvmTokens, checkMirrorDecimals, depositWallet, devnetMintTo, evmRail, evmRails, recentLogs, tokenUnitsOf } from './rails/evm';
+import { backedByOrigins, freeOn, checkLegs, proposeSplit, railLimitsOf, readEachRail, unreadableRail, type RailLimits } from './rails/availability';
 import { applyReserve, reservedByChain } from './rails/reserve';
-import { newAccountRef } from './deposit-intent';
 import multipart from '@fastify/multipart';
 import { encryptDocument, decryptDocument } from './doc-crypto';
 import { putBlob, getBlob, deleteBlob } from './blob-store';
@@ -75,9 +95,9 @@ import * as mfa from './mfa';
 import { initSecrets, secretOrUndefined, secretProvider, BOOT_SECRETS } from './secrets';
 import { stepUpAction, parseStepUpOperation, type StepUpOperation } from './step-up';
 import { permittedApprover, custodianMayPerform, type ApproverIdentity } from './approvers';
-import { checkCreate, checkAccept, railsAllowed, walletReceives, type Party } from './modes';
+import { checkCreate, checkAccept, normaliseWallet, railsAllowed, walletReceives, type Party } from './modes';
 import { checkPartyPermit } from './party-permit';
-import { offeredCurrencies, currencyRemovalRefusal, mayActForBank, bankOrigin, CurrencyTokenMissingError } from './fiat/banks';
+import { offeredCurrencies, currencyRemovalRefusal, mayActForBank, bankOrigin, CurrencyTokenMissingError, reservedCurrencyRefusal } from './fiat/banks';
 import { backingRow, withReport, type BackingRow } from './fiat/backing';
 import { arrivalAmounts, baseToMoney, centsText, fiatWireAmount, moneyToBase } from './fiat/amounts';
 import {
@@ -91,7 +111,7 @@ import {
   parseMode, parseRails, normaliseCurrency, fundingBlocked, accountRefused,
   publicOffSecurex, depositChainRefused, depositNetworksFor, permitRequired, accountMayFund, mustWaitForDeposit, dealWithdrawalRefused,
   INVITED_SELLER, secureInvitePending, parseBankAccount, UUID_RE, modeChangeBlock, acceptRefusedInState,
-  legacyLifecycleRefused,
+  legacyLifecycleRefused, isBtcDeal, btcProductRefusal, depositClosedRefusal,
   parseSeenAt, verifyBlockedByKyc,
 } from './modes-guards';
 import { registerInspectionRoutes } from './inspections/routes';
@@ -104,6 +124,7 @@ import { registerDealDocumentRoutes } from './deal-documents';
 import { partyAllows, sidesOnDeal } from './b2b/trader';
 import { b2bExtras, dealForViewer, hidesSellerMoney, verdictsOf, type Viewer } from './b2b/view';
 import { feeLines } from './b2b/purchase';
+import { DealAmountError, canonicalDealAmount, dealFee, dealSum, trancheTexts } from './deal-amount';
 import {
   checkPurchaseAccept, dealAddressRefusal, disputableFrom, managedRefusal, purchaseCancelRefusal, requiredChainOf, saleAcceptRefusal,
   settlxReleaseRefusal,
@@ -175,6 +196,8 @@ const app = Fastify({
   ...(TRUST_PROXY_HOPS > 0 ? { trustProxy: TRUST_PROXY_HOPS } : {}),
 });
 app.setNotFoundHandler(redactedNotFound);
+// A deal whose token cannot be resolved says so; every other error is Fastify's own reply (error-reply.ts).
+app.setErrorHandler(errorReply);
 
 // Cross-site deployments (frontend and API on different registrable domains, e.g.
 // Vercel + a bare API host) need sameSite:'none'+secure — which only works over HTTPS.
@@ -412,7 +435,7 @@ function approverNames(p: any): string[] {
 
 const dealKeyAddress = dealKeyLookup(repo);
 
-/** A deal's mirror token, client, env and hot wallet: the USDC mirror's for a crypto deal, its currency's for a fiat one. */
+/** A deal's mirror token, client, env and hot wallet: the USDC mirror's for a crypto deal in USD, mBTC's for a BTC one, its currency's for a fiat one. */
 async function dealChain(deal: any) {
   const token = await dealToken(repo, deal);
   const hw = hotWallet();
@@ -542,6 +565,8 @@ async function gateSecurexApproval(
   extra: { chargeAmount?: bigint } = {},
 ): Promise<boolean> {
   if (chainOf(deal) !== 'securex') return true;
+  const noCharge = action.kind === 'charge' ? btcProductRefusal(deal, 'INSPECTION') : null;
+  if (noCharge) { sendRefusal(reply, noCharge); return false; }
   // Checked against the deal's own token: a fiat deal's permit is in its currency's mirror.
   const token = await dealToken(repo, deal);
   let chargeAmount: bigint | undefined = action.kind === 'charge' ? extra.chargeAmount : undefined;
@@ -583,6 +608,8 @@ async function gateSecurexApproval(
 async function chargeSignPayload(
   deal: any, userId: string, action: SecurexAction, amount: bigint,
 ): Promise<{ payload: unknown; address: string } | { refusal: { status: number; code: string; error: string } }> {
+  const noCharge = btcProductRefusal(deal, 'INSPECTION');
+  if (noCharge) return { refusal: noCharge };
   const own = await dealKeyAddress(userId, deal.id);
   if (!own) return { refusal: { status: 409, code: 'DEAL_KEY_REQUIRED', error: 'register your key for this deal first' } };
   const { env } = await dealChain(deal);
@@ -722,10 +749,6 @@ const emptyContext: DealContext = {
 
 const TIMELOCK_PRESETS = [14, 30, 60, 90, 120, 180].map((d) => d * 24 * 3600);
 
-function computeFee(totalAmount: string | number, feeBps: number): string {
-  return ((Number(totalAmount) * feeBps) / 10_000).toFixed(7);
-}
-
 // Deal creation: buyer derived from session; created in DRAFT (terms/milestones added after)
 const INCOTERMS_2020 = ['EXW', 'FCA', 'FAS', 'FOB', 'CFR', 'CIF', 'CPT', 'CIP', 'DAP', 'DPU', 'DDP'] as const;
 
@@ -742,8 +765,9 @@ const createDealSchema = {
       // sign, exponents, "NaN"/"Infinity" and anything non-numeric. Found by
       // testing: without this, "not-a-number" reached the INSERT and failed
       // as a raw, query-dumping 500, and "-500" was silently accepted,
-      // creating a negative-amount DRAFT deal.
-      totalAmount: { type: 'string', pattern: '^\\d+(\\.\\d{1,2})?$' },
+      // creating a negative-amount DRAFT deal. Up to 6 decimals for a deal in
+      // BTC; the route refuses more than 2 for any other (deal-amount.ts).
+      totalAmount: { type: 'string', pattern: '^\\d+(\\.\\d{1,6})?$' },
       lcMode: { type: 'boolean' },
       assetDescription: { type: 'string' },
       productType: { type: 'string', enum: ['AGRI', 'METALS', 'MACHINERY', 'TEXTILE', 'CHEMICALS', 'ENERGY', 'OTHER'] },
@@ -764,7 +788,8 @@ const createDealSchema = {
       // Platform modes: the deal's one rail, and what that rail needs. Fiat:
       // the currency (ISO 4217, any case: the route upper-cases it) and the
       // buyer's refund account. Public crypto: the chain and the buyer's
-      // refund wallet on it. A secure deal needs none of these.
+      // refund wallet on it, and `currency: 'BTC'` for a deal in BTC (USD
+      // otherwise). A secure deal needs none of these.
       rail: { type: 'string', enum: ['CRYPTO', 'FIAT'] },
       currency: { type: 'string', pattern: '^[A-Za-z]{3}$' },
       buyerBankAccountId: { type: 'string' },
@@ -1598,15 +1623,17 @@ app.post('/v1/deals', { schema: createDealSchema, preHandler: requireAuth }, asy
     typeof b.buyerBankAccountId === 'string' && UUID_RE.test(b.buyerBankAccountId)
       ? repo.getBankAccount(b.buyerBankAccountId) : Promise.resolve(null),
   ]);
+  const currency = normaliseCurrency(b.currency);
   const checked = checkCreate({
     buyer: buyerC, seller: sellerC, rail: b.rail,
-    currency: normaliseCurrency(b.currency), offeredCurrencies: offered, sellerCurrencies: sellerAccounts.map((a) => a.currency),
+    currency, offeredCurrencies: offered, sellerCurrencies: sellerAccounts.map((a) => a.currency),
     // Only the buyer's own account: someone else's is as good as none.
     buyerRefundAccount: refundAccount && refundAccount.userId === buyerId
       ? { id: refundAccount.id, userId: refundAccount.userId, currency: refundAccount.currency, verified: !!refundAccount.verifiedAt }
       : undefined,
     chain: typeof b.chain === 'string' ? b.chain.trim() : undefined,
-    availableChains: availableRails(),
+    // The rails of the deal's currency: Bitcoin for BTC, the USD chains otherwise.
+    availableChains: dealRails({ currency }),
     buyerRefundWallet: typeof b.buyerRefundWallet === 'string' ? b.buyerRefundWallet.trim() : undefined,
   });
   if (!checked.ok) {
@@ -1617,17 +1644,17 @@ app.post('/v1/deals', { schema: createDealSchema, preHandler: requireAuth }, asy
     }
     return reply.code(409).send({ error: checked.refusal.message, code: checked.refusal.code });
   }
-  // A Stellar refund wallet must exist and trust USDC, or no refund can ever reach it.
-  if (checked.stamp.chain && checked.stamp.buyerRefundWallet
-    && await refuseWalletCannotReceive(reply, checked.stamp.chain, checked.stamp.buyerRefundWallet)) return;
-  // A fiat deal is stamped with the bank holding its currency now, and is in
-  // that currency from end to end (the deal page names EUR, not USDC).
-  const fiatCcy = checked.stamp.rail === 'FIAT' ? await repo.fiatCurrency(checked.stamp.currency!) : null;
-  if (checked.stamp.rail === 'FIAT' && !fiatCcy) {
-    return reply.code(409).send({ error: `${checked.stamp.currency} was just taken off the list`, code: 'CURRENCY_NOT_OFFERED' });
+  const btcDeal = isBtcDeal(checked.stamp);
+  let totalAmount = String(b.totalAmount ?? '0');
+  try {
+    // A BTC amount is used in its stored form from here on; a USD or fiat one as it was given, as ever (the repository
+    // stores it with two decimals).
+    const stored = canonicalDealAmount(totalAmount, checked.stamp);
+    if (btcDeal) totalAmount = stored;
+  } catch (e) {
+    if (e instanceof DealAmountError) return reply.code(400).send({ error: e.message });
+    throw e;
   }
-
-  const totalAmount = String(b.totalAmount ?? '0');
   // The schema pattern rejects non-numeric input but not zero — a deal for
   // nothing isn't meaningful and would divide-by-zero-adjacent every % based
   // milestone/buffer computation downstream.
@@ -1635,9 +1662,24 @@ app.post('/v1/deals', { schema: createDealSchema, preHandler: requireAuth }, asy
   // The fee is the platform's setting for the deal's privacy, never the request's: SettlX sets it,
   // and the deal keeps the fee it was created with.
   const feeBps = dealFeeFor(checked.stamp.privacy, await repo.getFeeSettings());
-  const feeAmount = computeFee(totalAmount, feeBps);
-  const bufferAmount = computeFee(totalAmount, BUFFER_BPS);
-  const fundedAmount = Number(totalAmount).toFixed(7);
+  // A Stellar refund wallet must exist and trust USDC, a Bitcoin one must not be SettlX's own, or no refund can ever
+  // reach it; and in BTC, all the deal can owe the buyer (the price, what is left of the guaranty fund) must be amounts
+  // Bitcoin can pay back to it.
+  if (checked.stamp.chain && checked.stamp.buyerRefundWallet) {
+    if (await refuseWalletCannotReceive(reply, checked.stamp.chain, checked.stamp.buyerRefundWallet)) return;
+    const { chain, buyerRefundWallet } = checked.stamp;
+    if (btcDeal && await refuseTooSmall(reply, refundsTooSmall({ totalAmount, feeBps }, () => bitcoinMinimumsOn(chain)(buyerRefundWallet)))) return;
+  }
+  // A fiat deal is stamped with the bank holding its currency now, and is in
+  // that currency from end to end (the deal page names EUR, not USDC).
+  const fiatCcy = checked.stamp.rail === 'FIAT' ? await repo.fiatCurrency(checked.stamp.currency!) : null;
+  if (checked.stamp.rail === 'FIAT' && !fiatCcy) {
+    return reply.code(409).send({ error: `${checked.stamp.currency} was just taken off the list`, code: 'CURRENCY_NOT_OFFERED' });
+  }
+
+  const feeAmount = dealFee(totalAmount, feeBps, checked.stamp);
+  const bufferAmount = dealFee(totalAmount, BUFFER_BPS, checked.stamp);
+  const fundedAmount = dealSum([totalAmount], checked.stamp);
 
   // The seller's country is never taken from the buyer's request — it is
   // resolved from the seller's own contact record, since it drives the
@@ -1665,8 +1707,9 @@ app.post('/v1/deals', { schema: createDealSchema, preHandler: requireAuth }, asy
         reference: userSuppliedReference ? b.reference : generateDealReference(),
         buyerId,
         sellerId: b.sellerId,
-        fundingCurrency: fiatCcy ? fiatCcy.code : (b.fundingCurrency ?? 'USDC'),
-        payoutCurrency: fiatCcy ? fiatCcy.code : (b.payoutCurrency ?? 'USDC'),
+        // A BTC deal likewise is in BTC from end to end, whatever the request names.
+        fundingCurrency: fiatCcy ? fiatCcy.code : btcDeal ? BTC.code : (b.fundingCurrency ?? 'USDC'),
+        payoutCurrency: fiatCcy ? fiatCcy.code : btcDeal ? BTC.code : (b.payoutCurrency ?? 'USDC'),
         bankId: fiatCcy?.bankId,
         totalAmount, feeBps, feeAmount, feePayer: 'BUYER',
         bufferAmount,
@@ -1791,22 +1834,22 @@ app.get('/v1/deals/:id', { preHandler: requireAuth }, async (req, reply) => {
   }
   const deal = await loadDealForCaller(req, reply, id);
   if (!deal) return;
-  const feeAmount = computeFee(deal.totalAmount, Number(deal.feeBps));
-  const bufferAmount = deal.bufferAmount ?? computeFee(deal.totalAmount, BUFFER_BPS);
+  const feeAmount = dealFee(deal.totalAmount, Number(deal.feeBps), deal);
+  const bufferAmount = deal.bufferAmount ?? dealFee(deal.totalAmount, BUFFER_BPS, deal);
   // The platform fee is drawn FROM the buffer once the buffer is held by the
   // contract, so it is no longer added on top of it. Adding both would
   // over-state what the buyer owes by the fee, and the surplus returned at
   // close would quietly absorb the difference — a discrepancy nobody would
   // trace back to this line.
-  const buyerTotalDue = deal.bufferLocation === 'ESCROW'
-    ? Number(deal.totalAmount) + Number(bufferAmount)
-    : Number(deal.totalAmount) + Number(feeAmount) + Number(bufferAmount);
+  const buyerTotalDue = dealSum(deal.bufferLocation === 'ESCROW'
+    ? [deal.totalAmount, bufferAmount]
+    : [deal.totalAmount, feeAmount, bufferAmount], deal);
   // A back-to-back deal: the fee on two lines, and what this viewer sees of the pair (b2b/view.ts).
   const viewer = viewerOf((req as any).user, deal);
   const pair = deal.b2bRole ? await b2bDealExtras(deal, viewer) : null;
   // A SettlX loan (deal loans): the buyer and SettlX see what is financed; buyerTotalDue is then what the buyer brings.
   const financed = seesLoan((req as any).user, deal) ? await loanStore.financedPrincipal(deal.id) : 0n;
-  const loanFields = financed > 0n ? loanDueFields(buyerTotalDue.toFixed(7), financed, (await securexEnv()).decimals) : {};
+  const loanFields = financed > 0n ? loanDueFields(buyerTotalDue, financed, (await securexEnv()).decimals) : {};
   // The counterparty this viewer invited and who has not registered yet (D7): the inviter only, PENDING or EXPIRED.
   // The invitee, an operator or an inspector never gets it. A failure to read it does not fail the view.
   const counterpartyInvite = await repo.counterpartyInviteFor(deal, (req as any).user).catch(() => null);
@@ -1818,8 +1861,8 @@ app.get('/v1/deals/:id', { preHandler: requireAuth }, async (req, reply) => {
     backToBack: pair?.backToBack ?? false,
     ...(pair?.b2b ? { b2b: pair.b2b } : {}),
     bufferAmount,
-    sellerPayout: Number(deal.totalAmount).toFixed(7),
-    buyerTotalDue: buyerTotalDue.toFixed(7),
+    sellerPayout: dealSum([deal.totalAmount], deal),
+    buyerTotalDue,
     feeSource: deal.bufferLocation === 'ESCROW' ? 'BUFFER_AT_COMPLETION' : 'ADDED_AT_FUNDING',
     feePayer: 'BUYER',
     ...loanFields,
@@ -1836,32 +1879,56 @@ app.get('/v1/deals/:id', { preHandler: requireAuth }, async (req, reply) => {
  * known not to receive counts: a Horizon that does not answer is nobody's
  * fault, and the buyer's address is not counted while it is still being
  * funded (that money is the deposit, not a refund).
+ *
+ * `held` is a BTC deal's money that waits on something else than the wallet:
+ * the miner fee, or a quote of it (rails/btc-waiting.ts), wherever it is.
  */
-async function publicMoneyWaitingForWallet(deal: any): Promise<Array<{ party: 'SELLER' | 'BUYER'; amount: string }>> {
+async function publicMoneyWaiting(deal: any): Promise<{
+  forWallet: Array<{ party: 'SELLER' | 'BUYER'; amount: string }>;
+  held: Array<{ party: 'SELLER' | 'BUYER'; amount: string; reason: HeldAmount['reason'] }>;
+}> {
+  const none = { forWallet: [], held: [] };
   const cfg = securex();
-  if (!cfg || deal.privacy !== 'PUBLIC' || deal.rail !== 'CRYPTO' || !deal.chain) return [];
+  if (!cfg || deal.privacy !== 'PUBLIC' || deal.rail !== 'CRYPTO' || !deal.chain) return none;
   try {
-    const env = await securexEnv();
-    const onChain = deal.escrowContractId ? (await cfg.sx.readDeal(deal.escrowContractId)).state : null;
+    // In the deal's own token: a BTC deal's address holds mBTC.
+    const { sx, env, hw } = await dealChain(deal);
+    const onChain = deal.escrowContractId ? (await sx.readDeal(deal.escrowContractId)).state : null;
     const funding = stillFunding(onChain, deal.state);
     const waiting: Array<{ party: 'SELLER' | 'BUYER'; amount: string }> = [];
     const parties = [
       { party: 'SELLER' as const, userId: deal.sellerId, wallet: deal.sellerPayoutWallet },
       { party: 'BUYER' as const, userId: deal.buyerId, wallet: deal.buyerRefundWallet },
     ];
+    if (isBtcDeal(deal)) {
+      const btc = bitcoinRailForOnePass(deal.chain);
+      if (!btc || !hw) return none;
+      const holders = [];
+      for (const p of parties) {
+        if (!p.userId || !p.wallet || (p.party === 'BUYER' && funding)) continue;
+        const holder = await dealKeyAddress(p.userId, deal.id);
+        if (holder) holders.push({ party: p.party, wallet: p.wallet as string, holder });
+      }
+      const w = await btcAmountsWaiting(holders, {
+        balance: (a) => sx.tokenBalance(a), collected: (a) => collectedFrom(hw, a), recorded: new Set(await repo.publicCollectRefs(deal.id)),
+        payability: (to, gross) => btc.rail.payability(to, gross, btc.fees),
+      });
+      const f = (v: bigint) => ethers.formatUnits(v, env.decimals);
+      return { forWallet: w.wallet.map((x) => ({ ...x, amount: f(x.amount) })), held: w.held.map((x) => ({ ...x, amount: f(x.amount) })) };
+    }
     for (const p of parties) {
       if (!p.userId || !p.wallet || (p.party === 'BUYER' && funding)) continue;
       const holder = await dealKeyAddress(p.userId, deal.id);
       if (!holder) continue;
-      const balance = await cfg.sx.tokenBalance(holder);
+      const balance = await sx.tokenBalance(holder);
       const receives = balance === 0n ? null : await publicWalletReceives(deal.chain, p.wallet, stellarTrusts);
       if (!isWaitingForWallet({ party: p.party, wallet: p.wallet, holds: balance > 0n, receives, buyerStillFunding: funding })) continue;
       waiting.push({ party: p.party, amount: ethers.formatUnits(balance, env.decimals) });
     }
-    return waiting;
+    return { forWallet: waiting, held: [] };
   } catch (e: any) {
     app.log.warn({ err: e?.message, dealId: deal.id }, 'could not tell what a public deal has waiting for a wallet');
-    return [];
+    return none;
   }
 }
 
@@ -1880,16 +1947,26 @@ app.get('/v1/deals/:id/payouts', { preHandler: requireAuth }, async (req, reply)
   if (!isDealParty((req as any).user, deal)) return reply.code(404).send({ error: 'not_found' });
   // A public fiat deal's payouts are wire orders: GET /v1/deals/:id/wire.
   if (deal.privacy !== 'PUBLIC' || deal.rail !== 'CRYPTO') return reply.send({ network: null, withdrawFeeBps: Number(WITHDRAW_FEE_BPS), payouts: [], waitingForWallet: [] });
-  const env = await securexEnv();
-  const f = (v: string) => ethers.formatUnits(BigInt(v), env.decimals);
+  // In the mirror of the deal's chain: a BTC deal's rows are in mBTC, whether or not its rail runs now.
+  const decimals = mirrorDecimalsOn(deal.chain, (await securexEnv()).decimals);
+  const f = (v: string) => ethers.formatUnits(BigInt(v), decimals);
   const rows = await repo.listPublicPayouts(id);
   // On a back-to-back sale the end buyer sees their own refunds only (b2b/view.ts hidesSellerMoney).
   const hide = hidesSellerMoney(viewerOf((req as any).user, deal), deal.b2bRole);
   const shown = hide ? rows.filter((w) => w.party === 'BUYER') : rows;
+  const waiting = await publicMoneyWaiting(deal);
+  // The buyer's own money, so not for the seller: what came for a BTC deal and is not credited, whatever state the deal is in.
+  const btc = partyOf((req as any).user, deal) === 'SELLER' ? null : await btcDepositsOf(deal);
   return reply.send({
     network: deal.chain ?? null,
+    // What the amounts below are in, when not dollars.
+    ...(isBtcDeal(deal) ? { currency: BTC.code } : {}),
     withdrawFeeBps: Number(WITHDRAW_FEE_BPS),
-    waitingForWallet: (await publicMoneyWaitingForWallet(deal)).filter((w) => !hide || w.party === 'BUYER'),
+    waitingForWallet: waiting.forWallet.filter((w) => !hide || w.party === 'BUYER'),
+    // A BTC deal's amounts the Bitcoin miner fee holds, not anyone's wallet: MINER_FEE (too small for it now) or
+    // NO_FEE_QUOTE (none to be had now). Tried again every pass.
+    ...(isBtcDeal(deal) ? { heldAmounts: waiting.held.filter((w) => !hide || w.party === 'BUYER') } : {}),
+    ...(btc ? { uncredited: bitcoinUncredited(btc) } : {}),
     payouts: shown.map((w) => ({
       id: w.id, purpose: w.purpose, party: w.party, milestoneSeq: w.milestoneSeq, reason: w.reason, network: w.network, destination: w.destination,
       gross: f(w.gross), fee: f(w.fee), net: f(w.net), status: w.status, payTx: w.payTx, error: w.error,
@@ -1919,6 +1996,8 @@ app.put('/v1/deals/:id/milestones', { preHandler: requireAuth }, async (req, rep
   if (Array.isArray(items) && items.some((it) => it?.inspection) && chainOf(deal) !== 'securex') {
     return reply.code(409).send({ error: 'inspections are available on deals that settle on SecureX only', code: 'INSPECTION_NEEDS_SECUREX' });
   }
+  const noInspection = items.some((it) => it?.inspection) ? btcProductRefusal(deal, 'INSPECTION') : null;
+  if (noInspection) return sendRefusal(reply, noInspection);
   try { await repo.replaceMilestones(id, items); }
   catch (e: any) { return reply.code(400).send({ error: e.message }); }
   return reply.send(await repo.listMilestones(id));
@@ -2277,6 +2356,7 @@ app.post('/v1/deals/:id/documents/generate', { preHandler: requireAuth }, async 
   }
 
   // Milestone scoping (shipment-specific documents).
+  const trancheAmounts = trancheTexts(String(deal.totalAmount), milestones, deal);
   let milestoneScope: { seq: number; title: string; pct: number; amount: string } | undefined;
   const scoping = MILESTONE_SCOPED[docType];
   if (scoping) {
@@ -2285,7 +2365,7 @@ app.post('/v1/deals/:id/documents/generate', { preHandler: requireAuth }, async 
     } else {
       const m = milestones.find((x) => x.seq === Number(milestoneSeq));
       if (!m) return reply.code(404).send({ error: 'milestone not found' });
-      milestoneScope = { seq: m.seq, title: m.title, pct: m.pct, amount: ((m.pct / 100) * Number(deal.totalAmount)).toFixed(2) };
+      milestoneScope = { seq: m.seq, title: m.title, pct: m.pct, amount: trancheAmounts.get(m.seq)! };
     }
   }
 
@@ -2323,7 +2403,7 @@ app.post('/v1/deals/:id/documents/generate', { preHandler: requireAuth }, async 
     ...fee,
     milestones: milestones.map((m) => ({
       seq: m.seq, title: m.title, pct: m.pct,
-      amount: ((m.pct / 100) * Number(deal.totalAmount)).toFixed(2),
+      amount: trancheAmounts.get(m.seq)!,
     })),
     refundDeadline: deal.refundDeadline,
     timelockWindowDays: Math.round((deal.timelockWindowSecs ?? 0) / 86400),
@@ -2609,9 +2689,17 @@ app.post('/v1/deals/:id/accept', { preHandler: requireAuth }, async (req, reply)
     sellerPayoutWallet: typeof body.sellerPayoutWallet === 'string' ? body.sellerPayoutWallet.trim() : undefined,
   });
   if (!accepted.ok) return reply.code(409).send({ error: accepted.refusal.message, code: accepted.refusal.code });
-  // A Stellar payout wallet must exist and trust USDC, or nothing can ever be paid to it.
-  if (deal.chain && accepted.stamp.sellerPayoutWallet
-    && await refuseWalletCannotReceive(reply, deal.chain, accepted.stamp.sellerPayoutWallet)) return;
+  // A Stellar payout wallet must exist and trust USDC, a Bitcoin one must not be SettlX's own, or nothing can ever be
+  // paid to it; and every tranche of a BTC deal must be one Bitcoin can carry there, its miner fee counted.
+  if (deal.chain && accepted.stamp.sellerPayoutWallet) {
+    if (await refuseWalletCannotReceive(reply, deal.chain, accepted.stamp.sellerPayoutWallet)) return;
+    if (isBtcDeal(deal)) {
+      const minimum = bitcoinMinimumsOn(deal.chain);
+      const sellerWallet = accepted.stamp.sellerPayoutWallet;
+      // The tranches, then all it can owe the buyer: the miner fee may have risen since the deal was created.
+      if (await refuseTooSmall(reply, acceptTooSmall(deal as any, await smallestAmounts(deal), sellerWallet, minimum))) return;
+    }
+  }
   // On SecureX, accepting IS the seller's signature on activation: the
   // escrow activates on buyer and seller alone, and this is the seller's
   // moment to give theirs. Accepting moves no money: funding comes at
@@ -2715,10 +2803,14 @@ app.post('/v1/deals/:id/cancel', { preHandler: requireAuth }, async (req, reply)
   // A public deal refunds the buyer's deal address on to their refund wallet
   // (crypto) or, by a wire order, their refund bank account (fiat): the hot
   // wallet must be allowed to collect from it. Only the buyer can sign that;
-  // an operator's cancel leaves it to the buyer to give it.
-  if (actor === 'BUYER' && deal!.privacy === 'PUBLIC' && chainOf(deal!) === 'securex' && hotWallet()
-    && await dealKeyAddress(u.userId, id)
-    && !(await gatePartyPermit(reply, deal, u.userId, 'BUYER', ((req.body as any) ?? {}).refundPermit))) return;
+  // an operator's cancel leaves it to the buyer to give it. Not asked while the
+  // deal's token cannot be resolved and nothing was paid in (permitBeforeCancel).
+  const buyerAddress = actor === 'BUYER' && deal!.privacy === 'PUBLIC' && chainOf(deal!) === 'securex' && hotWallet()
+    ? await dealKeyAddress(u.userId, id) : null;
+  if (buyerAddress && !(await permitBeforeCancel(
+    () => gatePartyPermit(reply, deal, u.userId, 'BUYER', ((req.body as any) ?? {}).refundPermit),
+    async () => await repo.addressHasCreditedDeposit(buyerAddress) || (await repo.arrivalsForDeal(id)).length > 0,
+  ))) return;
   try { await repo.cancelDeal(id, actor === 'BUYER' ? 'buyer' : 'settlx'); }
   catch (e: any) {
     if (String(e?.message) === 'DEAL_NOT_CANCELLABLE') {
@@ -2765,20 +2857,46 @@ const stellarTrusts = (address: string): Promise<boolean> => {
 };
 
 /**
+ * The least a BTC deal pays at once, in mBTC units: to its seller, its smallest tranche; to its buyer on a refund, that
+ * tranche, left alone, with what is left of the fund (the escrow gives both back in one transaction).
+ */
+async function smallestAmounts(deal: any): Promise<{ tranche: bigint; refund: bigint }> {
+  const d = await approvalDeal(deal);
+  const { total, buffer, fee } = amountsOf(d, BTC.mirrorDecimals);
+  const tranche = d.milestones.map((m) => trancheOf(d, total, m.seq)).reduce((least, t) => (t < least ? t : least), total);
+  return { tranche, refund: tranche + buffer - fee };
+}
+
+/**
  * A refund or payout wallet that cannot be paid on its chain: 409
- * WALLET_CANNOT_RECEIVE. Horizon failing to answer is not the wallet's fault:
- * 503 RAIL_UNAVAILABLE. Returns true when it has answered.
+ * WALLET_CANNOT_RECEIVE. Horizon (or our Bitcoin rail) failing to answer is
+ * not the wallet's fault: 503 RAIL_UNAVAILABLE. Returns true when it has
+ * answered.
  */
 async function refuseWalletCannotReceive(reply: any, chain: string, wallet: string): Promise<boolean> {
   let cannot;
-  try { cannot = await walletReceives(chain, wallet, stellarTrusts); }
+  try { cannot = await walletReceives(chain, wallet, stellarTrusts, (address) => bitcoinWalletRefusal(chain, address)); }
   catch (e: any) {
-    reply.log?.warn?.({ err: e?.message }, 'Horizon did not answer the trustline check');
-    reply.code(503).send({ error: 'the Stellar network could not be asked whether this wallet can receive USDC: try again', code: 'RAIL_UNAVAILABLE' });
+    reply.log?.warn?.({ err: e?.message, chain }, 'could not check that a wallet can receive');
+    reply.code(503).send({
+      error: chain.startsWith('stellar-')
+        ? 'the Stellar network could not be asked whether this wallet can receive USDC: try again'
+        : `this wallet could not be checked on ${chain} now: try again`,
+      code: 'RAIL_UNAVAILABLE',
+    });
     return true;
   }
   if (!cannot) return false;
   reply.code(409).send({ error: cannot.message, code: cannot.code });
+  return true;
+}
+
+/** A payment of a BTC deal Bitcoin could not carry (rails/bitcoin/minimum.ts). Returns true when it has answered. */
+async function refuseTooSmall(reply: any, check: ReturnType<typeof payoutTooSmall>): Promise<boolean> {
+  const refusal = await check;
+  if (!refusal) return false;
+  // Its figures beside the sentence, so the app words them itself.
+  reply.code(refusal.status).send({ error: refusal.error, code: refusal.code, ...(refusal.figures ?? {}) });
   return true;
 }
 
@@ -2831,6 +2949,8 @@ async function finalizeActivation(dealId: string): Promise<{ state: string; insp
 async function openInspectionOrders(dealId: string): Promise<number> {
   let inspectionOrders = 0;
   try {
+    // None on a deal in BTC: no milestone of one takes an inspection (PUT milestones), and none could be paid.
+    if (btcProductRefusal(await repo.get(dealId), 'INSPECTION')) return 0;
     for (const m of (await repo.listMilestones(dealId)).map(toMilestoneInspection)) {
       try {
         inspectionOrders += (await inspections.requestOrders(inspectionCtx, dealId, [m], 'system')).length;
@@ -4508,7 +4628,10 @@ async function profileOf(userId: string) {
     transferFeeBps: Number(DEPOSIT_FEE_BPS),
     // The chains a public crypto deal can be settled on here (the rails this
     // deployment runs, Ethereum first): the buyer picks one when creating a deal.
+    // They are in USD; `chainsByCurrency` also gives those of a deal in BTC (none
+    // where no Bitcoin rail runs: BTC is then not offered).
     availableChains: availableRails(),
+    chainsByCurrency: { USD: availableRails(), [BTC.code]: availableRails(BTC.code) },
     // Invited by a secure buyer, and SettlX has not made this account secure yet.
     pendingSecure: !!inv && inv.forMode === 'SECURE' && c.mode !== 'SECURE',
   };
@@ -4727,6 +4850,8 @@ app.post('/v1/admin/fiat-currencies', { preHandler: requireSettlx }, async (req,
   const b = (req.body as any) ?? {};
   const code = normaliseCurrency(b.code);
   if (!code || !/^[A-Z]{3}$/.test(code)) return reply.code(400).send({ error: 'code must be a three-letter ISO 4217 code' });
+  const reserved = reservedCurrencyRefusal(code);
+  if (reserved) return reply.code(409).send({ error: reserved, code: 'CURRENCY_RESERVED' });
   const named = !(b.bankId === undefined || b.bankId === null || b.bankId === '');
   // Adding one already listed changes nothing, and is not recorded as a change;
   // naming another bank for it is a move, which has its own route.
@@ -4757,6 +4882,8 @@ app.put('/v1/admin/fiat-currencies/:code/bank', { preHandler: requireSettlx }, a
   const u = (req as any).user;
   const code = normaliseCurrency((req.params as any).code);
   if (!code || !/^[A-Z]{3}$/.test(code)) return reply.code(400).send({ error: 'code must be a three-letter ISO 4217 code' });
+  const reserved = reservedCurrencyRefusal(code);
+  if (reserved) return reply.code(409).send({ error: reserved, code: 'CURRENCY_RESERVED' });
   const row = await repo.fiatCurrency(code);
   if (!row) return reply.code(404).send({ error: `${code} is not on the list` });
   const askedBank = (req.body as any)?.bankId;
@@ -4774,6 +4901,8 @@ app.delete('/v1/admin/fiat-currencies/:code', { preHandler: requireSettlx }, asy
   const u = (req as any).user;
   const code = normaliseCurrency((req.params as any).code);
   if (!code || !/^[A-Z]{3}$/.test(code)) return reply.code(400).send({ error: 'code must be a three-letter ISO 4217 code' });
+  const reserved = reservedCurrencyRefusal(code);
+  if (reserved) return reply.code(409).send({ error: reserved, code: 'CURRENCY_RESERVED' });
   const row = await repo.fiatCurrency(code);
   if (!row) return reply.code(404).send({ error: `${code} is not on the list` });
   // A currency with a mirror token stays listed (its token is written once), and one a live deal is in waits for it.
@@ -5147,23 +5276,24 @@ async function openLoanRepayDeposit(loan: DealLoan, caller: { userId: string; su
   if (!lw) return { status: 503, body: { error: 'lending is not available on this deployment', code: 'LENDING_DISABLED' } };
   const { decimals } = await securexEnv();
   const units = await railUnitsOf(network);
-  const gross = depositGrossOn(amount, units);
   const depositId = randomUUID();
-  let opened: { account: string; origin: string };
-  try { opened = await openRailDeposit(network, depositId); } catch (e: any) {
+  let opened: OpenedDeposit;
+  try { opened = await openRailDeposit(network, depositId, { net: amount }); } catch (e: any) {
     app.log.error({ err: e?.message }, 'could not open a loan repayment deposit');
     return { status: 502, body: { error: 'the network did not accept the new deposit address; try again', code: 'RAIL_UNAVAILABLE' } };
   }
+  // The rail's own quote where it gives one (Bitcoin), else the escrow's arithmetic (rails/rail.ts depositQuote).
+  const q = depositQuote(opened, { net: amount }, units);
   await repo.createDealDeposit({
     id: depositId, userId: caller.userId, dealId: null, loanId: loan.id, recipient: lw.address, network,
     account: opened.account, origin: opened.origin,
-    gross: ethers.formatUnits(gross, decimals),
-    fee: ethers.formatUnits(gross - depositNetOn(gross, units), decimals),
-    net: ethers.formatUnits(depositNetOn(gross, units), decimals),
+    gross: ethers.formatUnits(q.gross, decimals),
+    fee: ethers.formatUnits(q.fee, decimals),
+    net: ethers.formatUnits(q.net, decimals),
     expiresAt: new Date(Date.now() + 7 * 86_400_000),
   });
   await repo.recordAudit(null, caller.sub, 'LOAN_REPAY_DEPOSIT_OPENED', {
-    loanId: loan.id, dealId: loan.dealId, network, amount: ethers.formatUnits(gross, decimals),
+    loanId: loan.id, dealId: loan.dealId, network, amount: ethers.formatUnits(q.gross, decimals),
   });
   return { status: 201, body: (await depositsOf(await repo.loanDeposits(loan.id), decimals)).find((x) => x.id === depositId) };
 }
@@ -5176,8 +5306,7 @@ async function devnetPayLoanDeposit(loan: DealLoan, depositId: string) {
   const rail = await describeRail(dep.network as Network).catch(() => null);
   if (!rail?.devnet) return { status: 409, body: { error: 'test payments are made on the devnet only', code: 'RAIL_UNAVAILABLE' } };
   const amount = displayToBase(String(dep.declaredAmount), env.decimals);
-  const r = railOf(dep.network as Network);
-  const txHash = r.kind === 'stellar' ? await devnetPay(r.rail, dep.accountRef, amount) : await devnetDeposit(r.rail, amount, dep.accountRef);
+  const txHash = await railFor(dep.network as Network).devnetDeposit(dep.accountRef, amount);
   return { status: 200, body: { txHash } };
 }
 
@@ -5420,11 +5549,9 @@ function bigintsAsStrings(v: unknown) {
 
 const DEVNET_CHAIN_ID = 90210n;
 
-/** Which rail a request names; the first one this deployment has when it names none. */
+/** Which USD rail a request names (accounts, loans, secure withdrawals): a deal's deposit picks among its own currency's (rails/deal-rail.ts). */
 function railNetwork(asked: unknown): Network | null {
-  const have = availableRails();
-  if (asked === undefined || asked === null || asked === '') return have[0] ?? null;
-  return have.includes(asked as Network) ? (asked as Network) : null;
+  return pickRail(asked, availableRails());
 }
 
 /**
@@ -5433,16 +5560,7 @@ function railNetwork(asked: unknown): Network | null {
  */
 async function describeRail(network: Network) {
   const devnet = (await securexEnv()).chainId === DEVNET_CHAIN_ID;
-  const r = railOf(network);
-  if (r.kind === 'stellar') {
-    return { ...railDescription(network), asset: { code: r.rail.asset.code, issuer: r.rail.asset.issuer! }, devnet: devnet && !!r.rail.issuer };
-  }
-  // Known once read; a chain whose RPC is down must not fail every deal view, so it is described without.
-  const decimals = await tokenUnitsOf(r.rail).then((u) => u.decimals, () => undefined);
-  return {
-    ...railDescription(network, decimals), asset: { code: 'USDC', token: await r.rail.token.getAddress() },
-    escrow: await r.rail.escrow.getAddress(), devnet: devnet && r.rail.testToken, testToken: r.rail.testToken,
-  };
+  return railFor(network).view(devnet);
 }
 
 /**
@@ -5460,6 +5578,11 @@ async function fundingPosition(deal: any) {
   return { env, buyer, toFund, balance, ...fundingPositionOf(toFund, balance, await loanStore.undisbursedPrincipal(deal.id)) };
 }
 
+/** The deposits of a deal in BTC with what was seen on each, newest first; null for any other deal. */
+async function btcDepositsOf(deal: any) {
+  return isBtcDeal(deal) && deal.chain ? bitcoinDepositFacts(deal.chain, await repo.dealDeposits(deal.id)) : null;
+}
+
 async function depositsView(deal: any, decimals: number) {
   return depositsOf(await repo.dealDeposits(deal.id), decimals);
 }
@@ -5474,8 +5597,14 @@ async function depositsOf(rows: Awaited<ReturnType<DealRepository['dealDeposits'
     const credited = mine.reduce((s, c) => s + BigInt(c.net), 0n);
     // Every figure through formatUnits, so the same amount always reads the same.
     const fmt = (v: unknown) => ethers.formatUnits(displayToBase(String(v), decimals), decimals);
+    // Bitcoin: the deposit's own address, and the BIP-21 request for what it asked (mirror units x 100 satoshis).
+    // Read in mBTC decimals (rails/bitcoin/fees.ts bitcoinPaymentRequest), never the USD mirror's.
+    const btc = r.network && knownRail(r.network)?.kind === 'bitcoin'
+      ? bitcoinPaymentRequest(r.network, r.accountRef, String(r.declaredAmount))
+      : null;
     return {
       id: r.id, network: r.network, createdAt: r.createdAt,
+      ...(btc ?? {}),
       // Stellar: the account to pay. An EVM chain: the reference to deposit with, into `escrow`.
       address: r.accountRef,
       ...(evm
@@ -5512,8 +5641,9 @@ app.get('/v1/deals/:id/securex/deposits', { preHandler: requireAuth }, async (re
   if (chainOf(deal) !== 'securex') return reply.code(404).send({ error: 'this deal does not settle on SecureX' });
   const pos = await fundingPosition(deal);
   const deposits = await depositsView(deal, pos.env.decimals);
+  const btc = await btcDepositsOf(deal);
   // Still on its way through open deposits: what another rail need not bring.
-  const onItsWay = deposits.filter((d) => d.status !== 'CREDITED').reduce((s, d) => {
+  const onItsWay = btc ? bitcoinOnItsWay(btc, new Date()) : deposits.filter((d) => d.status !== 'CREDITED').reduce((s, d) => {
     const left = displayToBase(d.net, pos.env.decimals) - displayToBase(d.credited, pos.env.decimals);
     return s + (left > 0n ? left : 0n);
   }, 0n);
@@ -5522,8 +5652,8 @@ app.get('/v1/deals/:id/securex/deposits', { preHandler: requireAuth }, async (re
   );
   const f = (v: bigint) => ethers.formatUnits(v, pos.env.decimals);
   return reply.send({
-    // A public deal is funded on its own chain only.
-    rails: await Promise.all(depositNetworksFor(deal, availableRails()).map(describeRail)),
+    // A public deal is funded on its own chain only, and a deal on the rails of its currency.
+    rails: await Promise.all(depositNetworksFor(deal, dealRails(deal)).map(describeRail)),
     eraseEnabled: eraseEnabled(),
     buyerAddress: pos.buyer,
     // Still missing once every open deposit has fully arrived: what another rail may bring.
@@ -5533,6 +5663,8 @@ app.get('/v1/deals/:id/securex/deposits', { preHandler: requireAuth }, async (re
     shortfall: f(fig.shortfall),
     depositFeeBps: Number(DEPOSIT_FEE_BPS),
     deposits,
+    // A deal in BTC: what its buyer is to do now, all its deposits together (rails/bitcoin/funding-view.ts). For its parties and operators.
+    ...(btc && isDealParty((req as any).user, deal) ? { bitcoin: fundingSeenBy(partyOf((req as any).user, deal), bitcoinFunding({ deposits: btc, shortfall: fig.shortfall, now: new Date() })) } : {}),
   });
 });
 
@@ -5543,6 +5675,8 @@ app.get('/v1/deals/:id/securex/deposits', { preHandler: requireAuth }, async (re
  * platform's expense; whatever arrives there in the rail's asset counts.
  * Sepolia: a random reference the buyer's wallet passes to the deposit
  * contract; whatever is deposited with it counts.
+ * Bitcoin (a BTC deal, and no other): an address of its own; what arrives is
+ * minted in mBTC, and the amount asked is the rail's own quote.
  * Either way it is minted, less 0.2%, to the buyer's deal address, and the
  * amount asked is the smallest that covers the shortfall after that fee.
  */
@@ -5560,16 +5694,18 @@ app.post('/v1/deals/:id/securex/deposits', { preHandler: requireAuth }, async (r
   // A fiat deal is funded by wire only, never by a crypto deposit.
   if (deal.rail === 'FIAT') return reply.code(409).send({ error: 'this deal is paid by bank wire: its page shows the wire', code: 'DEPOSIT_WRONG_CHAIN' });
   if (refusePublicFunding(reply, deal)) return;
+  // Nor is a deal over on the escrow, or whose buyer's address was closed: what a deposit mints there, nothing collects.
+  const closed = depositClosedRefusal(
+    deal.escrowContractId ? (await securex()!.sx.readDeal(deal.escrowContractId)).state : null,
+    (await repo.dealSigningKey(u.userId, id))?.closedAt ?? null,
+  );
+  if (closed) return reply.code(closed.status).send({ error: closed.error, code: closed.code });
   // A public deal is funded on its own chain: that is the default, and any other is refused.
-  const askedNetwork = (req.body as any)?.network;
-  const noneAsked = askedNetwork === undefined || askedNetwork === null || askedNetwork === '';
-  const wanted = deal.privacy === 'PUBLIC' && noneAsked ? deal.chain : askedNetwork;
-  if (depositChainRefused(deal, String(wanted ?? ''))) {
-    return reply.code(409).send({ error: `this deal is funded on ${deal.chain} only`, code: 'DEPOSIT_WRONG_CHAIN' });
-  }
+  const rail = dealDepositRail(deal, (req.body as any)?.network);
+  if ('code' in rail && rail.code === 'DEPOSIT_WRONG_CHAIN') return reply.code(409).send(rail);
   if (!(await screenBeforeFunding(reply, deal))) return;
-  const network = railNetwork(wanted);
-  if (!network) return reply.code(409).send({ error: 'deposits are not available on this deployment', code: 'RAIL_UNAVAILABLE' });
+  if ('code' in rail) return reply.code(409).send(rail);
+  const { network } = rail;
   const pos = await fundingPosition(deal);
   if (!pos.buyer) return reply.code(409).send({ error: 'register your key for this deal first', code: 'DEAL_KEY_REQUIRED' });
   if (pos.shortfall === 0n) return reply.code(409).send({ error: 'your deal address already holds what the deal needs' });
@@ -5577,8 +5713,10 @@ app.post('/v1/deals/:id/securex/deposits', { preHandler: requireAuth }, async (r
   // A deal can be fed from several rails. What is already on its way through
   // an open deposit is not asked for twice; the buyer may also choose how
   // much to bring this way, up to what is still missing.
-  const open = (await depositsView(deal, pos.env.decimals)).filter((d) => d.status !== 'CREDITED');
-  const onItsWay = open.reduce((s, d) => {
+  // On Bitcoin a deposit nobody paid in time counts for nothing any more: its address no longer credits, so another may be opened.
+  const btc = await btcDepositsOf(deal);
+  const open = btc ? [] : (await depositsView(deal, pos.env.decimals)).filter((d) => d.status !== 'CREDITED');
+  const onItsWay = btc ? bitcoinOnItsWay(btc, new Date()) : open.reduce((s, d) => {
     const left = displayToBase(d.net, pos.env.decimals) - displayToBase(d.credited, pos.env.decimals);
     return s + (left > 0n ? left : 0n);
   }, 0n);
@@ -5595,36 +5733,41 @@ app.post('/v1/deals/:id/securex/deposits', { preHandler: requireAuth }, async (r
     }
   }
   if (want === 0n) return reply.code(409).send({ error: 'the deposits already open cover what the deal needs; pay those' });
-
-  // The escrow's fee in the token's units and the rounding down to mirror units are counted (fees.ts).
-  const units = await railUnitsOf(network);
-  const gross = depositGrossOn(want, units);
-  const depositId = randomUUID();
-  let account: string;
-  let origin: string;
-  if (network === 'stellar-testnet') {
-    const rail = stellarRail()!;
-    const kp = depositKeypair(rail, depositId);
-    try {
-      await openDepositAccount(rail, kp);
-    } catch (e: any) {
-      req.log.error({ err: e?.message }, 'could not open a Stellar deposit account');
-      return reply.code(502).send({ error: 'the Stellar network did not accept the new deposit account; try again', code: 'RAIL_UNAVAILABLE' });
-    }
-    account = kp.publicKey();
-    origin = originOf(network);
-  } else {
-    account = newAccountRef();
-    origin = originOf(network);
+  // A part of a BTC deal's funding must itself be payable back: were the deal cancelled then, it is what the buyer is owed.
+  if (isBtcDeal(deal) && deal.buyerRefundWallet) {
+    const minimum = bitcoinMinimumsOn(network);
+    const part = { balance: pos.balance, onItsWay, want, toFund: pos.toFund };
+    if (await refuseTooSmall(reply, partDepositTooSmall(part, () => minimum(deal.buyerRefundWallet)))) return;
   }
-  await repo.createDealDeposit({
-    id: depositId, userId: u.userId, dealId: id, recipient: pos.buyer, network, account, origin,
-    gross: ethers.formatUnits(gross, pos.env.decimals),
-    fee: ethers.formatUnits(gross - depositNetOn(gross, units), pos.env.decimals),
-    net: ethers.formatUnits(depositNetOn(gross, units), pos.env.decimals),
+
+  // The escrow's fee in the token's units and the rounding down to mirror units are counted (fees.ts), or the
+  // rail's own quote where it gives one (Bitcoin: rails/rail.ts depositQuote).
+  const units = await railUnitsOf(network);
+  const depositId = randomUUID();
+  const adapter = railFor(network);
+  let opened: OpenedDeposit;
+  try {
+    opened = await adapter.openDeposit(depositId, { net: want });
+  } catch (e: any) {
+    req.log.error({ err: e?.message }, `could not open a ${adapter.label()} deposit account`);
+    return reply.code(502).send({ error: `the ${adapter.label()} network did not accept the new deposit account; try again`, code: 'RAIL_UNAVAILABLE' });
+  }
+  const { account, origin } = opened;
+  const q = depositQuote(opened, { net: want }, units);
+  const deposit = {
+    id: depositId, userId: u.userId, dealId: id as string, recipient: pos.buyer, network, account, origin,
+    gross: ethers.formatUnits(q.gross, pos.env.decimals),
+    fee: ethers.formatUnits(q.fee, pos.env.decimals),
+    net: ethers.formatUnits(q.net, pos.env.decimals),
     expiresAt: new Date(Date.now() + 7 * 86_400_000),
-  });
-  await repo.recordAudit(id, u.sub, 'DEPOSIT_OPENED', { network, account, amount: ethers.formatUnits(gross, pos.env.decimals) });
+  };
+  if (!isBtcDeal(deal)) await repo.createDealDeposit(deposit);
+  // The deal can end, and its buyer's address close, while the deposit was being prepared: the database decides which came first.
+  else if (!(await repo.createBtcDealDeposit(deposit))) {
+    const gone = depositClosedRefusal(null, new Date())!;
+    return reply.code(gone.status).send({ error: gone.error, code: gone.code });
+  }
+  await repo.recordAudit(id, u.sub, 'DEPOSIT_OPENED', { network, account, amount: ethers.formatUnits(q.gross, pos.env.decimals) });
   return reply.code(201).send((await depositsView(deal, pos.env.decimals)).find((d) => d.id === depositId));
 });
 
@@ -5650,10 +5793,7 @@ app.post('/v1/deals/:id/securex/deposits/:depositId/devnet-pay', { preHandler: r
   const rail = await describeRail(dep.network as Network).catch(() => null);
   if (!rail?.devnet) return reply.code(409).send({ error: 'test payments are made on the devnet only', code: 'RAIL_UNAVAILABLE' });
   const amount = displayToBase(String(dep.declaredAmount), env.decimals);
-  const r = railOf(dep.network as Network);
-  const txHash = r.kind === 'stellar'
-    ? await devnetPay(r.rail, dep.accountRef, amount)
-    : await devnetDeposit(r.rail, amount, dep.accountRef);
+  const txHash = await railFor(dep.network as Network).devnetDeposit(dep.accountRef, amount);
   return reply.send({ txHash });
 });
 
@@ -6221,14 +6361,8 @@ function accountCaller(req: any, reply: any): { userId: string; sub: string } | 
 }
 
 /** Open a deposit address on a rail: a fresh Stellar account, or a random reference for the deposit contract. */
-async function openRailDeposit(network: Network, depositId: string): Promise<{ account: string; origin: string }> {
-  if (network === 'stellar-testnet') {
-    const rail = stellarRail()!;
-    const kp = depositKeypair(rail, depositId);
-    await openDepositAccount(rail, kp);
-    return { account: kp.publicKey(), origin: originOf(network) };
-  }
-  return { account: newAccountRef(), origin: originOf(network) };
+async function openRailDeposit(network: Network, depositId: string, want: DepositWant): Promise<OpenedDeposit> {
+  return railFor(network).openDeposit(depositId, want);
 }
 
 async function accountView(userId: string) {
@@ -6279,21 +6413,22 @@ app.post('/v1/account/deposits', { preHandler: requireAuth }, async (req, reply)
   try { gross = displayToBase(String((req.body as any)?.amount ?? ''), decimals); } catch { return reply.code(400).send({ error: 'the amount must be a number' }); }
   if (gross <= 0n) return reply.code(400).send({ error: 'the amount must be more than zero' });
   const depositId = randomUUID();
-  let opened: { account: string; origin: string };
-  try { opened = await openRailDeposit(network, depositId); } catch (e: any) {
+  let opened: OpenedDeposit;
+  try { opened = await openRailDeposit(network, depositId, { gross }); } catch (e: any) {
     req.log.error({ err: e?.message }, 'could not open a deposit address');
     return reply.code(502).send({ error: 'the network did not accept the new deposit address; try again', code: 'RAIL_UNAVAILABLE' });
   }
   const units = await railUnitsOf(network);
+  const q = depositQuote(opened, { gross }, units);
   await repo.createDealDeposit({
     id: depositId, userId: c.userId, dealId: null, recipient: hotWallet()!.address, network,
     account: opened.account, origin: opened.origin,
-    gross: ethers.formatUnits(gross, decimals),
-    fee: ethers.formatUnits(gross - depositNetOn(gross, units), decimals),
-    net: ethers.formatUnits(depositNetOn(gross, units), decimals),
+    gross: ethers.formatUnits(q.gross, decimals),
+    fee: ethers.formatUnits(q.fee, decimals),
+    net: ethers.formatUnits(q.net, decimals),
     expiresAt: new Date(Date.now() + 7 * 86_400_000),
   });
-  await repo.recordAudit(null, c.sub, 'ACCOUNT_DEPOSIT_OPENED', { network, amount: ethers.formatUnits(gross, decimals) });
+  await repo.recordAudit(null, c.sub, 'ACCOUNT_DEPOSIT_OPENED', { network, amount: ethers.formatUnits(q.gross, decimals) });
   return reply.code(201).send((await depositsOf(await repo.accountDeposits(c.userId), decimals)).find((d) => d.id === depositId));
 });
 
@@ -6308,10 +6443,7 @@ app.post('/v1/account/deposits/:depositId/devnet-pay', { preHandler: requireAuth
   const rail = await describeRail(dep.network as Network).catch(() => null);
   if (!rail?.devnet) return reply.code(409).send({ error: 'test payments are made on the devnet only', code: 'RAIL_UNAVAILABLE' });
   const amount = displayToBase(String(dep.declaredAmount), env.decimals);
-  const r = railOf(dep.network as Network);
-  const txHash = r.kind === 'stellar'
-    ? await devnetPay(r.rail, dep.accountRef, amount)
-    : await devnetDeposit(r.rail, amount, dep.accountRef);
+  const txHash = await railFor(dep.network as Network).devnetDeposit(dep.accountRef, amount);
   return reply.send({ txHash });
 });
 
@@ -6370,7 +6502,8 @@ app.get('/v1/deals/:id/securex/deposits/:depositId/progress', { preHandler: requ
   const { id, depositId } = req.params as any;
   const deal = await loadDealForCaller(req, reply, id);
   if (!deal) return;
-  const refused = dealDepositProgressRefusal(partyOf((req as any).user, deal));
+  const refused = isBtcDeal(deal) && depositProgressVisibleTo(partyOf((req as any).user, deal), (req as any).user.role === 'OPERATOR', true)
+    ? null : dealDepositProgressRefusal(partyOf((req as any).user, deal));
   if (refused) return reply.code(refused.status).send({ error: refused.error });
   const dep = (await repo.dealDeposits(id)).find((d) => d.id === depositId);
   if (!dep) return reply.code(404).send({ error: 'no such deposit on this deal' });
@@ -6391,6 +6524,7 @@ async function depositProgressOf(
   let confirmations: { have: number; need: number } | null = null;
   let via: 'wallet' | 'address' | null = null;
   let forwarded: { tx: string; block: number; confirmations: { have: number; need: number } } | null = null;
+  let bitcoin: BitcoinDepositView | null = null;
   // From the registry, so a row on a chain this deployment no longer runs still has its chain's ETA.
   const blockSeconds = blockSecondsOf(dep.network ?? 'stellar-testnet');
   try {
@@ -6424,9 +6558,16 @@ async function depositProgressOf(
       } else {
         confirmations = { have: 0, need: rail.confirmations };
       }
-    } else if (!dep.network || !isEvmNetwork(dep.network)) {
-      // A Stellar deposit (older rows carry no network). An EVM row whose rail is not configured here reads nothing:
-      // its 0x reference is no Stellar account.
+    } else if (dep.network && knownRail(dep.network)?.kind === 'bitcoin') {
+      // What the deposit pass recorded, no explorer asked: the payment the deposit's state is about, and how deep it is.
+      const rail = knownRail(dep.network);
+      bitcoin = await bitcoinDepositView(dep, rail instanceof BitcoinAdapter ? rail : null);
+      const p = bitcoin.at === null ? null : bitcoin.payments[bitcoin.at];
+      if (p) paid = { at: p.seenAt, tx: p.txid, ...(p.blockHeight === null ? {} : { block: p.blockHeight }) };
+      if (bitcoin.need !== null) confirmations = { have: p?.confirmations ?? 0, need: bitcoin.need };
+    } else if (!dep.network || knownRail(dep.network)?.kind === 'stellar') {
+      // A Stellar deposit (older rows carry no network). An EVM row whose rail is not configured here
+      // reads nothing: its reference is no Stellar account.
       const rail = stellarRail()!;
       const page: any = await rail.horizon.payments().forAccount(dep.accountRef).order('asc').limit(20).call();
       const p = page.records.find((r: any) => r.type === 'payment' && r.to === dep.accountRef && r.asset_code === rail.asset.code);
@@ -6438,7 +6579,7 @@ async function depositProgressOf(
   return {
     id: dep.id, network: dep.network, openedAt: dep.createdAt,
     amount: ethers.formatUnits(displayToBase(String(dep.declaredAmount), env.decimals), env.decimals),
-    paid, confirmations, via, forwarded,
+    paid, confirmations, via, forwarded, ...(bitcoin ? { bitcoin } : {}),
     minted: creditRow ? { tx: creditRow.mintTx, at: creditRow.createdAt } : null,
     credited: credited ? { at: credited.at } : null,
     blockSeconds, passSeconds: Math.round(RAILS_EVERY_MS / 1000),
@@ -6546,18 +6687,11 @@ app.post('/v1/account/withdrawals', { preHandler: requireAuth }, async (req, rep
   const summary = legs.map((l) => `${l.network}:${l.destination}:${l.amount}`).join('|');
   if (!(await requireStepUp(req, reply, { op: 'account-withdraw', userId: c.userId, legs: summary }))) return;
 
-  const refs: Array<{ redemptionRef: string; payoutNonce: string | null }> = [];
+  const refs: Redemption[] = [];
   for (const l of legs) {
-    if (l.network === 'stellar-testnet') {
-      const rail = stellarRail()!;
-      if (!(await trustsAsset(rail, l.destination))) {
-        return reply.code(400).send({ error: `that Stellar account does not exist or does not accept ${rail.asset.code} from this issuer` });
-      }
-      refs.push({ redemptionRef: ethers.id(`settlx-withdrawal:${randomUUID()}`), payoutNonce: null });
-    } else {
-      const payoutNonce = BigInt(`0x${randomBytes(8).toString('hex')}`).toString();
-      refs.push({ redemptionRef: await evmRedemptionRef(evmRail(l.network)!, l.destination, l.amount, BigInt(payoutNonce)), payoutNonce });
-    }
+    const prepared = await railFor(l.network).prepareWithdrawal(l.destination, l.amount);
+    if (typeof prepared === 'string') return reply.code(400).send({ error: prepared });
+    refs.push(prepared);
   }
   const hw = hotWallet()!;
   await ensureIssuerApproval(hw, process.env.SECUREX_ISSUER!);
@@ -6574,7 +6708,8 @@ app.post('/v1/account/withdrawals', { preHandler: requireAuth }, async (req, rep
     await repo.createWithdrawal({
       id, dealId: null, userId: c.userId, party: 'ACCOUNT', holder: hw.address, network: l.network,
       destination: l.destination, gross: l.amount.toString(),
-      fee: (l.amount - withdrawNet(l.amount)).toString(), net: withdrawNet(l.amount).toString(),
+      // The rail's quote where it fixes one (Bitcoin's miner fee), else the 0.2% (rails/rail.ts withdrawalAmounts).
+      ...withdrawalAmounts(l.amount, refs[i], withdrawNet),
       redemptionRef: refs[i].redemptionRef, payoutNonce: refs[i].payoutNonce,
       // The hot wallet has approved the Issuer: the burn needs no permit, so
       // there is no signature and nothing to expire for a month.
@@ -6586,7 +6721,8 @@ app.post('/v1/account/withdrawals', { preHandler: requireAuth }, async (req, rep
       network: l.network, destination: l.destination, amount: ethers.formatUnits(l.amount, env.decimals),
     });
   }
-  return reply.code(201).send({ ids, status: 'REQUESTED' });
+  const quotes = quotedLegs(legs, refs, env.decimals);
+  return reply.code(201).send({ ids, status: 'REQUESTED', ...(quotes ? { quotes } : {}) });
 });
 
 /**
@@ -6842,12 +6978,9 @@ async function withdrawalTerms(req: any, reply: any, askedNetwork?: unknown, mov
 
 function parseWithdrawal(network: Network, src: any, decimals: number, balance: bigint): { amount: bigint; destination: string } | string {
   let destination = String(src?.destination ?? '').trim();
-  if (network === 'stellar-testnet') {
-    if (!/^G[A-Z2-7]{55}$/.test(destination)) return 'the destination must be a Stellar account (G...)';
-  } else {
-    if (!ethers.isAddress(destination)) return 'the destination must be an Ethereum address (0x...)';
-    destination = ethers.getAddress(destination);
-  }
+  const refusal = railFor(network).validateDestination(destination);
+  if (refusal) return refusal;
+  destination = normaliseWallet(network, destination);
   let amount: bigint;
   try { amount = displayToBase(String(src?.amount ?? ''), decimals); } catch { return 'the amount must be a number'; }
   if (amount <= 0n) return 'the amount must be more than zero';
@@ -6876,9 +7009,18 @@ async function currentRailLimits(): Promise<Array<RailLimits & { now: bigint }>>
   return applyReserve(await railLimitsBeforeReserve(), reserved);
 }
 
-/** What public crypto deals still hold on each chain (rails/reserve.ts). */
+/** What public USD deals still hold on each chain (rails/reserve.ts): what a withdrawal in USD must leave. */
 async function publicReserved(decimals: number): Promise<Map<string, bigint>> {
   return reservedByChain(await repo.publicReserveRows(decimals));
+}
+
+/**
+ * The same for the operators' reports, the BTC deals' beside: one entry per chain, a USD chain's in the USD mirror's units
+ * and a Bitcoin network's in mBTC's, never added up. Nothing is limited by the Bitcoin ones: what the rail can take is
+ * its treasury's and its ceiling's (RAILS_BITCOIN_MAX_TREASURY).
+ */
+async function publicReservedOnEveryRail(decimals: number): Promise<Map<string, bigint>> {
+  return new Map([...await publicReserved(decimals), ...reservedByChain(await repo.publicReserveRows(BTC.mirrorDecimals, 'BTC'))]);
 }
 
 /**
@@ -6887,27 +7029,44 @@ async function publicReserved(decimals: number): Promise<Map<string, bigint>> {
  * outage never fails the other chains' withdrawals.
  */
 async function railLimitsBeforeReserve(): Promise<Array<RailLimits & { now: bigint }>> {
-  const sx = securex()!.sx;
   const decimals = (await securexEnv()).decimals;
   const drivers = reserveDrivers(decimals);
-  return readEachRail(availableRails(), async (network) => {
-    const driver = drivers.find((d) => d.network === network);
-    const hot = await hotBalanceOf(network, decimals);
-    const inVaults = driver
+  return readEachRail(availableRails(), (network) => railLimitsFor(network, decimals, drivers), unreadableRail,
+    (msg, detail) => app.log.warn({ detail }, msg));
+}
+
+/** One rail's limits (rails/availability.ts railLimitsOf): its hot wallet, movable vaults, unswept deposits, owed, queued and backing. */
+async function railLimitsFor(network: Network, decimals: number, drivers: ReturnType<typeof reserveDrivers>) {
+  const sx = securex()!.sx;
+  const driver = drivers.find((d) => d.network === network);
+  return railLimitsOf(network, {
+    hot: () => hotBalanceOf(network, decimals),
+    inVaults: async () => (driver
       ? sumByMovable(await vaultHoldings(driver, await repo.railVaults(network), (m, x) => app.log.warn({ x }, m))).movable
-      : 0n;
-    const inflow = driver ? await driver.inflowBalance() : 0n;
-    const owed = await repo.railOwed(network);
-    const queued = await repo.queuedWithdrawalTotal(network);
-    const capacity = hot + inVaults + inflow - owed;
-    const backing = await sx.backing(originOf(network));
-    const nowPart = hot - owed - queued;
-    return {
-      network, backing, capacity: capacity > 0n ? capacity : 0n, queued,
-      maxPerWithdrawal: await maxPerWithdrawalOf(network),
-      now: nowPart > 0n ? nowPart : 0n,
-    };
-  }, unreadableRail, (msg, detail) => app.log.warn({ detail }, msg));
+      : 0n),
+    inflow: async () => (driver ? driver.inflowBalance() : 0n),
+    owed: () => repo.railOwed(network),
+    queued: () => repo.queuedWithdrawalTotal(network),
+    backing: () => railBacking(sx, network),
+    maxPerWithdrawal: () => maxPerWithdrawalOf(network),
+  });
+}
+
+/** The Issuer's backing of a rail's origin, in the token the rail mints (rails/rail-of.ts railBackingOf). */
+const railBacking = railBackingOf;
+
+/** The Bitcoin rails this deployment runs (rails/bitcoin/adapter.ts): one at most, offered to a public deal in BTC and to nothing else. */
+function bitcoinRails(): BitcoinAdapter[] {
+  return runningRails().map((n) => knownRail(n)).filter((a): a is BitcoinAdapter => a instanceof BitcoinAdapter);
+}
+
+/** A Bitcoin rail's reserves (Phase A: the treasury only, all of it at risk), its backing read in mBTC. */
+async function bitcoinReserveOf(a: BitcoinAdapter) {
+  const sx = securex()!.sx;
+  return bitcoinReserveReport({
+    network: a.network, treasuryAddress: a.treasury(), chain: await a.chain(),
+    backing: () => railBacking(sx, a.network), owed: () => repo.railOwed(a.network), platformFees: () => platformFeesPaid(a.network), maxTreasury: a.railConfig().maxTreasury,
+  });
 }
 
 /** My balance on this deal, what each rail can take, the split to propose, and my withdrawals. */
@@ -6938,6 +7097,23 @@ app.get('/v1/deals/:id/securex/withdrawals', { preHandler: requireAuth }, async 
 });
 
 type Leg = { network: Network; destination: string; amount: bigint };
+
+/**
+ * What the customer is told a rail fixed at the request, leg by leg: its fee
+ * and net and the miner fee quoted in it (Bitcoin). Null when no leg's rail
+ * fixes one, so a Stellar or EVM withdrawal answers exactly as before.
+ */
+function quotedLegs(legs: Leg[], refs: Redemption[], decimals: number) {
+  if (!refs.some((r) => r.minerFee !== undefined)) return null;
+  const f = (v: bigint) => ethers.formatUnits(v, decimals);
+  return legs.map((l, i) => {
+    const a = withdrawalAmounts(l.amount, refs[i], withdrawNet);
+    return {
+      network: l.network, destination: l.destination, amount: f(l.amount), fee: f(BigInt(a.fee)), net: f(BigInt(a.net)),
+      ...(refs[i].minerFee !== undefined ? { minerFee: f(refs[i].minerFee!) } : {}),
+    };
+  });
+}
 
 /** How many destinations one withdrawal may be spread across. */
 const MAX_WITHDRAWAL_LEGS = 10;
@@ -7055,19 +7231,11 @@ app.post('/v1/deals/:id/securex/withdrawals', { preHandler: requireAuth }, async
   // Each rail's own reference: Stellar carries it as a memo; the Sepolia
   // payout contract derives it from destination, amount and a nonce, and
   // honours only that one -- so the burn must carry exactly it.
-  const refs: Array<{ redemptionRef: string; payoutNonce: string | null }> = [];
+  const refs: Redemption[] = [];
   for (const l of legs) {
-    if (l.network === 'stellar-testnet') {
-      const rail = stellarRail()!;
-      if (!(await trustsAsset(rail, l.destination))) {
-        return reply.code(400).send({ error: `that Stellar account does not exist or does not accept ${rail.asset.code} from this issuer` });
-      }
-      refs.push({ redemptionRef: ethers.id(`settlx-withdrawal:${randomUUID()}`), payoutNonce: null });
-    } else {
-      const rail = evmRail(l.network)!;
-      const payoutNonce = BigInt(`0x${randomBytes(8).toString('hex')}`).toString();
-      refs.push({ redemptionRef: await evmRedemptionRef(rail, l.destination, l.amount, BigInt(payoutNonce)), payoutNonce });
-    }
+    const prepared = await railFor(l.network).prepareWithdrawal(l.destination, l.amount);
+    if (typeof prepared === 'string') return reply.code(400).send({ error: prepared });
+    refs.push(prepared);
   }
   if (typeof b.destroySignature === 'string') {
     const destroy = await destroyPayloadFor(t.deal.id, t.party);
@@ -7084,7 +7252,7 @@ app.post('/v1/deals/:id/securex/withdrawals', { preHandler: requireAuth }, async
     const row = await repo.createWithdrawal({
       dealId: t.deal.id, userId: t.u.userId, party: t.party, holder: t.holder, network: l.network,
       destination: l.destination, gross: l.amount.toString(),
-      fee: (l.amount - withdrawNet(l.amount)).toString(), net: withdrawNet(l.amount).toString(),
+      ...withdrawalAmounts(l.amount, refs[i], withdrawNet),
       redemptionRef: refs[i].redemptionRef, payoutNonce: refs[i].payoutNonce,
       permitDeadline: permitDeadline.toString(), permitSignature: b.permitSignature, intentSignature: intentSignatures[i] as string,
       batchId, permitValue: batchId ? m.total.toString() : null,
@@ -7095,7 +7263,8 @@ app.post('/v1/deals/:id/securex/withdrawals', { preHandler: requireAuth }, async
       network: l.network, destination: l.destination, amount: ethers.formatUnits(l.amount, t.env.decimals),
     });
   }
-  return reply.code(201).send({ id: ids[0], ids, status: 'REQUESTED' });
+  const quotes = quotedLegs(legs, refs, t.env.decimals);
+  return reply.code(201).send({ id: ids[0], ids, status: 'REQUESTED', ...(quotes ? { quotes } : {}) });
 });
 
 /**
@@ -7109,20 +7278,21 @@ app.get('/v1/rails/reserves', { preHandler: requireOperator }, async (_req, repl
   const decimals = (await securexEnv()).decimals;
   const sx = securex()!.sx;
   const report = await reserveReport(repo, decimals, (network) =>
-    sx.backing(originOf(network)),
+    railBacking(sx, network),
     { log: (m, x) => app.log.warn({ x }, m) });
-  const reserved = await publicReserved(decimals);
-  return reply.send(bigintsAsStrings(report.map((r) => ({
-    ...r,
-    // What public crypto deals still hold on this chain: not for secure users to withdraw.
-    reserved: ethers.formatUnits(reserved.get(r.network) ?? 0n, decimals),
-    hot: { ...r.hot, balance: ethers.formatUnits(r.hot.balance, decimals), target: ethers.formatUnits(r.hot.target, decimals) },
-    inflow: ethers.formatUnits(r.inflow, decimals), vaultCap: ethers.formatUnits(r.vaultCap, decimals),
-    vaults: r.vaults.map((v) => ({ ...v, balance: ethers.formatUnits(v.balance, decimals) })),
-    moves: r.moves.map((m) => ({ ...m, amount: ethers.formatUnits(BigInt(m.amount), decimals), signed: undefined })),
-    backing: ethers.formatUnits(r.backing, decimals), owed: ethers.formatUnits(r.owed, decimals), held: ethers.formatUnits(r.held, decimals),
-    atRisk: ethers.formatUnits(r.atRisk, decimals), shortfall: ethers.formatUnits(r.shortfall, decimals),
-  }))));
+  const reserved = await publicReservedOnEveryRail(decimals);
+  // Bitcoin (Phase A): the treasury only, all of it at risk, in mBTC. One whose explorer cannot be read now is
+  // listed as unavailable, in the same full shape zeroed, never left out and never failing the other rails' report.
+  const bitcoin = await Promise.all(bitcoinRails().map(async (a) => {
+    try {
+      return await bitcoinReserveOf(a);
+    } catch (e) {
+      app.log.warn({ err: String(e) }, `${a.network}: could not read the Bitcoin treasury`);
+      return unavailableBitcoinReserve(a.network, a.treasury(), a.railConfig().maxTreasury);
+    }
+  }));
+  // Each rail in its own mirror's decimals (rails/reserves/view.ts): the USD rails in the deployment's, Bitcoin in mBTC's.
+  return reply.send(bigintsAsStrings(reservesView(report, bitcoin, decimals, reserved)));
 });
 
 /**
@@ -7148,9 +7318,18 @@ app.get('/v1/rails/map', { preHandler: requireOperator }, async (_req, reply) =>
   // party's wallet to be able to receive: routine, retried every pass, and
   // counted apart so it does not turn the map red.
   const { stuck: stuckAll, held: heldAll } = splitStuckAndHeld(await repo.stuckWithdrawals());
-  const reserved = await publicReserved(env.decimals);
+  const reserved = await publicReservedOnEveryRail(env.decimals);
   // Rail by rail: one that cannot be read is shown as unavailable, with nothing counted, and the others as they are.
-  const chains = await readEachRail(availableRails(), async (network) => {
+  // Every rail this deployment runs, Bitcoin's included (in mBTC, its own entry: the treasury, all of it at risk).
+  const chains = await readEachRail(runningRails(), async (network) => {
+    const btc = bitcoinRails().find((a) => a.network === network);
+    if (btc) {
+      // In mBTC decimals (rails/bitcoin/reserve.ts bitcoinMapEntry), never the USD mirror's.
+      const r = await bitcoinReserveOf(btc);
+      const limits = await railLimitsFor(network, env.decimals, drivers);
+      return bitcoinMapEntry(r, freeOn(limits), stuckAll.filter((w) => w.network === network), heldAll.filter((w) => w.network === network).length,
+        reserved.get(network) ?? 0n);
+    }
     const driver = drivers.find((d) => d.network === network);
     const hot = await hotBalanceOf(network, env.decimals);
     const stuck = stuckAll.filter((w) => w.network === network);
@@ -7161,7 +7340,7 @@ app.get('/v1/rails/map', { preHandler: requireOperator }, async (_req, reply) =>
     const { movable: inVaults, atRisk } = sumByMovable(vaults);
     const inDepositAddresses = driver ? await driver.inflowBalance() : 0n;
     const owed = await repo.railOwed(network);
-    const minted = await sx.backing(originOf(network));
+    const minted = await railBacking(sx, network);
     const held = hot + inVaults + inDepositAddresses;
     return {
       network, inDepositAddresses: f(inDepositAddresses), hot: f(hot), vaults: vaults.map((v) => ({ ...v, balance: f(v.balance) })),
@@ -7171,13 +7350,22 @@ app.get('/v1/rails/map', { preHandler: requireOperator }, async (_req, reply) =>
       stuckPayouts: stuck.length, stuckAmount: f(stuck.reduce((t, w) => t + BigInt(w.gross), 0n)),
       heldPublicPayouts: heldAll.filter((w) => w.network === network).length,
     };
-  }, (network) => ({
-    network, unavailable: true, inDepositAddresses: f(0n), hot: f(0n), vaults: [], inVaults: f(0n), atRisk: f(0n), held: f(0n),
-    owed: f(0n), mintedOnSecurex: f(0n), covered: false, reserved: f(reserved.get(network) ?? 0n),
+  }, (network): any => ({
+    network, unavailable: true,
+    // A Bitcoin rail whose explorer cannot be read still says what it is.
+    ...(bitcoinRails().some((a) => a.network === network) ? { currency: 'BTC', protected: false } : {}),
+    inDepositAddresses: f(0n), hot: f(0n), vaults: [], inVaults: f(0n), atRisk: f(0n), held: f(0n),
+    owed: f(0n), mintedOnSecurex: f(0n), covered: false,
+    reserved: ethers.formatUnits(reserved.get(network) ?? 0n, mirrorDecimalsOn(network, env.decimals)),
     stuckPayouts: stuckAll.filter((w) => w.network === network).length,
-    stuckAmount: f(stuckAll.filter((w) => w.network === network).reduce((t, w) => t + BigInt(w.gross), 0n)),
+    stuckAmount: ethers.formatUnits(stuckAll.filter((w) => w.network === network).reduce((t, w) => t + BigInt(w.gross), 0n), mirrorDecimalsOn(network, env.decimals)),
     heldPublicPayouts: heldAll.filter((w) => w.network === network).length,
   }), (msg, detail) => app.log.warn({ detail }, msg));
+  // Each Bitcoin rail's open sweep, read from our own records: known even while its explorer is not.
+  for (const a of bitcoinRails()) {
+    const entry: any = chains.find((c: any) => c.network === a.network);
+    if (entry) entry.sweeps = await bitcoinSweepsOf(a);
+  }
   const token = new ethers.Contract(cfg.token, ['function totalSupply() view returns (uint256)', 'function balanceOf(address) view returns (uint256)'], hw.provider);
   const supply = (await token.totalSupply()) as bigint;
   const inEscrow = (await token.balanceOf(cfg.escrow)) as bigint;
@@ -7201,11 +7389,12 @@ app.get('/v1/rails/map', { preHandler: requireOperator }, async (_req, reply) =>
     recordedAmong: async (refs) => new Set([...await repo.dealReturnRefsAmong(refs), ...await repo.publicCollectRefsAmong(refs)]),
   });
   const hotCheck = hotWalletAgainstAccounts({ inHot, accounts, publicInFlight, b2bSupplierDue, loansInFlight, loanReturnsWaiting: waiting.amount });
-  let onDealAddresses = 0n;
-  for (const k of openKeys) {
-    const a = keyAddress(k.public_key_jwk as any);
-    if (a) onDealAddresses += await sx.tokenBalance(a);
-  }
+  // Each in its deal's token: the USD deals' in the USD mirror, the BTC deals' in mBTC, added apart.
+  const dealAddresses = await onDealAddresses(openKeys, {
+    addressOf: (jwk) => keyAddress(jwk as any),
+    usd: (a) => sx.tokenBalance(a),
+    btc: (chain) => { const t = btcMirrorOn(chain); return t ? (a) => sx.withToken(t).tokenBalance(a) : null; },
+  });
   const testMoney = await sx.backing(ethers.id('devnet-test-funds'));
   // Every origin anything was ever minted under, read from the Issuer's own
   // events: today's rails, test money, and origins from earlier deployments.
@@ -7214,22 +7403,33 @@ app.get('/v1/rails/map', { preHandler: requireOperator }, async (_req, reply) =>
   ], hw.provider);
   const origins = new Set<string>();
   for (const l of await issuer.queryFilter(issuer.filters.Issued(cfg.token), 0, 'latest')) origins.add((l as ethers.EventLog).args[4] as string);
-  const known = new Set([
+  // The USD mirror against its own origins only (rails/availability.ts backedByOrigins): a Bitcoin origin is mBTC's.
+  const { backed, earlierOrigins } = await backedByOrigins(origins, [
     ...availableRails().map((n) => originOf(n)),
     ethers.id('devnet-test-funds'),
-  ].map((o) => o.toLowerCase()));
-  let backed = 0n;
-  let earlierOrigins = 0n;
-  for (const o of origins) {
-    const b = await sx.backing(o);
-    backed += b;
-    if (!known.has(o.toLowerCase())) earlierOrigins += b;
-  }
+  ], (o) => sx.backing(o));
+  // And the mBTC mirror against the Bitcoin origins, read in mBTC.
+  const btcRails = bitcoinRails();
+  // A mirror that cannot be read is said so, and does not take the USD figures down with it.
+  const btcRead = btcRails.length ? await btcOnSecurex({
+    token: btcRails[0].mirrorToken(),
+    supply: async (t) => (await new ethers.Contract(t, ['function totalSupply() view returns (uint256)'], hw.provider).totalSupply()) as bigint,
+    origins: async (t) => (await issuer.queryFilter(issuer.filters.Issued(t), 0, 'latest')).map((l) => (l as ethers.EventLog).args[4] as string),
+    known: () => btcRails.map((a) => originOf(a.network)), backing: (t, o) => sx.withToken(t).backing(o),
+    inHot: (t) => hotBalance(hotWalletFor(hw, t)), inEscrow: (t) => sx.withToken(t).tokenBalance(cfg.escrow),
+    publicInFlight: () => repo.publicPayoutsInHotWallet('BTC'),
+  }, (msg, detail) => app.log.error({ detail }, msg)) : null;
+  const btc = btcRead === 'unread' ? null : btcRead;
+  const fBtc = (v: bigint) => ethers.formatUnits(v, BTC.mirrorDecimals);
+  // No account holds BTC: the hot wallet's mBTC is the public payouts collected and not burned yet, and nothing else.
+  const btcHotCheck = btc && hotWalletAgainstAccounts({
+    inHot: btc.inHot, accounts: 0n, publicInFlight: btc.publicInFlight, b2bSupplierDue: 0n, loansInFlight: 0n, loanReturnsWaiting: 0n,
+  });
   return reply.send({
     chains,
     securex: {
       minted: f(supply), hotWallet: { address: hw.address, balance: f(inHot) }, companyAccounts: f(accounts),
-      inEscrow: f(inEscrow), onDealAddresses: f(onDealAddresses), testMoney: f(testMoney),
+      inEscrow: f(inEscrow), onDealAddresses: f(dealAddresses.usd), testMoney: f(testMoney),
       publicPayoutsInHotWallet: f(publicInFlight),
       b2bSupplierDueInHotWallet: f(b2bSupplierDue),
       loanRepaymentsInHotWallet: f(loansInFlight),
@@ -7239,9 +7439,25 @@ app.get('/v1/rails/map', { preHandler: requireOperator }, async (_req, reply) =>
       earlierOrigins: f(earlierOrigins),
       // Minted without going through the Issuer (the devnet faucet): backed by nothing.
       mintedOutsideIssuer: f(supply > backed ? supply - backed : 0n),
+      // The mBTC mirror (Bitcoin), when this deployment runs a Bitcoin rail: its supply against the Bitcoin origins' backing.
+      // And where that mBTC is, in mBTC: the escrow, the hot wallet (public payouts not burned yet), the deal addresses.
+      ...(btc ? {
+        btc: {
+          token: btc.token, minted: fBtc(btc.minted), backed: fBtc(btc.backed), earlierOrigins: fBtc(btc.earlierOrigins),
+          hotWallet: fBtc(btc.inHot), publicPayoutsInHotWallet: fBtc(btc.publicInFlight), inEscrow: fBtc(btc.inEscrow),
+          onDealAddresses: fBtc(dealAddresses.btc),
+        },
+      } : {}),
+      // BTC deals' addresses whose mBTC could not be read (their rail is off): not zero, unknown.
+      ...(dealAddresses.btcUnread ? { btcDealAddressesUnread: dealAddresses.btcUnread } : {}),
     },
     checks: {
       everythingMintedIsBacked: supply === backed,
+      ...(btc ? { btcMintedIsBacked: btc.minted === btc.backed } : {}),
+      // Not a figure of zero, and not a pass: the mBTC mirror did not answer.
+      ...(btcRead === 'unread' ? { btcUnread: true } : {}),
+      // A difference is a collection whose payout is not recorded yet (no fee quote: retried every pass), or a fault.
+      ...(btcHotCheck ? { btcHotWalletEqualsPayouts: btcHotCheck.equal, btcHotWalletMinusPayouts: fBtc(btcHotCheck.difference) } : {}),
       noStuckPayouts: stuckAll.length === 0,
       // Not a fault: public payouts held until the party's wallet can receive.
       heldPublicPayouts: heldAll.length,
@@ -7268,18 +7484,50 @@ app.get('/v1/rails/map', { preHandler: requireOperator }, async (_req, reply) =>
  */
 app.get('/v1/rails/withdrawals/stuck', { preHandler: requireSettlx }, async (_req, reply) => {
   const env = await securexEnv();
-  const f = (v: string) => ethers.formatUnits(BigInt(v), env.decimals);
   const rows = await repo.stuckWithdrawals();
+  // Each row in the mirror of its network: a Bitcoin payout's amounts are mBTC, and say so.
+  const f = (w: { network: string }, v: string) => ethers.formatUnits(BigInt(v), mirrorDecimalsOn(w.network, env.decimals));
   const references = new Map<string, string | null>();
   for (const id of new Set(rows.flatMap((w) => (w.dealId ? [w.dealId] : [])))) {
     references.set(id, (await repo.get(id).catch(() => null))?.reference ?? null);
   }
+  // A Bitcoin payout's payment, and the abandon the engine would accept on it now (rails/bitcoin/operator-view.ts).
+  const payments = await bitcoinPaymentsOf(rows.filter((w) => bitcoinNetwork(w.network)), bitcoinRails());
   return reply.send(rows.map((w) => ({
-    id: w.id, status: w.status, network: w.network, destination: w.destination, amount: f(w.gross), net: f(w.net),
+    id: w.id, status: w.status, network: w.network, destination: w.destination, amount: f(w, w.gross), net: f(w, w.net),
+    ...(bitcoinNetwork(w.network) ? { currency: BTC.code, redemptionRef: w.redemptionRef, payment: payments.get(w.id) ?? null } : {}),
     attempts: w.attempts, error: w.error, createdAt: w.createdAt, updatedAt: w.updatedAt, fromAccount: w.dealId === null,
     purpose: w.purpose, party: w.party, milestoneSeq: w.milestoneSeq,
     deal: w.dealId ? { id: w.dealId, reference: references.get(w.dealId) ?? null } : null,
   })));
+});
+
+/**
+ * Payouts taken as sent whose Bitcoin payment has not confirmed, in no list of stuck or held ones: where a dead one is
+ * found and given up. SettlX operators.
+ */
+app.get('/v1/rails/bitcoin/unconfirmed', { preHandler: requireSettlx }, async (_req, reply) => {
+  const f = (v: string) => ethers.formatUnits(BigInt(v), BTC.mirrorDecimals);
+  const rows = (await Promise.all(bitcoinRails().map(bitcoinUnconfirmedOf))).flat();
+  return reply.send(rows.map(({ withdrawal: w, payment }) => ({
+    id: w.id, status: w.status, network: w.network, destination: w.destination, amount: f(w.gross), net: f(w.net), currency: BTC.code,
+    dealId: w.dealId, purpose: w.purpose, party: w.party, milestoneSeq: w.milestoneSeq, redemptionRef: w.redemptionRef, payment,
+  })));
+});
+
+/** Bitcoin that came for a deal and is not credited, too late or too small: SettlX's to settle with its buyer. SettlX operators. */
+app.get('/v1/rails/bitcoin/uncredited', { preHandler: requireSettlx }, async (_req, reply) => {
+  // Every Bitcoin network, whether its rail runs now or not: the money came, and is still to be settled while it is off.
+  const lists = await Promise.all(BITCOIN_NETWORKS.map((n) => bitcoinUncreditedOf(n.network)));
+  const rows = lists.flatMap((l) => l.rows);
+  const references = new Map<string, string | null>();
+  for (const id of new Set(rows.flatMap((r) => (r.dealId ? [r.dealId] : [])))) {
+    references.set(id, (await repo.get(id).catch(() => null))?.reference ?? null);
+  }
+  return reply.send({
+    total: lists.reduce((s, l) => s + l.total, 0),
+    rows: rows.map(({ dealId, ...r }) => ({ ...r, deal: dealId ? { id: dealId, reference: references.get(dealId) ?? null } : null })),
+  });
 });
 
 app.post('/v1/rails/withdrawals/:id/retry', { preHandler: requireSettlx }, async (req, reply) => {
@@ -7305,9 +7553,98 @@ app.post('/v1/rails/withdrawals/:id/return', { preHandler: requireSettlx }, asyn
   }
   if (!w || w.status !== 'STUCK') return reply.code(409).send({ error: 'only a stuck payout can be returned' });
   if (!(await requireStepUp(req, reply, { op: 'withdrawal-return', withdrawalId: w.id }))) return;
-  const r = await returnStuckPayout(repo, w.id, (req as any).user.sub);
+  let r: Awaited<ReturnType<typeof returnStuckPayout>>;
+  try {
+    r = await returnStuckPayout(repo, w.id, (req as any).user.sub);
+  } catch (e) {
+    // A BTC payout: there is no BTC ledger to give it back to (accounts/returns.ts).
+    if (e instanceof PayoutNotReturnableError) return reply.code(409).send({ error: e.message, code: 'RETURN_REFUSED' });
+    throw e;
+  }
   if (r.alreadyPaid) return reply.code(409).send({ error: 'it was paid after all: marked paid, nothing returned', code: 'ALREADY_PAID' });
   return reply.send({ ok: true, txHash: r.txHash });
+});
+
+/**
+ * The Bitcoin rail's operator actions (rails/bitcoin/operator.ts), under the
+ * rail's pass lock: a pass running answers 409 BITCOIN_PASS_RUNNING and changes
+ * nothing. Each answers exactly what happened, or why nothing did (409
+ * NOT_ABANDONED with the reason the chain gives). SettlX operators, with a
+ * passkey step-up bound to the sweep or the withdrawal: none of these mints,
+ * burns or credits anything, but each frees coins for another payment, or lets
+ * a withdrawal be paid afresh.
+ */
+function bitcoinOperator(): BitcoinOperatorDeps | null {
+  const a = bitcoinRails()[0];
+  if (!a) return null;
+  const cfg = a.railConfig();
+  const net = a.network;
+  return {
+    network: net,
+    lock: (fn) => withPassLock(pg, net, fn, BITCOIN_PASS_LOCK_NAMESPACE),
+    chain: () => a.chain(),
+    payments: (chain) => ({
+      network: net, confirmations: cfg.confirmations, treasuryKey: cfg.treasuryKey, chain, store: bitcoinPaymentStore(net), alarms: bitcoinAlarms(net),
+    }),
+    sweeps: bitcoinSweepStore(net),
+    rows: {
+      byRedemptionRef: (ref) => repo.withdrawalByRedemptionRef(ref),
+      update: (id, patch) => repo.updateWithdrawal(id, patch),
+    },
+    log: (m, x) => app.log.info({ x }, m),
+    alert: (m, x) => app.log.error({ x }, m),
+  };
+}
+
+/** Give up the open sweep the chain shows nowhere and none of whose inputs it shows spent: its deposits go to the next sweep. */
+app.post('/v1/rails/bitcoin/sweeps/:id/abandon', { preHandler: requireSettlx }, async (req, reply) => {
+  const d = bitcoinOperator();
+  if (!d) return reply.code(404).send({ error: 'this deployment has no Bitcoin rail' });
+  const sweepId = String((req.params as any).id);
+  const bad = sweepIdRefusal(sweepId);
+  if (bad) return reply.code(bad.status).send(bad.body);
+  if (!(await requireStepUp(req, reply, { op: 'bitcoin-sweep-abandon', sweepId }))) return;
+  const r = await abandonSweepAsOperator(d, sweepId);
+  if (r.body.abandoned === true) await repo.recordAudit(null, (req as any).user.sub, 'BITCOIN_SWEEP_ABANDONED', { network: d.network, sweepId });
+  return reply.code(r.status).send(r.body);
+});
+
+/** Give up a STUCK withdrawal's Bitcoin payment while nothing signed was stored for it: it can then be retried or returned. */
+app.post('/v1/rails/bitcoin/payments/:redemptionRef/abandon-unsigned', { preHandler: requireSettlx }, async (req, reply) => {
+  const d = bitcoinOperator();
+  if (!d) return reply.code(404).send({ error: 'this deployment has no Bitcoin rail' });
+  const redemptionRef = String((req.params as any).redemptionRef);
+  const bad = redemptionRefRefusal(redemptionRef);
+  if (bad) return reply.code(bad.status).send(bad.body);
+  if (!(await requireStepUp(req, reply, { op: 'bitcoin-payment-abandon-unsigned', redemptionRef }))) return;
+  const r = await abandonUnsignedAsOperator(d, redemptionRef);
+  if (r.body.abandoned === true) {
+    await repo.recordAudit(null, (req as any).user.sub, 'BITCOIN_PAYMENT_ABANDONED', { network: d.network, redemptionRef, withdrawalId: r.body.withdrawalId, signed: false });
+  }
+  return reply.code(r.status).send(r.body);
+});
+
+/**
+ * Give up a signed Bitcoin payment the chain proves can never confirm (every
+ * version unknown to every explorer, an input spent N deep by another
+ * transaction): its withdrawal goes from PAID to STUCK, for a retry.
+ */
+app.post('/v1/rails/bitcoin/payments/:redemptionRef/abandon-conflicted', { preHandler: requireSettlx }, async (req, reply) => {
+  const d = bitcoinOperator();
+  if (!d) return reply.code(404).send({ error: 'this deployment has no Bitcoin rail' });
+  const redemptionRef = String((req.params as any).redemptionRef);
+  const bad = redemptionRefRefusal(redemptionRef);
+  if (bad) return reply.code(bad.status).send(bad.body);
+  if (!(await requireStepUp(req, reply, { op: 'bitcoin-payment-abandon-conflicted', redemptionRef }))) return;
+  const r = await abandonConflictedAsOperator(d, redemptionRef);
+  if (r.body.abandoned === true) {
+    await repo.recordAudit(null, (req as any).user.sub, 'BITCOIN_PAYMENT_ABANDONED', {
+      network: d.network, redemptionRef, withdrawalId: r.body.withdrawalId, signed: true, conflict: r.body.conflict,
+      // A re-run that found the payment already abandoned and moved its row to STUCK (rails/bitcoin/operator.ts).
+      already: r.body.already === true,
+    });
+  }
+  return reply.code(r.status).send(r.body);
 });
 
 /** Replace every active vault on a rail now, instead of at a month (operators; demonstrates rotation). */
@@ -7443,6 +7780,8 @@ async function topUpDeal(req: any, reply: any): Promise<any | null> {
     reply.code(403).send({ error: 'only the buyer adds to their guaranty fund' });
     return null;
   }
+  const noTopUp = btcProductRefusal(deal, 'TOP_UP');
+  if (noTopUp) { sendRefusal(reply, noTopUp); return null; }
   if (deal.state !== 'ACTIVE' && deal.state !== 'DISPUTED') {
     // A top-up left pending can no longer be retried here: settle it now, so it is found landed or given back.
     await reconcileDealTopUps(repo, deal, topUpLog);
@@ -7752,7 +8091,9 @@ app.post('/v1/securex/deals', { preHandler: requireAuth }, async (req, reply) =>
   let row: { id: string } | undefined;
   {
     try {
-      const displayTotal = b.displayAmount ?? '0';
+      // A secure deal, in USD: two decimals, and a price of more is refused (repo.create), not rounded away from the escrow's.
+      const displayTotal = String(b.displayAmount ?? '0');
+      const usd = { rail: 'CRYPTO', currency: null };
       row = await repo.create({
         reference: b.reference ?? `SX-${Date.now()}-${randomUUID().slice(0, 8)}`,
         buyerId: b.buyerId ?? u.userId,
@@ -7761,9 +8102,9 @@ app.post('/v1/securex/deals', { preHandler: requireAuth }, async (req, reply) =>
         payoutCurrency: 'USDC',
         totalAmount: displayTotal,
         feeBps,
-        feeAmount: computeFee(displayTotal, feeBps),
+        feeAmount: dealFee(displayTotal, feeBps, usd),
         feePayer: 'BUYER',
-        bufferAmount: computeFee(displayTotal, BUFFER_BPS),
+        bufferAmount: dealFee(displayTotal, BUFFER_BPS, usd),
         assetDescription: b.assetDescription,
         // Secure by construction: this route writes a record into the
         // SecureX escrow, which is how secure deals settle. Its parties were
@@ -8384,6 +8725,12 @@ async function start() {
     // The hybrid switch, the published verifier and the SettlX seat's post-quantum seed: refused here, before anything
     // is served, rather than at a funding (securex/pq-deal.ts). The messages never carry a secret's value.
     checkHybridSettings(platformPqKey, platformPqCommitments);
+    // Whether the Bitcoin rail may run (rails/bitcoin/boot.ts), before BTC is offered to anyone: a wrong or missing value
+    // keeps that rail off, said at error level and asked again, and nothing else; mainnet, in this phase, stops here.
+    const railsLog = (msg: string, detail?: unknown) => app.log.info({ detail }, msg);
+    const railsAlert = (msg: string, detail?: unknown) => app.log.error({ detail }, msg);
+    const bitcoin = bitcoinGate(railsLog, railsAlert);
+    await bitcoin.current();
     // A rail whose token has fewer than 6 decimals cannot carry mirror amounts, and the EVM rails' conversions
     // assume a 6-decimal mirror token: either refused here, before anything is served.
     const startLog = {
@@ -8423,7 +8770,7 @@ async function start() {
     startCompliance(repo, (msg, detail) => app.log.info({ detail }, msg));
 
     // Deposits and withdrawals for SecureX deals, when this deployment has a rail.
-    const rails = startRails(repo, (msg, detail) => app.log.info({ detail }, msg));
+    const rails = startRails(repo, railsLog, railsAlert, bitcoin);
     if (rails.length) app.log.info(`rails running: ${rails.join(', ')}`);
 
     // Queued email (invitations): sent through Resend, or captured on the devnet (mail/runtime.ts).

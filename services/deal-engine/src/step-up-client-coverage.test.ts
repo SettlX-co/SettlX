@@ -81,6 +81,18 @@ describe('step-up routes and the client that has to satisfy them', () => {
     expect(routes).toContain('/v1/deals/:id/loan/accept');
   });
 
+  it("asks a passkey on every Bitcoin operator action, before it is done", () => {
+    const server = readFileSync(SERVER, 'utf8');
+    const bitcoin = [...server.matchAll(/^app\.post\('(\/v1\/rails\/bitcoin\/[^']+)'[\s\S]*?\n\}\);/gm)];
+    expect(bitcoin.map((m) => m[1])).toHaveLength(3);
+    for (const [handler, route] of bitcoin) {
+      expect(routes).toContain(route);
+      const asked = handler.indexOf('if (!(await requireStepUp(req');
+      expect(asked).toBeGreaterThan(-1);
+      expect(handler.search(/await abandon\w+AsOperator\(/)).toBeGreaterThan(asked);
+    }
+  });
+
   it.each(stepUpRoutes())('the web client calls %s through withStepUp', (route) => {
     const parts = segments(route);
     const line = client

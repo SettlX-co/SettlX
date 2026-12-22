@@ -32,6 +32,10 @@ describe('checking a purchase against its sale, in the spec order', () => {
     expect(checkPurchase({ ...base, sale: { ...SALE, b2bRole: null }, amounts }).ok).toBe(true);
   });
 
+  it('a sale in BTC: CURRENCY_NOT_SUPPORTED, the supplier would be paid in the USD mirror', () => {
+    expect(code(checkPurchase({ ...base, sale: { ...SALE, currency: 'BTC' }, amounts }))).toBe('CURRENCY_NOT_SUPPORTED');
+  });
+
   it('a caller who is not a trader: TRADER_REQUIRED', () => {
     expect(code(checkPurchase({ ...base, callerIsTrader: false, amounts }))).toBe('TRADER_REQUIRED');
   });

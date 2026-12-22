@@ -8,7 +8,7 @@ import type { DealRepository } from '../deal.repository';
 import type { SecurexAction } from '../securex/actions';
 import { encryptDocument, decryptDocument } from '../doc-crypto';
 import { putBlob, getBlob } from '../blob-store';
-import { UUID_RE } from '../modes-guards';
+import { btcProductRefusal, UUID_RE } from '../modes-guards';
 import { InspectionRefused } from './refusals';
 import * as machine from './order-machine';
 import type { FundPort, MachineCtx } from './order-machine';
@@ -81,6 +81,12 @@ const frozen = (reply: any) => reply.code(409).send({
 const needsSecurex = (reply: any) => reply.code(409).send({
   error: 'inspections are available on deals that settle on SecureX only', code: 'INSPECTION_NEEDS_SECUREX',
 });
+/** No inspection on a deal in BTC: none can be charged to its fund (modes-guards.ts). True when it has answered. */
+const refusedInBtc = (reply: any, deal: any): boolean => {
+  const r = btcProductRefusal(deal, 'INSPECTION');
+  if (r) reply.code(r.status).send({ error: r.error, code: r.code });
+  return !!r;
+};
 const notFound = (reply: any, what = 'not_found') => reply.code(404).send({ error: what });
 
 /** A milestone's number from the URL: 1 to 99, as the charge nonces allow (securex/nonces.ts); null for anything else. */
@@ -151,6 +157,7 @@ export function registerInspectionRoutes(app: FastifyInstance, d: InspectionRout
     if (!deal) return null;
     if (partyOf(req.user, deal) !== 'BUYER') { reply.code(403).send({ error: 'only the buyer accepts an inspection offer' }); return null; }
     if (!d.isSecurex(deal)) { needsSecurex(reply); return null; }
+    if (refusedInBtc(reply, deal)) return null;
     // Inspections are ordered and paid while the deal is active: no fee is charged to a fund of a deal that has moved on.
     if (deal.state !== 'ACTIVE') { reply.code(409).send({ error: 'inspection offers are accepted while the deal is active', code: 'INSPECTION_DEAL_NOT_ACTIVE' }); return null; }
     const order = await orderOfDeal(reply, deal.id, oid);
@@ -290,6 +297,7 @@ export function registerInspectionRoutes(app: FastifyInstance, d: InspectionRout
     const deal = await readableDeal(req, reply, id);
     if (!deal) return;
     if (partyOf(u, deal) !== 'BUYER' && !isSettlx(u)) return reply.code(403).send({ error: 'the buyer or SettlX orders a new inspection' });
+    if (refusedInBtc(reply, deal)) return;
     if (deal.state !== 'ACTIVE') return reply.code(409).send({ error: 'inspections are ordered while the deal is active' });
     const m = await d.repo.getMilestone(deal.id, seq);
     if (!m) return notFound(reply, 'milestone not found');

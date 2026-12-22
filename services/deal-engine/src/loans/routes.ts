@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { ethers } from 'ethers';
 import { AccountShortError } from '../accounts/ledger';
+import { isBtcDeal } from '../modes-guards';
 import { amountsOf, displayToBase } from '../securex/actions';
 import { LENDING_BOUNDS, LENDING_KEYS, validLendingSetting, type LendingKey } from '../settings';
 import type { StepUpOperation } from '../step-up';
@@ -92,7 +93,7 @@ export function registerLoanRoutes(app: FastifyInstance, d: LoanRouteDeps): void
     // With no live loan, a declined one is shown, with SettlX's reason (interpretation 13); a withdrawn one is not.
     const last = live ? null : (await d.store.allOfDeal(deal.id)).at(-1) ?? null;
     const loan = live ?? (last?.status === 'DECLINED' ? last : null);
-    const financeable = deal.rail !== 'FIAT' && deal.settlementChain === 'securex' && FINANCEABLE_DEAL_STATES.includes(deal.state);
+    const financeable = deal.rail !== 'FIAT' && !isBtcDeal(deal) && deal.settlementChain === 'securex' && FINANCEABLE_DEAL_STATES.includes(deal.state);
     return reply.send({
       enabled: d.enabled(),
       canRequest: d.enabled() && !live && financeable && !(await isPurchase(deal)) && !(await d.store.fundingStarted(deal.id)),

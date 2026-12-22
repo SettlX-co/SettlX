@@ -6,6 +6,7 @@
  * the refusal codes themselves stay in server.ts, next to the reply.
  * See docs/superpowers/specs/2026-10-30-platform-modes-part-a-design.md.
  */
+import { BTC } from '@settlx/shared';
 import type { Mode, Party, Rails } from './modes';
 
 /** A row id as Postgres stores it. Anything else is looked up as nothing, never sent to a uuid column. */
@@ -37,6 +38,28 @@ export function normaliseCurrency(v: unknown): string | undefined {
   if (typeof v !== 'string') return undefined;
   const c = v.trim().toUpperCase();
   return c ? c : undefined;
+}
+
+/**
+ * A crypto deal in BTC: its money is the mBTC mirror on SecureX and moves on
+ * Bitcoin only (rails/runtime.ts dealRails). A crypto deal in USD is stamped
+ * with no currency (null), so "not fiat" alone never means the USD mirror.
+ */
+export function isBtcDeal(deal: { rail?: string | null; currency?: string | null }): boolean {
+  return deal.rail !== 'FIAT' && deal.currency === BTC.code;
+}
+
+/** The products that work in the USD token or in cents, and refuse a deal in BTC. Loans and back-to-back refuse it themselves. */
+const NOT_IN_BTC = {
+  // An offer is priced in cents and charged to the guaranty fund, which must come back to the buyer in one payable piece.
+  INSPECTION: 'an inspection cannot be ordered or paid on a deal in BTC: its fee is taken from the guaranty fund, which a deal in BTC keeps whole',
+  TOP_UP: 'the guaranty fund of a deal in BTC cannot be topped up',
+} as const;
+
+export function btcProductRefusal(
+  deal: { rail?: string | null; currency?: string | null }, product: keyof typeof NOT_IN_BTC,
+): { status: 409; code: 'CURRENCY_NOT_SUPPORTED'; error: string } | null {
+  return isBtcDeal(deal) ? { status: 409, code: 'CURRENCY_NOT_SUPPORTED', error: NOT_IN_BTC[product] } : null;
 }
 
 /**
@@ -74,7 +97,17 @@ export function depositChainRefused(deal: { privacy?: string | null; chain?: str
   return deal.privacy === 'PUBLIC' && network !== deal.chain;
 }
 
-/** The rails a deal may be funded through: a public deal's own chain, or all of them. */
+/**
+ * A deposit is not opened on a deal that is over: its escrow is closed (a new deposit would read as the whole price still
+ * missing), or its buyer's deal address was closed. The passes no longer read a closed address, so what a payment mints
+ * there would stay there.
+ */
+export function depositClosedRefusal(onChain: string | null, keyClosedAt: Date | null): { status: 409; code: 'DEAL_CLOSED'; error: string } | null {
+  if (!keyClosedAt && !['Settled', 'Refunded', 'Shredded'].includes(onChain ?? '')) return null;
+  return { status: 409, code: 'DEAL_CLOSED', error: 'this deal is over: nothing more can be paid into it' };
+}
+
+/** The rails a deal may be funded through, among those of its currency (`available`): a public deal's own chain, or all of them. */
 export function depositNetworksFor<N extends string>(deal: { privacy?: string | null; chain?: string | null }, available: readonly N[]): N[] {
   return deal.privacy === 'PUBLIC' ? available.filter((n) => n === deal.chain) : [...available];
 }

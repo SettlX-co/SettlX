@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { ethers } from 'ethers';
 import { awaitReceipt, makeProvider } from '@settlx/securex';
 import { normaliseCurrency } from '../modes-guards';
+import { reservedCurrencyRefusal } from './banks';
 import { secretOrUndefined } from '../secrets';
 
 /**
@@ -18,6 +19,8 @@ export function tokenArgs(argv: string[], decimals: number) {
   if (!argv[0]) throw new Error('usage: npm run fiat:token -- <ISO 4217 code>');
   const code = normaliseCurrency(argv[0]);
   if (!code || !/^[A-Z]{3}$/.test(code)) throw new Error(`${argv[0]} is not an ISO 4217 code`);
+  const reserved = reservedCurrencyRefusal(code);
+  if (reserved) throw new Error(`${reserved}; its mirror is deployed with \`npm run btc:token\``);
   return { code, name: `Mirror ${code}`, symbol: `m${code}`, decimals };
 }
 

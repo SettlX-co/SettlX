@@ -45,6 +45,7 @@ export const HELD_RETRY_MS = 5 * 60_000;
  * returns it to the account (POST /v1/rails/withdrawals/:id/return).
  */
 export const STUCK_AFTER_ATTEMPTS = 20;
+/** Every kind's permanent errors together (rails/stellar-adapter.ts, evm-adapter.ts hold them per kind); what a runner given no rail uses. */
 export const PERMANENT_PAYOUT_ERROR = /op_no_trust|op_no_destination|op_line_full|op_not_authorized|DeclaredCompromised|NotADestination|invalid address|bad address/i;
 
 export interface WithdrawalRow {
@@ -77,10 +78,22 @@ export interface WithdrawalRow {
 export interface WithdrawalDeps {
   pending(): Promise<WithdrawalRow[]>;
   burn(w: WithdrawalRow): Promise<{ txHash: string | null }>;
+  /**
+   * Asked just before a row is burned: why it cannot be paid now, or null. A
+   * row that is not ready stays as it is, nothing burned, and is asked about
+   * again next pass; so is one it throws for, counted in the run's `unasked`. Only a rail that must see its
+   * coins first gives it (Bitcoin); the others burn at once.
+   */
+  ready?(w: WithdrawalRow): Promise<string | null>;
   /** Pays `net` to the destination and `fee` to the fee account; idempotent on the memo. */
   pay(w: WithdrawalRow): Promise<string>;
-  /** What the treasury can pay, in mirror base units. */
-  treasuryBalance(): Promise<bigint>;
+  /**
+   * What the treasury can pay, in mirror base units, for `w` when given: a
+   * rail whose payment of `w` already holds its coins (Bitcoin's claimed
+   * outputs) counts them, so a row it has started paying is never held back
+   * as waiting for a refill. Rails that keep no such record ignore it.
+   */
+  treasuryBalance(w?: WithdrawalRow): Promise<bigint>;
   /**
    * Public payouts only: can the destination receive on its chain right now?
    * false holds the payout; null (cannot tell, e.g. Horizon down) skips this pass.
@@ -90,14 +103,19 @@ export interface WithdrawalDeps {
     status?: WithdrawalStatus; burnTx?: string | null; payTx?: string; error?: string | null; attempts?: number;
   }): Promise<void>;
   now?: () => number;
+  /** Whether a payout's error can never clear by retrying, by the rail's own errors; PERMANENT_PAYOUT_ERROR where not given. */
+  permanentError?(message: string): boolean;
   log?: (msg: string, detail?: unknown) => void;
 }
 
 export async function runWithdrawals(d: WithdrawalDeps)
-  : Promise<{ burned: number; paid: number; failed: number; stuck?: number; held?: number }> {
+  : Promise<{ burned: number; paid: number; failed: number; stuck?: number; held?: number; unasked?: { rows: number; error: string } }> {
   const log = d.log ?? (() => {});
   const now = d.now ?? (() => Date.now());
+  const permanent = (message: string) => (d.permanentError ? d.permanentError(message) : PERMANENT_PAYOUT_ERROR.test(message));
   let burned = 0, paid = 0, failed = 0, stuck = 0, held = 0;
+  /** Rows `ready` threw for: the caller's to raise, since they wait for as long as it does. */
+  let unasked: { rows: number; error: string } | undefined;
   for (const w of await d.pending()) {
     const pub = isPublic(w);
     let status = w.status;
@@ -131,6 +149,20 @@ export async function runWithdrawals(d: WithdrawalDeps)
         failed++;
         continue;
       }
+      if (d.ready) {
+        let why: string | null;
+        try { why = await d.ready(w); } catch (e) {
+          const error = (e as Error)?.message ?? String(e);
+          why = `it cannot be told: ${error}`;
+          unasked = { rows: (unasked?.rows ?? 0) + 1, error };
+        }
+        if (why !== null) {
+          // A held one goes back to the queue: it is not its wallet, nor its burn, that it waits for.
+          if (w.status === 'HELD') await d.update(w.id, { status: 'REQUESTED', error: null });
+          log(`withdrawal ${w.id}: not started, nothing burned: ${why}`);
+          continue;
+        }
+      }
       // Burned at once, while the holder's signed permit is still valid (it
       // lasts two hours; a refill from a vault can take a day). From here the
       // payout is owed, and the reserve planner refills the hot wallet for it.
@@ -155,7 +187,7 @@ export async function runWithdrawals(d: WithdrawalDeps)
       }
     }
     if (status === 'BURNED') {
-      if ((await d.treasuryBalance()) < w.gross) {
+      if ((await d.treasuryBalance(w)) < w.gross) {
         // Back in the queue: nothing is wrong with it, the float is short.
         if (w.status === 'HELD') await d.update(w.id, { status: 'BURNED', error: null });
         log(`withdrawal ${w.id}: waiting for the hot wallet to be refilled`);
@@ -169,11 +201,11 @@ export async function runWithdrawals(d: WithdrawalDeps)
         // until it is clear that trying again will not help.
         const message = (e as Error)?.message ?? String(e);
         const attempts = (w.attempts ?? 0) + 1;
-        if (pub && (PERMANENT_PAYOUT_ERROR.test(message) || attempts >= STUCK_AFTER_ATTEMPTS)) {
+        if (pub && (permanent(message) || attempts >= STUCK_AFTER_ATTEMPTS)) {
           await d.update(w.id, { status: 'HELD', attempts, error: `payout held after ${attempts} attempt(s), retried every few minutes: ${message}` });
           log(`withdrawal ${w.id}: public payout HELD`, message);
           held++;
-        } else if (PERMANENT_PAYOUT_ERROR.test(message) || attempts >= STUCK_AFTER_ATTEMPTS) {
+        } else if (permanent(message) || attempts >= STUCK_AFTER_ATTEMPTS) {
           await d.update(w.id, { status: 'STUCK', attempts, error: `payout stuck after ${attempts} attempt(s): ${message}` });
           log(`withdrawal ${w.id}: payout STUCK, needs an operator`, message);
           stuck++;
@@ -184,5 +216,5 @@ export async function runWithdrawals(d: WithdrawalDeps)
       }
     }
   }
-  return { burned, paid, failed, ...(stuck ? { stuck } : {}), ...(held ? { held } : {}) };
+  return { burned, paid, failed, ...(stuck ? { stuck } : {}), ...(held ? { held } : {}), ...(unasked ? { unasked } : {}) };
 }

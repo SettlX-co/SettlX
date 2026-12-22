@@ -901,6 +901,300 @@ of `deal.repository.ts`; migration `0043_invite_by_email.sql`. The devnet scenar
   name): the unique index on `contacts.name_bidx` became a plain index. The operator's
   create-person route and the `create-account` CLI still refuse an ambiguous name.
 
+## The Bitcoin rail
+
+Bitcoin comes in and goes out the way Stellar and the EVM chains do: a deposit to a
+fresh address, the 0.2% fee, a one-for-one mint on SecureX, and a withdrawal that burns
+and pays out on Bitcoin. SecureX stays the private ledger; Bitcoin is used only at the
+edges. The design is `docs/superpowers/specs/2026-11-27-bitcoin-rail-design.md`; the
+code is `services/deal-engine/src/rails/bitcoin/`, `rails/rail.ts` and
+`packages/shared/src/bitcoin.ts`; the tables are in migration `0045_bitcoin_rail.sql`.
+
+**Status, 2026-11-27.** Built and reviewed on the branch `bitcoin-rail`, deployed
+nowhere: the rail interface, chain access and derivation, deposits and sweeps,
+withdrawals and the payment record, the adapter with the reserve report, the rails map
+and the operator routes, and a run of the stores against a real Postgres. Not built:
+the web app, a devnet run, the Phase B vaults, and BTC as an account currency. The rail
+has since been run whole on regtest, public BTC deals included
+(`services/deal-engine/e2e/README.md`). **Phase A is a treasury hot wallet held by the engine, for
+test networks only; the engine refuses `RAILS_BITCOIN_NETWORK=bitcoin`.** What stands
+between this and mainnet is `docs/Mainnet-Readiness.md`, section H.
+
+- *BTC stays BTC.* The platform keeps no price for BTC and never converts it. A deposit
+  mints the mBTC mirror (`SECUREX_BTC_TOKEN`, deployed by `npm run btc:token`, its
+  address recorded in the environment and an audit row), a withdrawal burns it. No
+  Bitcoin deposit is ever minted in the USD mirror: the rail stays off without a valid,
+  different `SECUREX_BTC_TOKEN` that carries 6 decimals and that the Issuer can mint.
+- *On, or off and loud.* Before the engine listens, and every minute until it holds,
+  `boot.ts` checks the rail's settings, its token on SecureX, and that the seed derives the
+  newest address on record. Anything missing or wrong keeps the rail off: BTC is offered to
+  nobody, a BTC deal is left alone, the reason is an error-level message repeated every 15
+  minutes, and the other rails run. Only `RAILS_BITCOIN_NETWORK=bitcoin` stops the engine.
+  How to turn it on, stop it and answer its alarms is `docs/runbooks/bitcoin-rail.md`.
+- *The mirror and the rounding.* mBTC has 6 decimals like every mirror, so one mirror
+  unit is 100 satoshis. What comes in is rounded down to 100 satoshis (the rest stays
+  where it landed, like a fee) and the 0.2% is then taken on the mirror amount,
+  truncated: the Stellar order, not the EVM escrow's (`rails/bitcoin/fees.ts`). A
+  deposit's quote is therefore `btcDepositSats`, never `depositGrossOn`, which can be one
+  unit off here. A payment netting no unit (under 100 satoshis) is `DUST`: recorded, not
+  minted.
+- *The origin.* The Issuer keeps backing per origin. Bitcoin's is
+  `keccak256("bitcoin:<network>:<genesis hash>")`, so regtest and testnet never share a
+  backing bucket and a chain that took another's name would not share its either. The
+  Issuer needed no change: it takes any non-zero `bytes32`. The networks are
+  `bitcoin`, `bitcoin-testnet` (the classic testnet) and `bitcoin-regtest`, with their
+  genesis hashes pinned in `packages/shared/src/bitcoin.ts`.
+
+### The rail interface
+
+`rails/rail.ts` is what a rail is to the rest of the engine: a `RailAdapter` per kind
+(`stellar`, `evm`, `bitcoin`) in a registry (`registerRail`, `railFor`, `knownRail`,
+`configuredRail`, `availableRailAdapters`, `railAdaptersOf(currency)`), so the routes ask
+the adapter of a network instead of branching on its kind. An adapter answers its label,
+block time, asset code, origin, token units, hot balance, per-payment cap, destination
+check, permanent-error check, `describe` and `view`, `openDeposit`, `devnetDeposit`,
+`prepareWithdrawal`, `publicRedemption` and `findPayment`. Two members are optional and
+only Bitcoin has them: `currency` (absent means the deployment's USD mirror) and
+`mirrorToken()`. `availableRails()` lists the USD-currency rails only, and every account,
+loan and secure-withdrawal route reads it; a deal's rails come from its currency
+(`dealRails`), so **only a public deal in BTC reaches Bitcoin, and it reaches nothing
+else** (`rails/deal-rail.ts` for its deposits). `runningRails()`
+lists every rail and feeds the operator views. `modes.ts`, `public-payouts.ts` and the
+per-kind tick wiring in `runtime.ts` still branch on the kind.
+
+### What is in `rails/bitcoin/`
+
+| File | What it does |
+|---|---|
+| `config.ts` | Reads `RAILS_BITCOIN_*` (network, Esplora URLs, the seed, the treasury key, confirmations, the treasury ceiling in satoshis). Null while incomplete; a value set but wrong throws, naming the variable and never its value. `MAINNET_ENABLED = false` makes `bitcoin` throw. |
+| `address.ts` | Validates an address for a network: P2PKH, P2SH, P2WPKH, P2WSH, P2TR, with the bech32 and bech32m rules, the network's prefix, and the pay-to-anchor output refused. |
+| `derive.ts` | The deposit addresses (below) and the key that spends one. |
+| `esplora.ts` | The Esplora client: several base URLs tried in order, structural validation of every answer, `tip`, `addressTxs`, `tx`, `txAnywhere`, `outspend`, `utxos`, `blockHash`, `feeEstimates`, `broadcast`. Errors name hosts only. |
+| `fees.ts` | Satoshis to mirror units, the deposit split and quote, the BIP-21 request. Integer arithmetic only. |
+| `open-deposit.ts` | Opens a deposit: reserves an address under a UNIQUE constraint, retrying the next draw on a collision, and returns the address, origin, quote and BIP-21 request. |
+| `deposits.ts` | The credit pass: finds payments, holds them to N confirmations, mints, flags reorgs. |
+| `sweep.ts` | Sweeps credited deposits into the treasury, one open sweep per network; the operator's sweep abandon. |
+| `payments.ts` | Withdrawals: the quote, the payment record and its state machine, the replacement by fee, the watch, the abandons, the dependencies of the withdrawal runner. |
+| `store.ts` | The Drizzle stores behind all three. |
+| `tick.ts` | One pass: check every Esplora URL, then credit, sweep, pay and watch under one lock. `bitcoinRuntime` is the boot check. |
+| `alarms.ts` | Per-key rate limits for alerts and consecutive-failure counts. |
+| `adapter.ts` | `BitcoinAdapter`, one per network, registered in `rail-of.ts`. |
+| `operator.ts` | The three operator actions, and what the payment watch writes back to a withdrawal row. |
+| `reserve.ts` | The reserve report and the map entry of a Bitcoin rail. |
+| `mirror.ts`, `deploy-mirror.ts` | Where the mBTC token is recorded and the script that deploys it. |
+
+Tables (0045): `bitcoin_deposit_addresses`, `bitcoin_deposit_credits`, `bitcoin_sweeps`,
+`bitcoin_payments`, `bitcoin_payment_claims`; the pass's cursor is a `rail_cursors` row.
+A credit is also a `rail_deposit_credits` row, as on the other rails.
+
+### A deposit
+
+- *The address.* One Taproot address per deposit (BIP-86, key-path spend), derived from
+  the seed at `m/86'/coin'/0'/0/index` (coin 0 on mainnet, 1 on test networks). The
+  index is the first 31 bits of HKDF-SHA256 of the deposit id, with the seed as key
+  material and a salt, over an `info` that carries a version tag, the id's length, the id
+  and the attempt number. The encoding is versioned and **must never change** once an
+  address exists: the address is re-derived from it, and `derive.test.ts` pins values.
+  No per-deposit secret is stored. Two deposits can draw the same index (about 54,600
+  deposits for even odds), so the address and the index are stored under UNIQUE
+  constraints and a collision draws the next attempt, up to 8; the stored attempt
+  re-derives the key. A colliding address is never shown to anyone.
+- *Attribution.* By the address paid, matched on the output's script, never on the
+  explorer's address string. Each output is a payment of its own, keyed by
+  `keccak256("settlx-bitcoin-deposit:" + origin + ":" + txid + ":" + vout)`; the Issuer
+  mints once per reference and the credit row is unique on it.
+- *Crediting.* A payment is credited when its transaction is N blocks deep in the best
+  chain (N: 1 regtest, 2 testnet, 6 mainnet by default); one in the mempool never is,
+  so a transaction replaced by fee before it is mined is simply not credited. The pass
+  mints the net, to the intent's recipient, in mBTC through `sx.withToken(mirrorToken)`,
+  then writes the `rail_deposit_credits` row.
+
+```mermaid
+stateDiagram-v2
+    [*] --> PENDING: payment seen
+    PENDING --> HELD: N deep, treasury ceiling reached
+    PENDING --> DUST: N deep, nets no unit
+    PENDING --> EXPIRED_INTENT: N deep, intent expired or unknown
+    PENDING --> MINTING: N deep
+    HELD --> MINTING: room under the ceiling
+    MINTING --> CREDITED: minted, credit row written
+    CREDITED --> REORGED_AFTER_CREDIT: left the best chain
+    REORGED_AFTER_CREDIT --> CREDITED: N deep again, never minted again
+```
+
+*Deposit states.* A payment that leaves the chain before it is minted is un-pended (its
+row is deleted) only when the tip has moved N blocks and two reads agree it is gone: a
+lagging or failing backend decides nothing. `MINTING` is written before the mint, so a
+crash re-mints under the same reference, which the Issuer refuses, and a `MINTING` row
+is never deleted. `EXPIRED_INTENT` (an address with no live intent, or a payment first
+seen more than 30 days after its deposit opened) is alerted, never minted, never
+deleted. `HELD` waits for room under `RAILS_BITCOIN_MAX_TREASURY`.
+
+- *The sweep.* A credited deposit's output is swept into the treasury address (the
+  treasury key's key-path Taproot address) in one batched transaction, signed with each
+  deposit's derived key and paid by the platform. The sweep record is written before the
+  broadcast (`PLANNED`, `BROADCAST`, `CONFIRMED`, and `ABANDONED` by an operator); at most
+  one sweep is open per network, enforced by a partial unique index, and an open sweep is
+  only ever sent again as recorded, never rebuilt. A confirmed one is read again for 2 x N
+  blocks: gone from the chain, it is raised and sent again as recorded. A deposit whose
+  index does not derive its address is left out and raised, and the others are swept.
+
+### A withdrawal
+
+Bitcoin has neither a Stellar memo nor an EVM `paid(ref)`, so the engine keeps its own
+record. The withdrawal runner is the one the other rails use; only its payment differs.
+
+- *The quote.* At the request the adapter validates the address, asks `quoteMinerFee`
+  for the miner fee (the 3-block estimate, 150% of it, two assumed inputs, rounded up to
+  a mirror unit; refused above 100 sat/vB or with no estimate), and refuses an output
+  under the payee type's dust limit, the treasury, or one of our own deposit addresses.
+  The row is written with `fee` = the 0.2% plus the miner fee and `net` = gross less
+  `fee` (`bitcoinWithdrawalSplit`), and the request answers with `quotes`. The payee
+  receives exactly `net` x 100 satoshis; the miner fee is only a ceiling on what the
+  payment may spend, and what is not spent stays in the treasury as change. A row
+  written without the quote is refused for good by the payer after its burn.
+- *Ready before the burn.* Nothing of a payout is burned until the treasury's outputs, N
+  deep and unclaimed, can pay it within its quote and what the platform may add to it (below).
+  Until then it waits as `REQUESTED`.
+- *The burn.* The runner burns the gross from the hot wallet in mBTC
+  (`redeemWithPermit` through `sx.withToken(mirrorToken)`); a public payout first has the
+  Issuer approved on the mBTC token. The row is `PAID` once a node has the payment
+  (`BROADCAST`), not once it confirms: the payment record is the truth, and the watch
+  moves the row on if a replacement or a late confirmation changes the txid.
+- *The record.* A `bitcoin_payments` row, unique on the redemption reference, with a
+  `bitcoin_payment_claims` row per treasury output it spends (unique per outpoint,
+  written in the same database transaction). Every write is a compare-and-set on the
+  state and a version.
+
+```mermaid
+stateDiagram-v2
+    [*] --> PLANNED: outputs claimed, nothing signed
+    PLANNED --> SIGNED: signed bytes and txid written
+    SIGNED --> BROADCAST: a node has it
+    BROADCAST --> CONFIRMED: a version N deep
+    CONFIRMED --> REORGED_AFTER_PAY: no version in the best chain
+    REORGED_AFTER_PAY --> CONFIRMED: a version N deep again
+    PLANNED --> ABANDONED: operator, nothing signed
+    SIGNED --> ABANDONED_CONFLICTED: operator, input spent elsewhere N deep
+    BROADCAST --> ABANDONED_CONFLICTED: operator, input spent elsewhere N deep
+    ABANDONED --> PLANNED: retry
+    ABANDONED_CONFLICTED --> PLANNED: retry
+```
+
+*The payment record.* The txid is written before any broadcast. A retry first looks the txid up on the chain,
+and "already in the mempool" counts as success; only a stored `SIGNED` transaction is
+ever sent, so a payment is never rebuilt while a signed one may be in a mempool. A
+payment unconfirmed for 30 minutes is replaced by fee (BIP125): the replacement spends
+exactly the same inputs in the same order to the same payee for the same amount, takes
+its higher fee from the change, up to the quoted ceiling and 5 replacements, and the
+record keeps every version's txid so any of them confirming is the payment. Only
+treasury outputs N deep are spent, never an unconfirmed change, and a payment takes at
+most 20 of them. `findPayment` answers the txid once a version is N deep, null only
+when no payment can ever pay the row (no record, `ABANDONED`, `ABANDONED_CONFLICTED`),
+and **throws** while one is planned, signed or shallow: a null would let a stuck row be
+returned to the ledger while its payment can still confirm, a double pay.
+`ABANDONED_CONFLICTED` needs the chain's proof: every version unknown to every backend
+and an input spent N deep, in a block on the best chain, by another transaction.
+
+- *The treasury needs a float.* A payout waits until treasury outputs N deep cover its net,
+  its miner fee and one dust output. Nothing refills this rail, and the 0.2% kept of a small
+  deposit does not cover its sweep and that change: a payout the treasury cannot pay
+  whatever confirms, credited deposits not swept yet included, is raised at error level
+  (`raiseTreasuryShort`) until someone sends it bitcoin.
+- *Many small outputs.* A quote assumes two treasury outputs. A payout that needs so many
+  that its quote is under the relay floor is paid all the same: the platform adds to the
+  quote, at most `RAILS_BITCOIN_MAX_PLATFORM_FEE` satoshis (2 000 unless set, never above
+  100 000), and the payee still gets the row's `net`. The allowance is on the payment
+  (`platform_fee_sats`), each use is raised, and the reserve report counts what was paid
+  (`platformFeeSats`). One that even this does not cover, or that needs more than 20
+  outputs, is not started, nothing of it is burned, and that is raised. Consolidating the
+  treasury is still to be built.
+- *A Bitcoin payout is never returned to the ledger.* There is no BTC ledger, and the
+  return would re-mint in the USD mirror, so a STUCK Bitcoin payout is retried (an
+  operator can first abandon its payment) and `returnStuckPayout` refuses it.
+
+### A public deal in BTC
+
+A BTC deal settles in mBTC on SecureX (`dealToken`: the mirror of the Bitcoin rail of the
+deal's own chain) and is paid out by the same pass as a USD one, `publicPayoutsTick`, in
+its own token.
+
+- *In the deal's token.* The balances, the party's permit, the collection into the hot
+  wallet and its log are read and made in mBTC (`publicPayoutDeps` `inDealToken`), with
+  the hot wallet's one key and nonce counter. The platform's fee is taken by the escrow
+  from the guaranty fund, in mBTC, to SettlX's seat. Loans are never asked: they are in USD.
+- *Held, never failed.* A payout that does not cover the miner fee quoted now and the dust
+  limit, or for which no fee can be quoted, stays on the deal address, is tried again every
+  pass and is raised at error level at most once an hour. One whose fee rises between the
+  collection and its row waits in the hot wallet the same way. A deal whose rail is off
+  (`CURRENCY_TOKEN_MISSING`), or whose currency and chain disagree, is left alone, and the
+  pass goes on.
+- *Amounts that can be paid.* The escrow takes the platform fee out of the guaranty fund and
+  returns the rest to the buyer at the end, so at creation the rest must be zero or enough
+  for Bitcoin to carry to their wallet (`refundsTooSmall`); at acceptance so must the
+  smallest tranche and the smallest refund, and the rest of the fund again, since a miner
+  fee can rise in between (`acceptTooSmall`); and a deposit that does not complete the
+  funding must be worth returning (`partDepositTooSmall`). All are `409 BTC_AMOUNT_TOO_SMALL` with the figures.
+  Nothing else takes from the fund: inspections and top-ups refuse a BTC deal, as loans and
+  back-to-back do (`CURRENCY_NOT_SUPPORTED`).
+- *Closed late.* A row is `PAID` at its broadcast, so a BTC deal's addresses close only once
+  every payout is `CONFIRMED`, and the buyer's only once no Bitcoin deposit of the deal can
+  still be minted to it (31 days after the last was opened, or later with a payment not
+  final). A deposit being opened and that address closing lock the same row, so one always
+  sees the other.
+- *Sums.* Every sum of base units names its mirror (`rails/mirror-currency.ts`): the public
+  payouts in the hot wallet and the public reserve answer a USD figure without any Bitcoin
+  row, and a BTC figure of their own; the loan deposits and the back-to-back carve-outs
+  leave Bitcoin out. The rails map and the treasury overview show the mBTC in the escrow,
+  the hot wallet and the deal addresses beside the USD figures, never added.
+
+### Reorgs and finality
+
+A reorg is never reversed automatically. Before a deposit is minted it is simply
+un-pended. After, `REORGED_AFTER_CREDIT` is alerted at error level and nothing is burned
+or reversed: the loss is the platform's, which is why N is not small on mainnet. A
+confirmed payout that leaves the best chain is `REORGED_AFTER_PAY`: alerted, nothing
+rebuilt, the recorded bytes sent again, `CONFIRMED` once a version is N deep. Credited
+deposits and confirmed payouts are re-read for 2 x N blocks. Alerts go to the engine's
+error log, rate-limited per key to one every 15 minutes; nothing pages on them yet.
+
+### The pass lock and the cadence
+
+The rails loop runs every 15 seconds. The Bitcoin pass first asks every Esplora URL for
+the network's genesis block and uses only those that answer it (none left: nothing is
+credited, swept or paid), then takes a Postgres session advisory lock of its own
+(`rails-bitcoin-deposits:<network>`) and, under it, credits, sweeps, runs the
+withdrawals and watches the payments; the sweep and the payouts are skipped while the
+explorer's tip is behind the previous pass's. The operator's abandons take the same lock and answer
+`BITCOIN_PASS_RUNNING` rather than wait. A pass reads the addresses opened in the last
+30 days, those with a payment not final, and the older ones round-robin, within a budget
+of 150 reads or 5 seconds, so its reads cannot hold up the others; an explorer that hangs still does, about 10 seconds a
+pass for each URL. Each step (deposits, sweep, withdrawals, the payment watch) fails on its
+own, and one that fails three passes in a row is raised.
+
+### Custody, the reports and the operators
+
+Phase A custody is one treasury key and one deposit seed, both read through the secrets
+provider. The reserve report and the rails map show the whole treasury as `atRisk` with
+`protected: false`; the rail is a report, not a `ReserveDriver`, so it does not feed the
+vault planning. Three operator routes (abandon a sweep, an unsigned payment or a
+conflicted payment) change records only, under operator auth and a passkey step-up bound
+to what they give up. BTC is reserved in the fiat currency routes: it cannot be listed, moved or removed
+as a fiat currency.
+
+### What is deliberately not built
+
+- Phase B custody: Taproot two-of-three vaults, the co-signer's Bitcoin signer, listed
+  destinations, the reserve driver's full cycle, the monitor's paging.
+- Mainnet: the switch is off, and the mainnet-only rules (https Esplora URLs, a required
+  treasury ceiling) wait behind it.
+- BTC as an account currency: no account or loan route offers a Bitcoin rail and there is
+  no BTC ledger. A public deal can be in BTC (above); a secure one cannot
+  (`docs/superpowers/plans/2026-11-27-bitcoin-rail-btc-currency-followup.md`).
+- A node of our own, a cross-check of backends, price conversion and hedging, Lightning,
+  Liquid, a Bitcoin escrow, `testnet4` and `signet`.
+- The web app and the devnet run.
+
 ## Compliance and confidentiality
 
 - KYC is a gate: a party must be verified before it can create deals.
@@ -957,6 +1251,7 @@ of `deal.repository.ts`; migration `0043_invite_by_email.sql`. The devnet scenar
 | Back-to-back deals: trader status, private purchase deal linked to the sale, the supplier's share of each release paid by the escrow to SettlX for the supplier (the rider), 1% back-to-back fee | Built + verified end to end on devnet (November 2026; the rider since 2026-11-26) |
 | Deal loans from SettlX's lender wallet: crypto deals on SecureX only, operator's offer, paid in at funding, repaid first from the deal's returns | Built + verified end to end on devnet (November 2026); fiat loans out of scope |
 | Inviting a counterparty by email: lookup, invitation of a seller or (by a trader) an end buyer, emailed through an outbox via Resend, a register link that signs the invitee in, resend | Built (November 2026); devnet scenario `e2e-invites.ts`, mail captured until the Resend sender is verified |
+| Bitcoin rail: the rail interface, deposits to Taproot addresses minted as mBTC, sweeps, withdrawals paid from a treasury hot wallet with a payment record, reorg alerts, operator abandon routes, reserve report | Built and reviewed on the branch `bitcoin-rail` (2026-11-27), test networks only, deployed nowhere; SQL run on a real Postgres; web, regtest end to end, Phase B vaults and BTC as a deal and account currency not built; see `docs/Mainnet-Readiness.md`, section H |
 | The bank's API or arrival notice, replacing manual confirmation of arrivals | To confirm with bank |
 | Fiat Escrow with Delubac as *tiers de confiance* | To confirm with bank |
 | Mainnet operation | Not started; see `docs/Mainnet-Readiness.md` |

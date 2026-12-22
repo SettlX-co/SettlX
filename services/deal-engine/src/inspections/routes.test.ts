@@ -271,3 +271,39 @@ describe("SettlX's settlement of an order whose charge nonce paid someone else",
     await plain.server.close();
   });
 });
+
+describe('an inspection on a deal in BTC', () => {
+  const ORDER = '0b9c2b0e-1c5e-4b8a-9f4e-2f7b5a1d3c91';
+  const ask = async (currency: string | null, method: 'GET' | 'POST', path: string) => {
+    const deal = { id: '6d9c2b0e-1c5e-4b8a-9f4e-2f7b5a1d3c90', state: 'ACTIVE', buyerId: 'buyer-1', sellerId: 'seller-1', rail: 'CRYPTO', currency, fundingCurrency: currency ?? 'USDC' };
+    const touched: string[] = [];
+    const app = Fastify();
+    const store = { order: async () => { touched.push('order'); return null; } } as unknown as InspectionStore;
+    registerInspectionRoutes(app, {
+      repo: { getMilestone: async () => { touched.push('milestone'); return null; } },
+      store, ctx: { store, audit: async () => {}, now: () => new Date() },
+      requireAuth: async (req: any) => { req.user = { role: 'CUSTOMER', userId: 'buyer-1' }; }, requireSettlx: async () => {},
+      loadDealForCaller: async () => deal, isSecurex: () => true,
+      fund: async () => { touched.push('fund'); throw new Error('no fund is read'); },
+      gateSecurexApproval: async () => { touched.push('signature'); return false; },
+    } as unknown as InspectionRouteDeps);
+    const res = await app.inject({ method, url: `/v1/deals/${deal.id}${path}`, ...(method === 'POST' ? { payload: {} } : {}) });
+    await app.close();
+    return { status: res.statusCode, code: res.json().code, touched };
+  };
+  const STEPS = [
+    ['GET', `/inspections/orders/${ORDER}/offers/o1/sign`],
+    ['POST', `/inspections/orders/${ORDER}/offers/o1/accept`],
+    ['POST', '/milestones/1/inspection/reopen'],
+  ] as const;
+
+  it.each(STEPS)('%s %s is refused before an order, a signature or the fund is touched', async (method, path) => {
+    expect(await ask('BTC', method, path)).toEqual({ status: 409, code: 'CURRENCY_NOT_SUPPORTED', touched: [] });
+  });
+
+  it.each(STEPS)('%s %s goes on as before for a deal in USD', async (method, path) => {
+    const r = await ask(null, method, path);
+    expect(r.status).toBe(404);
+    expect(r.touched).toHaveLength(1);
+  });
+});

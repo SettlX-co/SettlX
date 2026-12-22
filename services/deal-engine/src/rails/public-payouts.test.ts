@@ -113,6 +113,7 @@ function world(keys: PublicDealKey[], balances: Record<string, bigint>, escrowSt
   const deps: PublicPayoutDeps = {
     repo: {
       openSecurexDealKeys: async () => keys.filter((k) => !closed.includes(k.id)),
+      latestReleasedSeq: async (dealId) => keys.find((k) => k.deal_id === dealId)?.released_seq ?? null,
       publicCollectRefs: async (dealId) => rows.filter((r) => r.dealId === dealId).map((r) => r.collectRef),
       recordPublicPayout: async (row) => {
         if (rows.some((r) => r.collectRef === row.collectRef)) return false;
@@ -125,8 +126,11 @@ function world(keys: PublicDealKey[], balances: Record<string, bigint>, escrowSt
       },
       dealReturnRefsAmong: async (refs) => new Set(refs.filter((r) => dealReturns.has(r))),
       closeDealKey: async (id) => { closed.push(id); },
+      closeBtcBuyerDealKey: async () => { throw new Error('asked of a BTC deal only'); },
       recordAudit: async (dealId, _a, type, payload) => { audits.push({ dealId, type, payload }); },
+      bitcoinMoneyMoving: async () => { throw new Error('asked of a BTC deal only'); },
     },
+    inDealToken: async () => null,
     sx: {
       tokenBalance: async (a) => bal.get(a) ?? 0n,
       readDeal: async () => ({ state: escrowState }),
@@ -184,6 +188,62 @@ describe('publicPayoutsTick', () => {
     expect(w.rows.map((r) => [r.collectRef, r.gross])).toEqual([['0xold:3', '500']]);
   });
 
+  // The end-to-end run: the escrow had released milestone 1 when the balance was read, and the database when the deals were
+  // listed had not; the payout said no milestone, and a second one would have said the first.
+  it('names the milestone released by the time it records the payout, not by the time the pass began', async () => {
+    const w = world([key({ released_seq: 1 }), buyerKey({ released_seq: 1 })], { '0xSellerAddr': 1_000_000n });
+    w.deps.repo.latestReleasedSeq = async () => 2;
+    await publicPayoutsTick(w.deps);
+    expect(w.rows.map((r) => [r.party, r.milestoneSeq])).toEqual([['SELLER', 2]]);
+  });
+
+  it('says why money came back from the escrow as it is when the refund is recorded, not as the pass found it', async () => {
+    const w = world([key(), buyerKey()], { '0xBuyerAddr': 900_000n }, 'Active');
+    // The last release lands after the pass read the escrow, before it read the balance it returned money to.
+    const states = ['Active', 'Settled'];
+    w.deps.sx.readDeal = async () => ({ state: states.length > 1 ? states.shift()! : states[0] });
+    await publicPayoutsTick(w.deps);
+    expect(w.rows.map((r) => [r.party, r.reason])).toEqual([['BUYER', 'BUFFER']]);
+  });
+
+  // The end-to-end run on a chain that mines at once: the logs read just after the collection were those read just before
+  // it, the address was empty and the deal over, so it was closed and the tranche never paid.
+  it("keeps the address open while the collection it just made is not in the logs yet, and queues it on the next pass", async () => {
+    const w = world([key(), buyerKey()], { '0xSellerAddr': 1_000_000n }, 'Settled');
+    const live = w.deps.hotWallet!.collectedFrom;
+    w.deps.hotWallet!.collectedFrom = async () => [];
+    expect(await publicPayoutsTick(w.deps)).toEqual({ queued: 0 });
+    expect(collects(w.calls)).toHaveLength(1);
+    expect(w.closed).not.toContain('k-seller');
+    w.deps.hotWallet!.collectedFrom = live;
+    expect(await publicPayoutsTick(w.deps)).toEqual({ queued: 1 });
+    expect(w.rows.map((r) => [r.party, r.gross])).toEqual([['SELLER', '1000000']]);
+    expect(collects(w.calls)).toHaveLength(1);
+    expect(w.closed).toContain('k-seller');
+  });
+
+  // The logs one pass behind for good: the pass after the collection made none, and read an empty address.
+  it('reads the logs again after the empty balance, just before closing: a collection found then is recorded first (M1)', async () => {
+    const w = world([key(), buyerKey()], {}, 'Settled');
+    w.transfers.push({ from: '0xSellerAddr', ref: '0xold:0', tx: '0xold', amount: 700n });
+    const live = w.deps.hotWallet!.collectedFrom;
+    let reads = 0;
+    w.deps.hotWallet!.collectedFrom = async (from) => (from === '0xSellerAddr' && ++reads === 1 ? [] : live(from));
+    expect(await publicPayoutsTick(w.deps)).toEqual({ queued: 1 });
+    expect(w.rows.map((r) => [r.party, r.gross])).toEqual([['SELLER', '700']]);
+    expect(w.closed).toContain('k-seller');
+  });
+
+  it('and one that cannot be recorded keeps the address open (M1)', async () => {
+    const w = world([key({ seller_payout_wallet: null }), buyerKey({ seller_payout_wallet: null })], {}, 'Settled');
+    w.transfers.push({ from: '0xSellerAddr', ref: '0xold2:0', tx: '0xold2', amount: 700n });
+    const live = w.deps.hotWallet!.collectedFrom;
+    let reads = 0;
+    w.deps.hotWallet!.collectedFrom = async (from) => (from === '0xSellerAddr' && ++reads === 1 ? [] : live(from));
+    await publicPayoutsTick(w.deps);
+    expect(w.closed).toEqual(['k-buyer']);
+  });
+
   it('counts nothing when the database already holds that collection', async () => {
     const w = world([key(), buyerKey()], { '0xSellerAddr': 10n });
     w.deps.repo.publicCollectRefs = async () => [];
@@ -228,6 +288,14 @@ describe('publicPayoutsTick', () => {
     expect(w.bal.get('0xSellerAddr')).toBe(10n);
   });
 
+  it('asks whether the wallet can receive this very amount: a rail with a dust limit answers by it', async () => {
+    const w = world([key(), buyerKey()], { '0xSellerAddr': 10n });
+    const asked: unknown[][] = [];
+    w.deps.canReceive = async (...a: unknown[]) => { asked.push(a); return false; };
+    await publicPayoutsTick(w.deps);
+    expect(asked).toEqual([['ethereum-sepolia', SELLER_WALLET, 10n]]);
+  });
+
   it('waits, blaming nobody, when it cannot tell whether the wallet can receive', async () => {
     const w = world([key({ deal_id: 'd-unknown' }), buyerKey({ deal_id: 'd-unknown' })], { '0xSellerAddr': 10n });
     w.deps.canReceive = async () => null;
@@ -242,6 +310,20 @@ describe('publicPayoutsTick', () => {
     await publicPayoutsTick(w.deps);
     expect(w.calls).toEqual([]);
     expect(w.rows).toEqual([]);
+  });
+
+  it('never touches a BTC deal in the USD token: nothing read, collected or queued, and its addresses stay open once it is over', async () => {
+    for (const state of ['Active', 'Settled']) {
+      const over = { currency: 'BTC', chain: 'bitcoin-testnet', deal_id: `d-btc-${state}` };
+      const w = world([key(over), buyerKey(over)], { '0xSellerAddr': 10n, '0xBuyerAddr': 0n }, state);
+      w.transfers.push({ from: '0xSellerAddr', ref: '0xb:0', tx: '0xb', amount: 7n });
+      const logs: string[] = [];
+      w.deps.log = (m) => { logs.push(m); };
+      expect(await publicPayoutsTick(w.deps)).toEqual({ queued: 0 });
+      await publicPayoutsTick(w.deps);
+      expect([w.calls, w.rows, w.audits, w.closed]).toEqual([[], [], [], []]);
+      expect(logs).toEqual([expect.stringMatching(/BTC/)]);
+    }
   });
 
   it('never touches a secure deal (the account sweep does)', async () => {
@@ -461,6 +543,25 @@ describe('publicWalletReceives', () => {
   it('cannot tell during a Horizon outage, or with no Stellar rail', async () => {
     expect(await publicWalletReceives('stellar-testnet', G, async () => { throw new Error('502'); })).toBeNull();
     expect(await publicWalletReceives('stellar-testnet', G, null)).toBeNull();
+  });
+
+  it('asks the Bitcoin rail, only for an address of the deal network, and never Stellar', async () => {
+    const TB = 'tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx';
+    const stellar = jest.fn();
+    const asked: string[] = [];
+    const bitcoin = (answer: boolean | null) => async (a: string) => { asked.push(a); return answer; };
+    expect(await publicWalletReceives('bitcoin-testnet', TB, stellar, bitcoin(true))).toBe(true);
+    expect(await publicWalletReceives('bitcoin-testnet', TB, stellar, bitcoin(false))).toBe(false);
+    expect(await publicWalletReceives('bitcoin-testnet', TB, stellar, bitcoin(null))).toBeNull();
+    expect(asked).toEqual([TB, TB, TB]);
+    // A testnet address on a regtest deal, a malformed one: no, without asking.
+    expect(await publicWalletReceives('bitcoin-regtest', TB, stellar, bitcoin(true))).toBe(false);
+    expect(await publicWalletReceives('bitcoin-testnet', SELLER_WALLET, stellar, bitcoin(true))).toBe(false);
+    expect(asked).toHaveLength(3);
+    // No rail here, or an explorer that does not answer: cannot tell.
+    expect(await publicWalletReceives('bitcoin-testnet', TB, stellar)).toBeNull();
+    expect(await publicWalletReceives('bitcoin-testnet', TB, stellar, async () => { throw new Error('502'); })).toBeNull();
+    expect(stellar).not.toHaveBeenCalled();
   });
 });
 

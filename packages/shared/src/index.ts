@@ -13,6 +13,7 @@ export * from './ed25519';
 export * from './cosigner-auth';
 export * from './evm-chains';
 export * from './token-units';
+export * from './bitcoin';
 export * from './inspections';
 export * from './pq';
 export * from './share-kem';

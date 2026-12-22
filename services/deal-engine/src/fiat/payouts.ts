@@ -173,6 +173,8 @@ export interface FiatPayoutDeps {
     openSecurexDealKeys(): Promise<FiatDealKey[]>;
     /** The collect references this deal's wire orders already carry. */
     wireCollectRefs(dealId: string): Promise<string[]>;
+    /** The latest milestone recorded as released, read when an order is recorded (rails/public-payouts.ts). */
+    latestReleasedSeq(dealId: string): Promise<number | null>;
     /** Insert, unless an order with the same collect reference exists; the new order's id, or null. */
     recordWireOrder(row: WireOrderRow): Promise<string | null>;
     /** The deal whose wire order holds this collect reference, if any. */
@@ -271,16 +273,26 @@ export async function fiatPayoutsTick(deps: FiatPayoutDeps): Promise<{ queued: n
       const stampedProblem = async (accountId: string, owner: string) =>
         accountProblem(await repo.getBankAccount(accountId), owner, currency);
 
-      const onChain = head.escrow_contract_id ? (await sx.readDeal(head.escrow_contract_id)).state : null;
+      const escrowState = async () => (head.escrow_contract_id ? (await sx.readDeal(head.escrow_contract_id)).state : null);
+      // As the pass begins: what may be moved. Why money came back is read again when it is recorded: the last release can
+      // land in between, and what it returned would be called an over-payment.
+      const onChain = await escrowState();
       const cancelled = head.state === 'CANCELLED';
 
       // Every transfer from a deal address into the hot wallet is a wire owed
       // to that party: recorded here, once, whatever pass collected it.
       // Answers how many it could not record (the address is then kept open).
-      const recordCollected = async (p: (typeof parties)[number]): Promise<number> => {
+      // `made`: the collection this pass just sent, one not recorded while the
+      // logs answered are still those of before it (rails/public-payouts.ts).
+      const recordCollected = async (p: (typeof parties)[number], made?: string): Promise<number> => {
         let unrecorded = 0;
         const known = new Set(await repo.wireCollectRefs(dealId));
-        const fresh = (await hw.collectedFrom(p.address)).filter((t) => !known.has(t.ref) && t.amount > 0n);
+        const all = await hw.collectedFrom(p.address);
+        if (made && !all.some((t) => t.tx.toLowerCase() === made.toLowerCase())) {
+          log('fiat payout: a collection is not in the logs yet; recorded on a later pass, its address kept open', { dealId, party: p.party, tx: made });
+          unrecorded++;
+        }
+        const fresh = all.filter((t) => !known.has(t.ref) && t.amount > 0n);
         for (const t of fresh) {
           const bankAccountId = stampedOf(p.party);
           if (!bankAccountId || !head.bank_id) {
@@ -296,8 +308,8 @@ export async function fiatPayoutsTick(deps: FiatPayoutDeps): Promise<{ queued: n
           const inserted = await repo.recordWireOrder({
             dealId, bankId: head.bank_id, currency, party: p.party, userId: p.key.subject_id, bankAccountId,
             purpose: p.party === 'SELLER' ? 'PAYOUT' : 'REFUND',
-            reason: p.party === 'BUYER' ? refundReason(onChain, head.state) : null,
-            milestoneSeq: p.party === 'SELLER' ? head.released_seq ?? null : null,
+            reason: p.party === 'BUYER' ? refundReason(await escrowState(), head.state) : null,
+            milestoneSeq: p.party === 'SELLER' ? await repo.latestReleasedSeq(dealId) : null,
             gross: a.gross.toString(), fee: a.fee.toString(), net: a.net.toString(),
             status: dust ? 'SENT' : problem ? 'HELD' : 'QUEUED', heldReason: problem ? 'ACCOUNT' : null,
             attempt: dust ? 1 : 0, sentBy: dust ? SYSTEM_SENT : null,
@@ -365,8 +377,8 @@ export async function fiatPayoutsTick(deps: FiatPayoutDeps): Promise<{ queued: n
           once(`permit:${currency}:${p.address}`, () => log('fiat payout: the party has not given the permit to collect from their deal address', { dealId, party: m.party }));
           continue;
         }
-        await hw.collect(p.address, m.gross);
-        unrecorded.set(p.address, await recordCollected(p));
+        const made = await hw.collect(p.address, m.gross);
+        unrecorded.set(p.address, await recordCollected(p, made));
         balances.set(p.address, await sx.tokenBalance(p.address));
       }
 
@@ -378,6 +390,8 @@ export async function fiatPayoutsTick(deps: FiatPayoutDeps): Promise<{ queued: n
         // read: the address stays open so a later pass refunds it.
         for (const p of parties) {
           if (balances.get(p.address) !== 0n || unrecorded.get(p.address)) continue;
+          // The logs once more, now that the address read empty: what emptied it is in them (rails/public-payouts.ts).
+          if (await recordCollected(p)) continue;
           if (p.party === 'SELLER') { await repo.closeDealKey(p.key.id); continue; }
           if (!reading || reading.unissued > 0) continue;
           if (!(await repo.closeBuyerDealKey(p.key.id, dealId, reading.issued))) {

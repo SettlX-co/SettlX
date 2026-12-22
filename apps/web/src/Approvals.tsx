@@ -7,7 +7,7 @@ import { CheckCircle2, GitPullRequest } from 'lucide-react';
 import { Spinner } from './components/Loading';
 import { RefreshCw, Inbox } from 'lucide-react';
 import { PageHeader } from './components/PageHeader';
-import { fmtMoney } from './format';
+import { fmtAmount } from './format';
 import { usePolling } from './usePolling';
 
 // Mirrors EXPECTED_APPROVERS in DealDetail.tsx: Delubac custodies fiat and no
@@ -116,7 +116,7 @@ export function Approvals({ onOpen }: { onOpen: (id: string) => void }) {
                         <StatusPill label={proposalKindLabel(t, row.kind)} tone={proposalKindTone(row.kind)} />
                         {row.privacy === 'SECURE' && <StatusPill label={t('modes.mode.SECURE')} tone="gold" />}
                       </div>
-                      <div className="text-cream text-sm mt-1">{row.totalAmount ? fmtMoney(row.totalAmount) : '—'} {row.fundingCurrency}→{row.payoutCurrency}</div>
+                      <div className="text-cream text-sm mt-1">{row.totalAmount ? fmtAmount(row.totalAmount, row.fundingCurrency) : '—'} {row.fundingCurrency}→{row.payoutCurrency}</div>
                       <div className="flex gap-1.5 mt-1.5">
                         {chipsFor(row.kind, signedBy).map((a) => (
                           <span key={a} className={`px-2 py-0.5 rounded-full border text-[10px] tracking-wide inline-flex items-center gap-1 ${

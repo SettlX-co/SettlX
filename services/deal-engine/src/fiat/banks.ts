@@ -1,4 +1,6 @@
 import { ethers } from 'ethers';
+import { BTC } from '@settlx/shared';
+import { isBtcDeal } from '../modes-guards';
 
 /**
  * Partner banks (platform modes part C). Each fiat currency is held by one
@@ -29,6 +31,20 @@ export function offeredCurrencies(rows: FiatCurrencyRow[], banks: Array<{ id: st
 }
 
 /**
+ * Why a code may not be a fiat currency at all, or null: BTC is Bitcoin's (its
+ * mBTC mirror is recorded as SECUREX_BTC_TOKEN, never as a fiat_currencies
+ * row), so a fiat row named BTC would collide with it: a deal "in BTC" would
+ * resolve to that row's token and bank, and a fiat mirror deployed for it
+ * would be a second mBTC. Refused when listing, moving or removing, and by
+ * the fiat token script.
+ */
+export function reservedCurrencyRefusal(code: string): string | null {
+  return code === BTC.code
+    ? `${code} is Bitcoin's (the mBTC mirror, SECUREX_BTC_TOKEN), not a fiat currency: it cannot be listed or held by a bank`
+    : null;
+}
+
+/**
  * Why a listed currency may not be taken off the list, or null when it may.
  * Its mirror token is written once: removing and re-adding the currency would
  * forget it and let a second mirror be deployed, so a currency with a token
@@ -43,24 +59,38 @@ export function currencyRemovalRefusal(code: string, c: { inUse: boolean; token:
 /**
  * A fiat deal whose currency has no mirror token recorded: a deal created
  * before part C (no bank, funded in 'USDC'), or a currency listed without
- * one. Refused rather than run in the USDC mirror by default.
+ * one. Refused rather than run in the USDC mirror by default. So is a BTC
+ * deal while no Bitcoin rail runs, or one that is not public.
  */
 export class CurrencyTokenMissingError extends Error {
-  /** Thrown out of a route, Fastify answers 409 with the message: a refusal, not a 500. */
+  /** Thrown out of a route, it is answered 409 with the message and this code (error-reply.ts): a refusal, not a 500. */
   readonly statusCode = 409;
+  readonly code = 'CURRENCY_TOKEN_MISSING';
   constructor(readonly currency: string | null) {
-    super(currency
+    super(currency === BTC.code
+      ? 'this BTC deal cannot settle on SecureX: only a public one does, while the Bitcoin rail of its network runs here'
+      : currency
       ? `no mirror token is recorded for ${currency}: this fiat deal cannot settle on SecureX`
       : 'this fiat deal has no currency: it cannot settle on SecureX');
     this.name = 'CurrencyTokenMissingError';
   }
 }
 
-/** null: the deployment's USDC mirror (a crypto deal). A fiat deal: its currency's token, or CurrencyTokenMissingError. */
+/**
+ * null: the deployment's USDC mirror (a crypto deal in USD). A fiat deal: its
+ * currency's token; a public BTC deal: the mBTC mirror of the Bitcoin rail
+ * of its own chain, while it runs (`btcMirror`); or CurrencyTokenMissingError, never the USDC mirror.
+ */
 export async function dealTokenOf(
-  deal: { rail?: string | null; currency?: string | null },
+  deal: { rail?: string | null; currency?: string | null; privacy?: string | null; chain?: string | null },
   tokenOfCurrency: (code: string) => Promise<string | null>,
+  btcMirror: (chain: string | null) => string | null = () => null,
 ): Promise<string | null> {
+  if (isBtcDeal(deal)) {
+    const mirror = deal.privacy === 'PUBLIC' ? btcMirror(deal.chain ?? null) : null;
+    if (!mirror) throw new CurrencyTokenMissingError(BTC.code);
+    return mirror;
+  }
   if (deal.rail !== 'FIAT') return null;
   if (!deal.currency) throw new CurrencyTokenMissingError(null);
   const token = await tokenOfCurrency(deal.currency);

@@ -43,9 +43,20 @@ const MESSAGE_IS_ENOUGH: Record<string, string> = {
     'A 409 at finalisation when the buyer\'s account was debited for this deal at one amount and the '
     + 'funding now needs another. Nothing more moved; the sentence says SettlX settles the difference '
     + 'by hand, which no screen of the app can do.',
+  CURRENCY_RESERVED:
+    'A 409 when an operator lists, moves or removes BTC as a fiat currency. BTC is the code of Bitcoin (the mBTC mirror); '
+    + 'the sentence says so, nothing was changed, and there is no screen to route to.',
+  RETURN_REFUSED:
+    'A 409 when an operator returns a stuck Bitcoin payout to an account: there is no BTC ledger, nothing was read, '
+    + 'minted or credited, and the sentence says to retry it instead (the retry button on the same row).',
   VAULT_SHARE_NOT_PQ:
     'A 400 when a vault arrives with a recovery share not sealed with ML-KEM-768. The current app always seals, '
     + 'so only a stale cached bundle sends one; the sentence says to reload, which is the whole remedy.',
+  VAULT_ACCOUNT_ADDRESS_MISSING:
+    'A 400 when a vault arrives without its account address. The current app always sends it, so only a stale '
+    + 'cached bundle does not; the sentence says to reload, which is the whole remedy.',
+  // The refusals of a deal in BTC (CURRENCY_*, BTC_AMOUNT_TOO_SMALL) and DEAL_CLOSED are handled: apps/web/src/mode-refusal.ts
+  // and btc-refusal.ts word each one in the reader's language, with the figures BTC_AMOUNT_TOO_SMALL carries.
   // The six invite-by-email codes (COUNTERPARTY_NOT_INVITABLE, INVITE_*, ONLY_TRADERS_INVITE_BUYERS) are handled:
   // apps/web/src/invite-refusal.ts words each one in the reader's language.
 };
@@ -74,7 +85,7 @@ const LITERAL_CODE_SOURCES = [
   join(__dirname, 'b2b', 'refusals.ts'), join(__dirname, 'b2b', 'routes.ts'), join(__dirname, 'loans', 'funding-gate.ts'),
   join(__dirname, 'loans', 'routes.ts'), join(__dirname, 'loans', 'refusals.ts'), join(__dirname, 'loans', 'interest.ts'),
   join(__dirname, 'loans', 'store.ts'), join(__dirname, 'counterparties', 'invites.ts'),
-  join(__dirname, 'counterparties', 'routes.ts'),
+  join(__dirname, 'counterparties', 'routes.ts'), join(__dirname, 'error-reply.ts'), join(__dirname, 'rails', 'bitcoin', 'minimum.ts'),
 ];
 const MODES = join(__dirname, 'modes.ts');
 
