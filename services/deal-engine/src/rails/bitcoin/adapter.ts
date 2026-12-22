@@ -250,8 +250,8 @@ export class BitcoinAdapter implements RailAdapter {
   }
 
   /** The least a payout to `destination` can be now (minimum.ts); a throw while no miner fee can be quoted. */
-  async minimumPayout(destination: string): Promise<BitcoinMinimum> {
-    return bitcoinMinimumPayout(this.network, destination, await quoteMinerFee(this.cfg(), destination, 0n, { chain: await this.chain() }));
+  async minimumPayout(destination: string, fees: FeeSource = () => this.chain()): Promise<BitcoinMinimum> {
+    return bitcoinMinimumPayout(this.network, destination, await quoteMinerFee(this.cfg(), destination, 0n, { chain: await fees() }));
   }
 
   /** What stands between a payout of `gross` and a stamped wallet now, the wallet's own fault told apart from the fee's. */

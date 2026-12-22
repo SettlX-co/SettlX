@@ -258,9 +258,10 @@ adapter, and appear only once BTC is a deal or account currency
 (`docs/superpowers/plans/2026-11-27-bitcoin-rail-btc-currency-followup.md`).
 
 **Operator routes.** SettlX operators (`requireSettlx`, as `/v1/rails/withdrawals/:id/retry`).
-No passkey step-up yet: it is required before mainnet and waits for the web
-(`Mainnet-Readiness.md`, H11). None mints, burns or credits anything. Each runs under the
-rail's pass lock and changes records only.
+Each takes a passkey step-up, bound to what it gives up: `bitcoin-sweep-abandon` (`sweepId`),
+`bitcoin-payment-abandon-unsigned` and `bitcoin-payment-abandon-conflicted` (`redemptionRef`),
+asked after the parameter is checked (`400`) and before anything is read. None mints, burns
+or credits anything. Each runs under the rail's pass lock and changes records only.
 
 | Method | Path | Takes | Succeeds with |
 |---|---|---|---|

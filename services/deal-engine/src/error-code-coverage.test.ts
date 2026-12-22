@@ -51,7 +51,7 @@ const MESSAGE_IS_ENOUGH: Record<string, string> = {
     + 'minted or credited, and the sentence says to retry it instead (the retry button on the same row).',
   CURRENCY_NOT_SUPPORTED:
     'A 409 when BTC is asked for where it does not apply: a secure deal, a wire, a deployment with no Bitcoin rail, a loan, '
-    + 'a back-to-back purchase. The app does not offer BTC yet, and the sentence names what is not possible and why.',
+    + 'a back-to-back purchase, an inspection, a guaranty-fund top-up. The app does not offer BTC yet, and the sentence names what is not possible and why.',
   CURRENCY_CHAIN_MISMATCH:
     'A 409 when a deal is created in BTC on a USD chain, or in USD on Bitcoin. The app offers only the chains the engine '
     + 'lists for USD, so only a client of the API sends one; the sentence says which chain the currency does not go with.',
@@ -59,7 +59,7 @@ const MESSAGE_IS_ENOUGH: Record<string, string> = {
     'A 409 on any step of a deal whose mirror token cannot be resolved here (its rail is off, or its currency has no '
     + 'token). Nothing was done; the sentence says which currency, and only SettlX can put the rail back.',
   BTC_AMOUNT_TOO_SMALL:
-    'A 409 when a BTC deal is created or accepted with a payment under what Bitcoin can carry to that wallet now. The '
+    'A 409 when a BTC deal is created, accepted or part-funded with an amount it could owe someone under what Bitcoin can carry to them now. The '
     + 'sentence gives the amount, the least it must be and what makes it up; the remedy is another amount.',
   DEAL_CLOSED:
     'A 409 when a deposit is opened on a deal that is over. The app shows no deposit form then, so only a page left open '

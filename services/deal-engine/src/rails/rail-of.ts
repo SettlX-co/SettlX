@@ -96,11 +96,16 @@ export async function bitcoinWalletRefusal(network: string, address: string): Pr
   return rail.destinationRefusal(address);
 }
 
-/** The least a payout to `address` can be on a Bitcoin network now (BitcoinAdapter.minimumPayout); throws with no such rail here, or no quote. */
-export async function bitcoinMinimumOn(network: string, address: string): Promise<BitcoinMinimum> {
-  const rail = bitcoinRail(network);
-  if (!rail) throw new Error(`this deployment has no ${network} rail`);
-  return rail.minimumPayout(address);
+/**
+ * The least a payout to an address can be on a Bitcoin network now (BitcoinAdapter.minimumPayout), for one request: the
+ * explorer is verified once for all it asks. The answer throws with no such rail here, or no quote.
+ */
+export function bitcoinMinimumsOn(network: string): (address: string) => Promise<BitcoinMinimum> {
+  const one = bitcoinRailForOnePass(network);
+  return async (address) => {
+    if (!one) throw new Error(`this deployment has no ${network} rail`);
+    return one.rail.minimumPayout(address, one.fees);
+  };
 }
 
 /** What publicWalletReceives asks of a Bitcoin network, for a payout of `gross`; null for any other network, or with no such rail here. */

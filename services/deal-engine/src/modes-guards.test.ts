@@ -2,7 +2,7 @@ import {
   parseMode, parseRails, normaliseCurrency, fundingBlocked, accountRefused,
   INVITED_SELLER, secureInvitePending, parseBankAccount, UUID_RE, modeChangeBlock, acceptRefusedInState,
   contactsVisibleTo, parseSeenAt, verifyBlockedByKyc,
-  publicOffSecurex, depositChainRefused, depositClosedRefusal, depositNetworksFor, permitRequired, accountMayFund, mustWaitForDeposit, sweptToAccount, dealWithdrawalRefused,
+  publicOffSecurex, depositChainRefused, depositClosedRefusal, btcProductRefusal, depositNetworksFor, permitRequired, accountMayFund, mustWaitForDeposit, sweptToAccount, dealWithdrawalRefused,
   legacyLifecycleRefused, isBtcDeal,
 } from './modes-guards';
 import { checkCreate } from './modes';
@@ -360,5 +360,16 @@ describe('a deposit on a deal that is over', () => {
     expect(depositClosedRefusal(null, new Date())).toMatchObject({ code: 'DEAL_CLOSED' });
     expect(depositClosedRefusal('Active', new Date())).toMatchObject({ code: 'DEAL_CLOSED' });
     for (const on of [null, 'None', 'Created', 'Funded', 'Active', 'Disputed']) expect(depositClosedRefusal(on, null)).toBeNull();
+  });
+});
+
+describe('the products a deal in BTC refuses', () => {
+  it('names the product, and refuses no other deal', () => {
+    const btc = { rail: 'CRYPTO', currency: 'BTC' };
+    expect(btcProductRefusal(btc, 'INSPECTION')).toMatchObject({ status: 409, code: 'CURRENCY_NOT_SUPPORTED', error: expect.stringMatching(/inspection.*BTC/) });
+    expect(btcProductRefusal(btc, 'TOP_UP')).toMatchObject({ code: 'CURRENCY_NOT_SUPPORTED', error: expect.stringMatching(/guaranty fund.*BTC.*topped up/) });
+    for (const d of [{ rail: 'CRYPTO', currency: null }, { rail: 'FIAT', currency: 'EUR' }, {}]) {
+      for (const p of ['INSPECTION', 'TOP_UP'] as const) expect(btcProductRefusal(d, p)).toBeNull();
+    }
   });
 });

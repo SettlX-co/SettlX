@@ -83,6 +83,9 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const REDEMPTION_REF = /^0x[0-9a-fA-F]{64}$/;
 const BAD_SWEEP_ID: OperatorAnswer = { status: 400, body: { error: 'the sweep id must be a uuid' } };
 const BAD_REF: OperatorAnswer = { status: 400, body: { error: 'the redemption reference must be 0x and 64 hex digits' } };
+/** The answer to a malformed parameter, or null: asked before the passkey ceremony, which is bound to it. */
+export const sweepIdRefusal = (id: string): OperatorAnswer | null => (UUID.test(id) ? null : BAD_SWEEP_ID);
+export const redemptionRefRefusal = (ref: string): OperatorAnswer | null => (REDEMPTION_REF.test(ref) ? null : BAD_REF);
 
 const outcome = (abandoned: boolean, reason: string, extra: Record<string, unknown> = {}): OperatorAnswer => (abandoned
   ? { status: 200, body: { ok: true, abandoned: true, reason, ...extra } }
@@ -90,7 +93,8 @@ const outcome = (abandoned: boolean, reason: string, extra: Record<string, unkno
 
 /** Give up the open sweep the chain shows nowhere (sweep.ts abandonBitcoinSweep): its deposits are free for the next. */
 export function abandonSweepAsOperator(d: BitcoinOperatorDeps, sweepId: string): Promise<OperatorAnswer> {
-  if (!UUID.test(sweepId)) return Promise.resolve(BAD_SWEEP_ID);
+  const bad = sweepIdRefusal(sweepId);
+  if (bad) return Promise.resolve(bad);
   return locked(d, async () => {
     const r = await abandonBitcoinSweep({ network: d.network, chain: await d.chain(), store: d.sweeps, log: d.alert }, sweepId);
     return outcome(r.abandoned, r.reason, { sweepId });
@@ -122,7 +126,8 @@ const isAnswer = (x: BitcoinWithdrawalRow | OperatorAnswer): x is OperatorAnswer
  * minutes from its plan, and planned again in place when its coins are gone.
  */
 export function abandonUnsignedAsOperator(d: BitcoinOperatorDeps, redemptionRef: string): Promise<OperatorAnswer> {
-  if (!REDEMPTION_REF.test(redemptionRef)) return Promise.resolve(BAD_REF);
+  const bad = redemptionRefRefusal(redemptionRef);
+  if (bad) return Promise.resolve(bad);
   return locked(d, async () => {
     const w = await rowOf(d, redemptionRef, ['STUCK']);
     if (isAnswer(w)) return w;
@@ -146,7 +151,8 @@ export const CONFLICTED_ERROR = 'the Bitcoin payment can never confirm (proven a
  * payment ABANDONED_CONFLICTED and applies the patch then (`already: true`).
  */
 export function abandonConflictedAsOperator(d: BitcoinOperatorDeps, redemptionRef: string): Promise<OperatorAnswer> {
-  if (!REDEMPTION_REF.test(redemptionRef)) return Promise.resolve(BAD_REF);
+  const bad = redemptionRefRefusal(redemptionRef);
+  if (bad) return Promise.resolve(bad);
   return locked(d, async () => {
     const w = await rowOf(d, redemptionRef, ['PAID', 'BURNED', 'HELD', 'STUCK']);
     if (isAnswer(w)) return w;

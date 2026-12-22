@@ -1,5 +1,6 @@
 import { ethers } from 'ethers';
 import { BTC } from '@settlx/shared';
+import { amountsOf, BUFFER_BPS } from '../../securex/actions';
 import { withdrawNet } from '../fees';
 import { dustLimitSats, SATS_PER_MIRROR_UNIT } from './payments';
 
@@ -21,11 +22,21 @@ export function bitcoinMinimumPayout(network: string, address: string, minerFee:
 }
 
 const btc = (units: bigint) => `${ethers.formatUnits(units, BTC.mirrorDecimals)} ${BTC.code}`;
-const NAMED = { PRICE: 'the price', TRANCHE: 'the smallest payment' } as const;
+const NAMED = {
+  PRICE: 'the price of this deal', TRANCHE: 'the smallest payment of this deal',
+  /** One milestone left when the deal is refunded, with what is left of the fund. */
+  REFUND: 'the smallest refund of this deal',
+  /** A deposit that does not complete the funding: what a cancellation would give back. */
+  DEPOSIT: 'what the buyer would have paid into this deal with this deposit',
+} as const;
+
+const makeUp = (min: BitcoinMinimum) =>
+  `the 0.2% transfer fee, ${btc(min.minerFee)} of miner fee, and ${min.dustSats} sat, the least Bitcoin pays to this type of address`;
+const NO_QUOTE = { status: 503, code: 'RAIL_UNAVAILABLE', error: 'the Bitcoin miner fee cannot be quoted now, so this amount cannot be checked: try again' };
 
 /**
  * Why a BTC deal cannot pay `amount` (mirror units) to a wallet, or null: its
- * price to the buyer's refund wallet, its smallest tranche to the seller's.
+ * price to the buyer's refund wallet, its smallest tranche to the seller's (and what a refund or a cancellation gives back).
  * With no quote to be had it cannot be told: refused for now, never let through.
  */
 export async function payoutTooSmall(
@@ -33,12 +44,44 @@ export async function payoutTooSmall(
 ): Promise<{ status: number; code: string; error: string } | null> {
   let min: BitcoinMinimum;
   try { min = await minimum(); } catch {
-    return { status: 503, code: 'RAIL_UNAVAILABLE', error: 'the Bitcoin miner fee cannot be quoted now, so this amount cannot be checked: try again' };
+    return NO_QUOTE;
   }
   if (amount >= min.gross) return null;
   return {
     status: 409, code: 'BTC_AMOUNT_TOO_SMALL',
-    error: `${NAMED[what]} of this deal is ${btc(amount)}, and a payment to this wallet takes at least ${btc(min.gross)} now: `
-      + `the 0.2% transfer fee, ${btc(min.minerFee)} of miner fee, and ${min.dustSats} sat, the least Bitcoin pays to this type of address`,
+    error: `${NAMED[what]} is ${btc(amount)}, and a payment to this wallet takes at least ${btc(min.gross)} now: ${makeUp(min)}`,
   };
+}
+
+/**
+ * Why a BTC deal of this price (mirror units) cannot give the buyer back all it owes them, or null.
+ *
+ * The escrow takes the platform fee out of the guaranty fund when the deal is activated, and returns what is left of the
+ * fund at the end: nothing at all, or an amount Bitcoin can carry to their wallet; anything between would stay on their
+ * deal address for good. Before the activation the price and the whole fund go back together, which is more than either.
+ * With nothing left of the fund, it is the price that must be payable.
+ */
+export async function refundsTooSmall(
+  deal: { totalAmount: string; feeBps: number }, minimum: () => Promise<BitcoinMinimum>,
+): Promise<{ status: number; code: string; error: string } | null> {
+  const { total, buffer, fee } = amountsOf(deal, BTC.mirrorDecimals);
+  const left = buffer - fee;
+  if (left === 0n) return payoutTooSmall(total, 'PRICE', minimum);
+  let min: BitcoinMinimum;
+  try { min = await minimum(); } catch { return NO_QUOTE; }
+  if (left >= min.gross) return null;
+  return {
+    status: 409, code: 'BTC_AMOUNT_TOO_SMALL',
+    error: `the guaranty fund of this deal is ${btc(buffer)} and the platform fee, ${btc(fee)}, is taken out of it: the ${btc(left)} left goes back to the buyer `
+      + `at the end, and a payment to this wallet takes at least ${btc(min.gross)} now: ${makeUp(min)}. A price of ${btc(enoughPrice(deal.feeBps, min.gross))} or more is enough`,
+  };
+}
+
+/**
+ * A price from which every fund, less the fee, is at least `least`: the two are rounded down each on its own, so what is
+ * left can be one unit under its share of the price, and that unit is counted.
+ */
+function enoughPrice(feeBps: number, least: bigint): bigint {
+  const share = BigInt(BUFFER_BPS - feeBps);
+  return ((least + 1n) * 10_000n + share - 1n) / share;
 }

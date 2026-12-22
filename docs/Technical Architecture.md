@@ -1105,6 +1105,13 @@ its own token.
   collection and its row waits in the hot wallet the same way. A deal whose rail is off
   (`CURRENCY_TOKEN_MISSING`), or whose currency and chain disagree, is left alone, and the
   pass goes on.
+- *Amounts that can be paid.* The escrow takes the platform fee out of the guaranty fund and
+  returns the rest to the buyer at the end, so at creation the rest must be zero or enough
+  for Bitcoin to carry to their wallet (`refundsTooSmall`); at acceptance so must the
+  smallest tranche, and the smallest refund; and a deposit that does not complete the
+  funding must be worth returning. All are `409 BTC_AMOUNT_TOO_SMALL` with the figures.
+  Nothing else takes from the fund: inspections and top-ups refuse a BTC deal, as loans and
+  back-to-back do (`CURRENCY_NOT_SUPPORTED`).
 - *Closed late.* A row is `PAID` at its broadcast, so a BTC deal's addresses close only once
   every payout is `CONFIRMED`, and the buyer's only once no Bitcoin deposit of the deal can
   still be minted to it (31 days after the last was opened, or later with a payment not
@@ -1143,8 +1150,8 @@ Phase A custody is one treasury key and one deposit seed, both read through the 
 provider. The reserve report and the rails map show the whole treasury as `atRisk` with
 `protected: false`; the rail is a report, not a `ReserveDriver`, so it does not feed the
 vault planning. Three operator routes (abandon a sweep, an unsigned payment or a
-conflicted payment) change records only, under operator auth without a passkey step-up
-yet. BTC is reserved in the fiat currency routes: it cannot be listed, moved or removed
+conflicted payment) change records only, under operator auth and a passkey step-up bound
+to what they give up. BTC is reserved in the fiat currency routes: it cannot be listed, moved or removed
 as a fiat currency.
 
 ### What is deliberately not built

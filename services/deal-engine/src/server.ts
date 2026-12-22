@@ -50,15 +50,15 @@ import { startRails, availableRails, dealRails, publicPayoutDeps, RAILS_EVERY_MS
 import { BitcoinAdapter } from './rails/bitcoin/adapter';
 import { bitcoinMapEntry, bitcoinReserveReport, unavailableBitcoinReserve } from './rails/bitcoin/reserve';
 import { bitcoinPaymentRequest } from './rails/bitcoin/fees';
-import { payoutTooSmall } from './rails/bitcoin/minimum';
+import { payoutTooSmall, refundsTooSmall } from './rails/bitcoin/minimum';
 import { reservesView } from './rails/reserves/view';
 import { bitcoinPaymentStore, bitcoinSweepStore } from './rails/bitcoin/store';
 import { BITCOIN_PASS_LOCK_NAMESPACE, bitcoinAlarms } from './rails/bitcoin/tick';
 import {
-  abandonConflictedAsOperator, abandonSweepAsOperator, abandonUnsignedAsOperator, type BitcoinOperatorDeps,
+  abandonConflictedAsOperator, abandonSweepAsOperator, abandonUnsignedAsOperator, redemptionRefRefusal, sweepIdRefusal, type BitcoinOperatorDeps,
 } from './rails/bitcoin/operator';
 import { btcAmountsWaiting, type HeldAmount } from './rails/btc-waiting';
-import { bitcoinMinimumOn, bitcoinRailForOnePass, bitcoinWalletRefusal, blockSecondsOf, btcMirrorOn, hotBalanceOf, knownRail, maxPerWithdrawalOf, originOf, railBackingOf, railFor, railUnitsOf } from './rails/rail-of';
+import { bitcoinMinimumsOn, bitcoinRailForOnePass, bitcoinWalletRefusal, blockSecondsOf, btcMirrorOn, hotBalanceOf, knownRail, maxPerWithdrawalOf, originOf, railBackingOf, railFor, railUnitsOf } from './rails/rail-of';
 import { depositQuote, withdrawalAmounts, type DepositWant, type OpenedDeposit, type Redemption } from './rails/rail';
 import { reserveDrivers, reservePolicy, reserveReport, reservesPass, sumByMovable, vaultHoldings, withPassLock } from './rails/reserves';
 import { checkEvmTokens, checkMirrorDecimals, depositWallet, devnetMintTo, evmRail, evmRails, recentLogs, tokenUnitsOf } from './rails/evm';
@@ -106,7 +106,7 @@ import {
   parseMode, parseRails, normaliseCurrency, fundingBlocked, accountRefused,
   publicOffSecurex, depositChainRefused, depositNetworksFor, permitRequired, accountMayFund, mustWaitForDeposit, dealWithdrawalRefused,
   INVITED_SELLER, secureInvitePending, parseBankAccount, UUID_RE, modeChangeBlock, acceptRefusedInState,
-  legacyLifecycleRefused, isBtcDeal, depositClosedRefusal,
+  legacyLifecycleRefused, isBtcDeal, btcProductRefusal, depositClosedRefusal,
   parseSeenAt, verifyBlockedByKyc,
 } from './modes-guards';
 import { registerInspectionRoutes } from './inspections/routes';
@@ -560,6 +560,8 @@ async function gateSecurexApproval(
   extra: { chargeAmount?: bigint } = {},
 ): Promise<boolean> {
   if (chainOf(deal) !== 'securex') return true;
+  const noCharge = action.kind === 'charge' ? btcProductRefusal(deal, 'INSPECTION') : null;
+  if (noCharge) { sendRefusal(reply, noCharge); return false; }
   // Checked against the deal's own token: a fiat deal's permit is in its currency's mirror.
   const token = await dealToken(repo, deal);
   let chargeAmount: bigint | undefined = action.kind === 'charge' ? extra.chargeAmount : undefined;
@@ -601,6 +603,8 @@ async function gateSecurexApproval(
 async function chargeSignPayload(
   deal: any, userId: string, action: SecurexAction, amount: bigint,
 ): Promise<{ payload: unknown; address: string } | { refusal: { status: number; code: string; error: string } }> {
+  const noCharge = btcProductRefusal(deal, 'INSPECTION');
+  if (noCharge) return { refusal: noCharge };
   const own = await dealKeyAddress(userId, deal.id);
   if (!own) return { refusal: { status: 409, code: 'DEAL_KEY_REQUIRED', error: 'register your key for this deal first' } };
   const { env } = await dealChain(deal);
@@ -1650,13 +1654,16 @@ app.post('/v1/deals', { schema: createDealSchema, preHandler: requireAuth }, asy
   // nothing isn't meaningful and would divide-by-zero-adjacent every % based
   // milestone/buffer computation downstream.
   if (Number(totalAmount) <= 0) return reply.code(400).send({ error: 'totalAmount must be greater than zero' });
+  // The fee is the platform's setting for the deal's privacy, never the request's: SettlX sets it,
+  // and the deal keeps the fee it was created with.
+  const feeBps = dealFeeFor(checked.stamp.privacy, await repo.getFeeSettings());
   // A Stellar refund wallet must exist and trust USDC, a Bitcoin one must not be SettlX's own, or no refund can ever
-  // reach it; and a price in BTC must be one Bitcoin can pay back to it.
+  // reach it; and in BTC, all the deal can owe the buyer (the price, what is left of the guaranty fund) must be amounts
+  // Bitcoin can pay back to it.
   if (checked.stamp.chain && checked.stamp.buyerRefundWallet) {
     if (await refuseWalletCannotReceive(reply, checked.stamp.chain, checked.stamp.buyerRefundWallet)) return;
-    if (btcDeal && await refuseTooSmall(
-      reply, checked.stamp.chain, checked.stamp.buyerRefundWallet, displayToBase(totalAmount, BTC.mirrorDecimals), 'PRICE',
-    )) return;
+    const { chain, buyerRefundWallet } = checked.stamp;
+    if (btcDeal && await refuseTooSmall(reply, refundsTooSmall({ totalAmount, feeBps }, () => bitcoinMinimumsOn(chain)(buyerRefundWallet)))) return;
   }
   // A fiat deal is stamped with the bank holding its currency now, and is in
   // that currency from end to end (the deal page names EUR, not USDC).
@@ -1665,9 +1672,6 @@ app.post('/v1/deals', { schema: createDealSchema, preHandler: requireAuth }, asy
     return reply.code(409).send({ error: `${checked.stamp.currency} was just taken off the list`, code: 'CURRENCY_NOT_OFFERED' });
   }
 
-  // The fee is the platform's setting for the deal's privacy, never the request's: SettlX sets it,
-  // and the deal keeps the fee it was created with.
-  const feeBps = dealFeeFor(checked.stamp.privacy, await repo.getFeeSettings());
   const feeAmount = dealFee(totalAmount, feeBps, checked.stamp);
   const bufferAmount = dealFee(totalAmount, BUFFER_BPS, checked.stamp);
   const fundedAmount = dealSum([totalAmount], checked.stamp);
@@ -1984,6 +1988,8 @@ app.put('/v1/deals/:id/milestones', { preHandler: requireAuth }, async (req, rep
   if (Array.isArray(items) && items.some((it) => it?.inspection) && chainOf(deal) !== 'securex') {
     return reply.code(409).send({ error: 'inspections are available on deals that settle on SecureX only', code: 'INSPECTION_NEEDS_SECUREX' });
   }
+  const noInspection = items.some((it) => it?.inspection) ? btcProductRefusal(deal, 'INSPECTION') : null;
+  if (noInspection) return sendRefusal(reply, noInspection);
   try { await repo.replaceMilestones(id, items); }
   catch (e: any) { return reply.code(400).send({ error: e.message }); }
   return reply.send(await repo.listMilestones(id));
@@ -2679,7 +2685,15 @@ app.post('/v1/deals/:id/accept', { preHandler: requireAuth }, async (req, reply)
   // paid to it; and every tranche of a BTC deal must be one Bitcoin can carry there, its miner fee counted.
   if (deal.chain && accepted.stamp.sellerPayoutWallet) {
     if (await refuseWalletCannotReceive(reply, deal.chain, accepted.stamp.sellerPayoutWallet)) return;
-    if (isBtcDeal(deal) && await refuseTooSmall(reply, deal.chain, accepted.stamp.sellerPayoutWallet, await smallestTranche(deal), 'TRANCHE')) return;
+    if (isBtcDeal(deal)) {
+      const minimum = bitcoinMinimumsOn(deal.chain);
+      const sellerWallet = accepted.stamp.sellerPayoutWallet;
+      const { tranche, refund } = await smallestAmounts(deal);
+      if (await refuseTooSmall(reply, payoutTooSmall(tranche, 'TRANCHE', () => minimum(sellerWallet)))) return;
+      // A refund once all but one milestone is released: the buyer's wallet may be of a type that takes more.
+      const buyerWallet = deal.buyerRefundWallet;
+      if (buyerWallet && await refuseTooSmall(reply, payoutTooSmall(refund, 'REFUND', () => minimum(buyerWallet)))) return;
+    }
   }
   // On SecureX, accepting IS the seller's signature on activation: the
   // escrow activates on buyer and seller alone, and this is the seller's
@@ -2837,11 +2851,15 @@ const stellarTrusts = (address: string): Promise<boolean> => {
   return rail ? receivesAsset(rail, address) : Promise.resolve(false);
 };
 
-/** The least a BTC deal pays its seller at once, in mBTC units: its smallest tranche. */
-async function smallestTranche(deal: any): Promise<bigint> {
+/**
+ * The least a BTC deal pays at once, in mBTC units: to its seller, its smallest tranche; to its buyer on a refund, that
+ * tranche, left alone, with what is left of the fund (the escrow gives both back in one transaction).
+ */
+async function smallestAmounts(deal: any): Promise<{ tranche: bigint; refund: bigint }> {
   const d = await approvalDeal(deal);
-  const { total } = amountsOf(d, BTC.mirrorDecimals);
-  return d.milestones.map((m) => trancheOf(d, total, m.seq)).reduce((least, t) => (t < least ? t : least), total);
+  const { total, buffer, fee } = amountsOf(d, BTC.mirrorDecimals);
+  const tranche = d.milestones.map((m) => trancheOf(d, total, m.seq)).reduce((least, t) => (t < least ? t : least), total);
+  return { tranche, refund: tranche + buffer - fee };
 }
 
 /**
@@ -2868,9 +2886,9 @@ async function refuseWalletCannotReceive(reply: any, chain: string, wallet: stri
   return true;
 }
 
-/** A payment of a BTC deal Bitcoin could not carry to `wallet` (rails/bitcoin/minimum.ts). Returns true when it has answered. */
-async function refuseTooSmall(reply: any, chain: string, wallet: string, amount: bigint, what: 'PRICE' | 'TRANCHE'): Promise<boolean> {
-  const refusal = await payoutTooSmall(amount, what, () => bitcoinMinimumOn(chain, wallet));
+/** A payment of a BTC deal Bitcoin could not carry (rails/bitcoin/minimum.ts). Returns true when it has answered. */
+async function refuseTooSmall(reply: any, check: ReturnType<typeof payoutTooSmall>): Promise<boolean> {
+  const refusal = await check;
   if (!refusal) return false;
   reply.code(refusal.status).send({ error: refusal.error, code: refusal.code });
   return true;
@@ -2925,6 +2943,8 @@ async function finalizeActivation(dealId: string): Promise<{ state: string; insp
 async function openInspectionOrders(dealId: string): Promise<number> {
   let inspectionOrders = 0;
   try {
+    // None on a deal in BTC: no milestone of one takes an inspection (PUT milestones), and none could be paid.
+    if (btcProductRefusal(await repo.get(dealId), 'INSPECTION')) return 0;
     for (const m of (await repo.listMilestones(dealId)).map(toMilestoneInspection)) {
       try {
         inspectionOrders += (await inspections.requestOrders(inspectionCtx, dealId, [m], 'system')).length;
@@ -5697,6 +5717,9 @@ app.post('/v1/deals/:id/securex/deposits', { preHandler: requireAuth }, async (r
     }
   }
   if (want === 0n) return reply.code(409).send({ error: 'the deposits already open cover what the deal needs; pay those' });
+  // A part of a BTC deal's funding must itself be payable back: were the deal cancelled then, it is what the buyer is owed.
+  if (isBtcDeal(deal) && deal.buyerRefundWallet && pos.balance + want < pos.toFund
+    && await refuseTooSmall(reply, payoutTooSmall(pos.balance + want, 'DEPOSIT', () => bitcoinMinimumsOn(network)(deal.buyerRefundWallet)))) return;
 
   // The escrow's fee in the token's units and the rounding down to mirror units are counted (fees.ts), or the
   // rail's own quote where it gives one (Bitcoin: rails/rail.ts depositQuote).
@@ -7478,9 +7501,10 @@ app.post('/v1/rails/withdrawals/:id/return', { preHandler: requireSettlx }, asyn
  * The Bitcoin rail's operator actions (rails/bitcoin/operator.ts), under the
  * rail's pass lock: a pass running answers 409 BITCOIN_PASS_RUNNING and changes
  * nothing. Each answers exactly what happened, or why nothing did (409
- * NOT_ABANDONED with the reason the chain gives). SettlX operators, as the
- * stuck-payout routes: none of these mints, burns or credits anything; a
- * return that follows still takes its own passkey step-up.
+ * NOT_ABANDONED with the reason the chain gives). SettlX operators, with a
+ * passkey step-up bound to the sweep or the withdrawal: none of these mints,
+ * burns or credits anything, but each frees coins for another payment, or lets
+ * a withdrawal be paid afresh.
  */
 function bitcoinOperator(): BitcoinOperatorDeps | null {
   const a = bitcoinRails()[0];
@@ -7509,6 +7533,9 @@ app.post('/v1/rails/bitcoin/sweeps/:id/abandon', { preHandler: requireSettlx }, 
   const d = bitcoinOperator();
   if (!d) return reply.code(404).send({ error: 'this deployment has no Bitcoin rail' });
   const sweepId = String((req.params as any).id);
+  const bad = sweepIdRefusal(sweepId);
+  if (bad) return reply.code(bad.status).send(bad.body);
+  if (!(await requireStepUp(req, reply, { op: 'bitcoin-sweep-abandon', sweepId }))) return;
   const r = await abandonSweepAsOperator(d, sweepId);
   if (r.body.abandoned === true) await repo.recordAudit(null, (req as any).user.sub, 'BITCOIN_SWEEP_ABANDONED', { network: d.network, sweepId });
   return reply.code(r.status).send(r.body);
@@ -7519,6 +7546,9 @@ app.post('/v1/rails/bitcoin/payments/:redemptionRef/abandon-unsigned', { preHand
   const d = bitcoinOperator();
   if (!d) return reply.code(404).send({ error: 'this deployment has no Bitcoin rail' });
   const redemptionRef = String((req.params as any).redemptionRef);
+  const bad = redemptionRefRefusal(redemptionRef);
+  if (bad) return reply.code(bad.status).send(bad.body);
+  if (!(await requireStepUp(req, reply, { op: 'bitcoin-payment-abandon-unsigned', redemptionRef }))) return;
   const r = await abandonUnsignedAsOperator(d, redemptionRef);
   if (r.body.abandoned === true) {
     await repo.recordAudit(null, (req as any).user.sub, 'BITCOIN_PAYMENT_ABANDONED', { network: d.network, redemptionRef, withdrawalId: r.body.withdrawalId, signed: false });
@@ -7535,6 +7565,9 @@ app.post('/v1/rails/bitcoin/payments/:redemptionRef/abandon-conflicted', { preHa
   const d = bitcoinOperator();
   if (!d) return reply.code(404).send({ error: 'this deployment has no Bitcoin rail' });
   const redemptionRef = String((req.params as any).redemptionRef);
+  const bad = redemptionRefRefusal(redemptionRef);
+  if (bad) return reply.code(bad.status).send(bad.body);
+  if (!(await requireStepUp(req, reply, { op: 'bitcoin-payment-abandon-conflicted', redemptionRef }))) return;
   const r = await abandonConflictedAsOperator(d, redemptionRef);
   if (r.body.abandoned === true) {
     await repo.recordAudit(null, (req as any).user.sub, 'BITCOIN_PAYMENT_ABANDONED', {
@@ -7679,6 +7712,8 @@ async function topUpDeal(req: any, reply: any): Promise<any | null> {
     reply.code(403).send({ error: 'only the buyer adds to their guaranty fund' });
     return null;
   }
+  const noTopUp = btcProductRefusal(deal, 'TOP_UP');
+  if (noTopUp) { sendRefusal(reply, noTopUp); return null; }
   if (deal.state !== 'ACTIVE' && deal.state !== 'DISPUTED') {
     // A top-up left pending can no longer be retried here: settle it now, so it is found landed or given back.
     await reconcileDealTopUps(repo, deal, topUpLog);

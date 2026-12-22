@@ -81,6 +81,8 @@ export type StepUpOperation =
   | { op: 'compliance-read'; dealId: string }
   | { op: 'account-withdraw'; userId: string; legs: string }
   | { op: 'withdrawal-return'; withdrawalId: string }
+  | { op: 'bitcoin-sweep-abandon'; sweepId: string }
+  | { op: 'bitcoin-payment-abandon-unsigned' | 'bitcoin-payment-abandon-conflicted'; redemptionRef: string }
   | { op: 'fiat-arrival'; expectedId: string; bankRef: string; amount: string }
   | { op: 'wire-sent'; orderId: string; bankRef: string }
   | { op: 'wire-returned'; orderId: string }
@@ -510,6 +512,9 @@ export interface PublicPayout {
   heldReason?: 'WALLET' | 'PAYMENT' | null;
   createdAt: string; updatedAt: string;
 }
+/** What giving up a Bitcoin sweep or payment answers when it was done; a refusal carries NOT_ABANDONED and the reason. */
+export interface BitcoinAbandon { ok: true; abandoned: true; already?: boolean; reason: string; sweepId?: string; withdrawalId?: string }
+
 export interface DealPayouts {
   network: RailNetwork | null; withdrawFeeBps: number; payouts: PublicPayout[];
   /**
@@ -1240,6 +1245,12 @@ export const api = {
   retryPayout: (id: string) => req<{ ok: boolean }>('POST', `/v1/rails/withdrawals/${id}/retry`, {}),
   /** Give a stuck payout back to the account it came from (passkey). */
   returnPayout: (id: string) => withStepUp<{ ok: boolean; txHash: string | null }>('POST', `/v1/rails/withdrawals/${id}/return`, {}),
+  /** SettlX operators, on the Bitcoin rail (passkey): give up a sweep the chain never saw, or a withdrawal's payment, unsigned or proven dead. */
+  abandonBitcoinSweep: (sweepId: string) => withStepUp<BitcoinAbandon>('POST', `/v1/rails/bitcoin/sweeps/${sweepId}/abandon`, {}),
+  abandonUnsignedBitcoinPayment: (redemptionRef: string) =>
+    withStepUp<BitcoinAbandon>('POST', `/v1/rails/bitcoin/payments/${redemptionRef}/abandon-unsigned`, {}),
+  abandonConflictedBitcoinPayment: (redemptionRef: string) =>
+    withStepUp<BitcoinAbandon>('POST', `/v1/rails/bitcoin/payments/${redemptionRef}/abandon-conflicted`, {}),
   /** SettlX operators: open a deal's compliance record (reason + passkey; logged). */
   complianceRecord: (dealId: string, reason: string) => withStepUp<ComplianceRead>('POST', `/v1/compliance/deals/${dealId}`, { reason }),
   complianceAccess: (dealId?: string) => req<ComplianceAccess[]>('GET', `/v1/compliance/access${dealId ? `?dealId=${dealId}` : ''}`),
