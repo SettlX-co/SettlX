@@ -126,7 +126,9 @@ export async function bitcoinTick(
       network: net, confirmations: cfg.confirmations, depositSeed: cfg.depositSeed, treasuryAddress: treasury,
       chain, store: deps.sweeps ?? bitcoinSweepStore(net), log, alert, alarms,
     }));
-    const payouts = deps.payouts ? await step('withdrawals', () => deps.payouts!(chain, alarms)) ?? undefined : undefined;
+    // A name of its own: the withdrawals and the payment watch each keep their count (runtime.ts bitcoinPayouts), and a
+    // success here, which is only that neither threw out of there, must not clear them.
+    const payouts = deps.payouts ? await step('payouts', () => deps.payouts!(chain, alarms)) ?? undefined : undefined;
     return { deposits, sweep, payouts };
   }, BITCOIN_PASS_LOCK_NAMESPACE);
   if (!ran.ran) {

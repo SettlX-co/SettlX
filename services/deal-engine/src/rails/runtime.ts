@@ -290,10 +290,13 @@ export function bitcoinPayouts(repo: DealRepository, sx: Sx, bitcoin: BitcoinRun
     const store = bitcoinPaymentStore(net);
     // Each on its own: a withdrawal run that throws (a treasury the explorer cannot list) must not leave payments already
     // sent unwatched, nor the other way round.
-    const half = async <T>(name: string, run: () => Promise<T>): Promise<T | null> => {
+    // `fault` is what went wrong in one that did not throw.
+    const half = async <T>(name: string, run: () => Promise<T>, fault: (r: T) => string | undefined = () => undefined): Promise<T | null> => {
       try {
         const r = await run();
-        alarms.cleared(stepKey(name));
+        const wrong = fault(r);
+        if (wrong === undefined) alarms.cleared(stepKey(name));
+        else stepFailed(alarms, net, name, wrong, log, alert);
         return r;
       } catch (e) {
         stepFailed(alarms, net, name, e, log, alert);
@@ -305,7 +308,7 @@ export function bitcoinPayouts(repo: DealRepository, sx: Sx, bitcoin: BitcoinRun
       rows: { pending: pendingRows(repo, net), update: (id, patch) => repo.updateWithdrawal(id, patch) },
       beforePublicBurn: () => approveIssuerOn(mirrorToken),
       log, alert, alarms,
-    })));
+    })), (r) => r.unasked && `${r.unasked.rows} payout(s) not started, the treasury could not be asked: ${r.unasked.error}`);
     const payments = await half('the payment watch', () => watchBitcoinPayments({
       network: net, confirmations: cfg.confirmations, treasuryKey: cfg.treasuryKey, chain, store, log, alert, alarms,
       recordPayTx: bitcoinPayTxRecorder({

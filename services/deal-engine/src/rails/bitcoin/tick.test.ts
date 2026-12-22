@@ -165,7 +165,7 @@ describe('bitcoinTick', () => {
     expect([paid, alerts]).toEqual([0, [expect.stringMatching(/deposits failed 3 passes in a row/)]]);
   });
 
-  it('a withdrawal pass that throws is logged and retried next pass; the deposits stand', async () => {
+  it('a payout pass that throws is logged and retried next pass; the deposits stand', async () => {
     const good = new FakeChain('bitcoin-testnet');
     const s = stores();
     const logs: string[] = [];
@@ -175,6 +175,6 @@ describe('bitcoinTick', () => {
         payouts: async () => { throw new Error('the relay is down'); },
       });
     expect(r.deposits).toMatchObject({ credited: 0 });
-    expect(logs).toContain('bitcoin bitcoin-testnet: withdrawals failed, will retry');
+    expect(logs).toContain('bitcoin bitcoin-testnet: payouts failed, will retry');
   });
 });

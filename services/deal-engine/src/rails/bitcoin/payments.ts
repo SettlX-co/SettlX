@@ -524,6 +524,14 @@ async function coinsFor(d: BitcoinPaymentDeps, destination: string, split: Bitco
   return { verdict, inputs, total, ...s };
 }
 
+/** What a payment on these outputs needs of the platform above its quote, and whether it may be spent: the one test, asked before the burn (notReady) and at the payment (choose). */
+function platformShare(d: Pick<BitcoinPaymentDeps, 'maxPlatformFee'>, c: Coins, split: BitcoinWithdrawalSplit): { over: bigint; most: bigint; allowed: boolean } {
+  const most = d.maxPlatformFee ?? 0n;
+  const over = c.floor > split.minerFeeCapSats ? c.floor - split.minerFeeCapSats : 0n;
+  return { over, most, allowed: over <= most };
+}
+
+const NO_ESTIMATE = 'no fee estimate: the payment waits';
 const SMALL_OUTPUTS = 'the treasury is in too many small outputs';
 
 /**
@@ -532,15 +540,17 @@ const SMALL_OUTPUTS = 'the treasury is in too many small outputs';
  */
 async function notReady(d: BitcoinPaymentDeps, w: WithdrawalRow): Promise<string | null> {
   const split = splitOfRow(w);
+  // The payment would refuse without one, too (choose).
+  if (rateFor(await d.chain.feeEstimates(), QUOTE_TARGET_BLOCKS) === null) throw new Error(NO_ESTIMATE);
   const c = await coinsFor(d, w.destination, split);
   if (c.verdict === 'PAYABLE') return null;
   if (c.verdict === 'SHORT') {
     await raiseTreasuryShort(d, w, c.need);
     return `the treasury has not ${c.need} sat in outputs ${d.confirmations} deep and unclaimed`;
   }
-  // What the platform may add is counted here as when it is paid (choose): ordinary small deposits must not stop payouts.
-  const most = d.maxPlatformFee ?? 0n;
-  if (c.verdict === 'OVER_QUOTE' && c.floor - split.minerFeeCapSats <= most) return null;
+  // What the platform may add counts here too: ordinary small deposits must not stop payouts.
+  const { most, allowed } = platformShare(d, c, split);
+  if (c.verdict === 'OVER_QUOTE' && allowed) return null;
   const why = c.verdict === 'TOO_MANY'
     ? `${SMALL_OUTPUTS}: this payout needs more than ${MAX_PAYMENT_INPUTS} of them`
     : `${SMALL_OUTPUTS}: this payout needs ${c.inputs.length} of them, a miner fee of ${c.floor} sat at least, and its quote is ${split.minerFeeCapSats} sat and RAILS_BITCOIN_MAX_PLATFORM_FEE (${most}) does not cover the rest`;
@@ -558,7 +568,7 @@ async function choose(
   d: BitcoinPaymentDeps, w: Pick<WithdrawalRow, 'id' | 'destination' | 'redemptionRef'>, split: BitcoinWithdrawalSplit, mine?: Set<string>,
 ): Promise<Pick<BitcoinPaymentRecord, 'inputs' | 'changeSats' | 'feeSats' | 'feeRateMilli' | 'ceilingSats' | 'platformSats'>> {
   const rate = rateFor(await d.chain.feeEstimates(), QUOTE_TARGET_BLOCKS);
-  if (rate === null) throw new Error('no fee estimate: the payment waits');
+  if (rate === null) throw new Error(NO_ESTIMATE);
   const c = await coinsFor(d, w.destination, split, mine);
   const facts = { withdrawalId: w.id, redemptionRef: w.redemptionRef, inputs: c.inputs.length, quoteSats: split.minerFeeCapSats.toString() };
   if (c.verdict === 'TOO_MANY') {
@@ -569,9 +579,8 @@ async function choose(
   }
   let ceilingSats = split.minerFeeCapSats;
   if (c.verdict === 'OVER_QUOTE') {
-    const most = d.maxPlatformFee ?? 0n;
-    const over = c.floor - split.minerFeeCapSats;
-    if (over > most) {
+    const { over, most, allowed } = platformShare(d, c, split);
+    if (!allowed) {
       raise(d, `small-outputs:${w.redemptionRef}`, `a burned payout cannot be paid: ${SMALL_OUTPUTS}, and the relay floor of the ${c.inputs.length} it needs is ${over} sat above its quote, over RAILS_BITCOIN_MAX_PLATFORM_FEE (${most}). Send it one output of ${c.need} sat or more, or raise that setting`, facts);
       throw new Error(`the relay floor of a ${c.inputs.length}-input payment (${c.floor} sat) is ${over} sat above the quoted miner fee, more than the platform pays (${most} sat): an operator must look`);
     }

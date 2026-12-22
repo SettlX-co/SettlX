@@ -81,7 +81,7 @@ export interface WithdrawalDeps {
   /**
    * Asked just before a row is burned: why it cannot be paid now, or null. A
    * row that is not ready stays as it is, nothing burned, and is asked about
-   * again next pass; so is one it throws for. Only a rail that must see its
+   * again next pass; so is one it throws for, counted in the run's `unasked`. Only a rail that must see its
    * coins first gives it (Bitcoin); the others burn at once.
    */
   ready?(w: WithdrawalRow): Promise<string | null>;
@@ -109,11 +109,13 @@ export interface WithdrawalDeps {
 }
 
 export async function runWithdrawals(d: WithdrawalDeps)
-  : Promise<{ burned: number; paid: number; failed: number; stuck?: number; held?: number }> {
+  : Promise<{ burned: number; paid: number; failed: number; stuck?: number; held?: number; unasked?: { rows: number; error: string } }> {
   const log = d.log ?? (() => {});
   const now = d.now ?? (() => Date.now());
   const permanent = (message: string) => (d.permanentError ? d.permanentError(message) : PERMANENT_PAYOUT_ERROR.test(message));
   let burned = 0, paid = 0, failed = 0, stuck = 0, held = 0;
+  /** Rows `ready` threw for: the caller's to raise, since they wait for as long as it does. */
+  let unasked: { rows: number; error: string } | undefined;
   for (const w of await d.pending()) {
     const pub = isPublic(w);
     let status = w.status;
@@ -149,7 +151,11 @@ export async function runWithdrawals(d: WithdrawalDeps)
       }
       if (d.ready) {
         let why: string | null;
-        try { why = await d.ready(w); } catch (e) { why = `it cannot be told: ${(e as Error)?.message ?? e}`; }
+        try { why = await d.ready(w); } catch (e) {
+          const error = (e as Error)?.message ?? String(e);
+          why = `it cannot be told: ${error}`;
+          unasked = { rows: (unasked?.rows ?? 0) + 1, error };
+        }
         if (why !== null) {
           // A held one goes back to the queue: it is not its wallet, nor its burn, that it waits for.
           if (w.status === 'HELD') await d.update(w.id, { status: 'REQUESTED', error: null });
@@ -210,5 +216,5 @@ export async function runWithdrawals(d: WithdrawalDeps)
       }
     }
   }
-  return { burned, paid, failed, ...(stuck ? { stuck } : {}), ...(held ? { held } : {}) };
+  return { burned, paid, failed, ...(stuck ? { stuck } : {}), ...(held ? { held } : {}), ...(unasked ? { unasked } : {}) };
 }

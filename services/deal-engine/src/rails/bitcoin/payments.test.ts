@@ -622,6 +622,23 @@ describe('a treasury in too many small outputs (I1)', () => {
     }
   });
 
+  it('burns nothing that the payment then refuses: on any treasury, quote, rate and allowance, a payout is paid or not started', async () => {
+    let seed = 7;
+    const pick = (n: number) => { seed = (seed * 48_271) % 2_147_483_647; return seed % n; };
+    const ends = { PAID: 0, REQUESTED: 0 } as Record<string, number>;
+    for (let i = 0; i < 150; i++) {
+      const size = [20_000, 60_000, 150_000][pick(3)];
+      const t = setup({ utxos: Array.from({ length: 1 + pick(26) }, () => size + pick(size)) });
+      t.chain.feeRates = pick(12) === 0 ? {} : { '3': 1 + pick(6) };
+      const w = row([DEST.wpkh, DEST.tr, DEST.pkh][pick(3)], BigInt(1_500 + pick(12_000)), BigInt(2 + pick(12)), { status: 'REQUESTED', purpose: 'PUBLIC_PAYOUT', burnTx: null });
+      const r = run(t, w, BigInt([0, 5, 40, 300, 2_000][pick(5)]));
+      await r.pass();
+      expect([i, w.status, r.burned.length]).toEqual([i, w.status === 'PAID' ? 'PAID' : 'REQUESTED', w.status === 'PAID' ? 1 : 0]);
+      ends[w.status]++;
+    }
+    expect(Math.min(ends.PAID, ends.REQUESTED)).toBeGreaterThan(20);
+  });
+
   it('is why a payout is not started: nothing is burned, it is raised, and it goes once one output is large enough', async () => {
     const t = at1();
     const w = quoted({ status: 'REQUESTED', purpose: 'PUBLIC_PAYOUT', burnTx: null });
