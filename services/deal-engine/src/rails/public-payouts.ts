@@ -363,7 +363,10 @@ export async function publicPayoutsTick(deps: PublicPayoutDeps): Promise<{ queue
         void audited(party, 'PUBLIC_COLLECT_CONFLICT', { ref, party, ...detail }).catch(() => {});
       });
 
-      const onChain = head.escrow_contract_id ? (await sx.readDeal(head.escrow_contract_id)).state : null;
+      const escrowState = async () => (head.escrow_contract_id ? (await sx.readDeal(head.escrow_contract_id)).state : null);
+      // As the pass begins: what may be moved. Why money came back is read again when it is recorded: the last release can
+      // land in between, and what it returned would be called an over-payment.
+      const onChain = await escrowState();
       const cancelled = head.state === 'CANCELLED';
 
       // Every transfer from a deal address into the hot wallet is a payout
@@ -448,7 +451,7 @@ export async function publicPayoutsTick(deps: PublicPayoutDeps): Promise<{ queue
             permitDeadline: String(Math.floor(now() / 1000) + NO_PERMIT_DAYS * 86_400), permitSignature: '0x', intentSignature: '',
             purpose: p.party === 'SELLER' ? 'PUBLIC_PAYOUT' : 'PUBLIC_REFUND',
             milestoneSeq: p.party === 'SELLER' ? await repo.latestReleasedSeq(dealId) : null,
-            reason: p.party === 'BUYER' ? refundReason(onChain, head.state) : null,
+            reason: p.party === 'BUYER' ? refundReason(await escrowState(), head.state) : null,
             collectRef: t.ref,
           });
           if (!inserted) {

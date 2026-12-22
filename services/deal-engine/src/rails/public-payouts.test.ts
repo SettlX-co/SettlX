@@ -196,6 +196,15 @@ describe('publicPayoutsTick', () => {
     expect(w.rows.map((r) => [r.party, r.milestoneSeq])).toEqual([['SELLER', 2]]);
   });
 
+  it('says why money came back from the escrow as it is when the refund is recorded, not as the pass found it', async () => {
+    const w = world([key(), buyerKey()], { '0xBuyerAddr': 900_000n }, 'Active');
+    // The last release lands after the pass read the escrow, before it read the balance it returned money to.
+    const states = ['Active', 'Settled'];
+    w.deps.sx.readDeal = async () => ({ state: states.length > 1 ? states.shift()! : states[0] });
+    await publicPayoutsTick(w.deps);
+    expect(w.rows.map((r) => [r.party, r.reason])).toEqual([['BUYER', 'BUFFER']]);
+  });
+
   // The end-to-end run on a chain that mines at once: the logs read just after the collection were those read just before
   // it, the address was empty and the deal over, so it was closed and the tranche never paid.
   it("keeps the address open while the collection it just made is not in the logs yet, and queues it on the next pass", async () => {

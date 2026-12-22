@@ -273,7 +273,10 @@ export async function fiatPayoutsTick(deps: FiatPayoutDeps): Promise<{ queued: n
       const stampedProblem = async (accountId: string, owner: string) =>
         accountProblem(await repo.getBankAccount(accountId), owner, currency);
 
-      const onChain = head.escrow_contract_id ? (await sx.readDeal(head.escrow_contract_id)).state : null;
+      const escrowState = async () => (head.escrow_contract_id ? (await sx.readDeal(head.escrow_contract_id)).state : null);
+      // As the pass begins: what may be moved. Why money came back is read again when it is recorded: the last release can
+      // land in between, and what it returned would be called an over-payment.
+      const onChain = await escrowState();
       const cancelled = head.state === 'CANCELLED';
 
       // Every transfer from a deal address into the hot wallet is a wire owed
@@ -305,7 +308,7 @@ export async function fiatPayoutsTick(deps: FiatPayoutDeps): Promise<{ queued: n
           const inserted = await repo.recordWireOrder({
             dealId, bankId: head.bank_id, currency, party: p.party, userId: p.key.subject_id, bankAccountId,
             purpose: p.party === 'SELLER' ? 'PAYOUT' : 'REFUND',
-            reason: p.party === 'BUYER' ? refundReason(onChain, head.state) : null,
+            reason: p.party === 'BUYER' ? refundReason(await escrowState(), head.state) : null,
             milestoneSeq: p.party === 'SELLER' ? await repo.latestReleasedSeq(dealId) : null,
             gross: a.gross.toString(), fee: a.fee.toString(), net: a.net.toString(),
             status: dust ? 'SENT' : problem ? 'HELD' : 'QUEUED', heldReason: problem ? 'ACCOUNT' : null,

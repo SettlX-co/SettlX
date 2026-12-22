@@ -237,6 +237,19 @@ describe('fiatPayoutsTick', () => {
     expect(w.rows.map((r) => [r.party, r.milestoneSeq])).toEqual([['SELLER', 2]]);
   });
 
+  it('says why money came back from the escrow as it is when the refund is recorded, not as the pass found it', async () => {
+    const w = world([key(), buyerKey()], { '0xBuyerAddr': 900_000n }, 'Active');
+    // The last release lands after the pass read the escrow, before it read the balance it returned money to.
+    const states = ['Active', 'Settled'];
+    const live = w.deps.forCurrency;
+    w.deps.forCurrency = async (c) => {
+      const f = await live(c);
+      return f && { ...f, sx: { ...f.sx, readDeal: async () => ({ state: states.length > 1 ? states.shift()! : states[0] }) } };
+    };
+    await fiatPayoutsTick(w.deps);
+    expect(w.rows.map((r) => [r.party, r.reason])).toEqual([['BUYER', 'BUFFER']]);
+  });
+
   it('keeps the address open while the collection it just made is not in the logs yet, and records it on the next pass', async () => {
     const w = world([key(), buyerKey()], { '0xSellerAddr': 1_000_000n }, 'Settled');
     const live = w.deps.forCurrency;
