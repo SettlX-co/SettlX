@@ -16,6 +16,7 @@ import { railsAllowed, type Mode, type Rails } from './modes';
 import { FEE_DEFAULTS, FEE_KEYS, LENDING_DEFAULTS, LENDING_KEYS, type FeeKey, type LendingKey } from './settings';
 import { publicDealFee, publicReserveRow } from './rails/reserve';
 import { finaliseUnderWay, fundingClaimRefusal, stillUnfunded } from './deal-cancel';
+import { canonicalDealAmount } from './deal-amount';
 import type { BankPartner, FiatCurrencyRow } from './fiat/banks';
 import { SYSTEM_SENT, type HeldReason, type WireOrderRow } from './fiat/payouts';
 import type { CustodyArrival, CustodyOrder, CustodyReport } from './fiat/backing';
@@ -279,6 +280,8 @@ export class DealRepository {
      */
     queueInviteEmail?: boolean;
   } = {}) {
+    // Before anything is written: an amount its currency cannot hold is refused, never rounded.
+    const totalAmount = canonicalDealAmount(String(input.totalAmount), input);
     const fxMode = input.fundingCurrency === input.payoutCurrency ? 'NONE' : 'PATH_PAYMENT';
     // `deals` is scoped to its OWN id, and the id is bound into the AAD, so it
     // has to exist before the encrypt — a database-side gen_random_uuid()
@@ -309,7 +312,7 @@ export class DealRepository {
       fundingCurrency: input.fundingCurrency,
       payoutCurrency: input.payoutCurrency,
       fxMode,
-      totalAmount: input.totalAmount,
+      totalAmount,
       feeBps: input.feeBps,
       feeAmount: input.feeAmount,
       feePayer: input.feePayer ?? 'BUYER',
@@ -2736,13 +2739,14 @@ export class DealRepository {
   /** New amounts for a purchase the supplier sent back (DRAFT only), and its total. False when it is not DRAFT. */
   async replacePurchaseAmounts(purchaseId: string, lines: PurchaseLine[], total: string): Promise<boolean> {
     return db.transaction(async (tx) => {
-      const [p] = await tx.select({ state: schema.deals.state }).from(schema.deals).where(eq(schema.deals.id, purchaseId)).for('update');
+      const [p] = await tx.select({ state: schema.deals.state, rail: schema.deals.rail, currency: schema.deals.currency })
+        .from(schema.deals).where(eq(schema.deals.id, purchaseId)).for('update');
       if (!p || p.state !== 'DRAFT') return false;
       for (const l of lines) {
         await tx.update(schema.milestones).set({ trancheAmount: l.amount, pct: l.pct, updatedAt: new Date() })
           .where(and(eq(schema.milestones.dealId, purchaseId), eq(schema.milestones.seq, l.seq)));
       }
-      await tx.update(schema.deals).set({ totalAmount: total, fundedAmount: total, updatedAt: new Date() }).where(eq(schema.deals.id, purchaseId));
+      await tx.update(schema.deals).set({ totalAmount: canonicalDealAmount(total, p), fundedAmount: total, updatedAt: new Date() }).where(eq(schema.deals.id, purchaseId));
       return true;
     });
   }
@@ -4848,7 +4852,8 @@ export class DealRepository {
       await tx.delete(schema.dealLinks).where(or(eq(schema.dealLinks.saleDealId, dealId), eq(schema.dealLinks.purchaseDealId, dealId)));
       await tx.delete(schema.milestones).where(eq(schema.milestones.dealId, dealId));
       await tx.update(schema.deals).set({
-        totalAmount: '0', feeAmount: null, fundedAmount: null, bufferAmount: null, bufferUsed: '0', partialPct: '0',
+        // '0.00', as an erased deal has always read (deal-amount.ts).
+        totalAmount: '0.00', feeAmount: null, fundedAmount: null, bufferAmount: null, bufferUsed: '0', partialPct: '0',
         assetDescription: null, corridor: null, destinationPort: null, incoterm: null, productType: null,
         buyerCountry: null, sellerCountry: null, governingLawCountry: null,
         // Kept in the compliance record (compliance/record.ts), not on the deal.

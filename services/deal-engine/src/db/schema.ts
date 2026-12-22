@@ -16,7 +16,9 @@ export const deals = pgTable('deals', {
   payoutCurrency: text('payout_currency').notNull(),     // USDC | EURC
   fxMode: text('fx_mode').notNull().default('NONE'),     // NONE | PATH_PAYMENT
   maxSlippageBps: integer('max_slippage_bps').notNull().default(50),
-  totalAmount: numeric('total_amount', { precision: 20, scale: 2 }).notNull(),
+  // No scale: what is written is read back as it is. Every write goes through deal-amount.ts canonicalDealAmount (two
+  // decimals for USD and fiat, up to six for BTC); CHECK deals_total_amount_bounds (migration 0046) holds the limits.
+  totalAmount: numeric('total_amount').notNull(),
   partialPct: numeric('partial_pct', { precision: 5, scale: 2 }).notNull().default('0'),
   feeBps: integer('fee_bps').notNull(),
   state: text('state').notNull().default('DRAFT'),
@@ -57,7 +59,7 @@ export const deals = pgTable('deals', {
   privacy: text('privacy').notNull().default('SECURE'),
   /** FIAT | CRYPTO. Funding and payout always use the same rail. */
   rail: text('rail').notNull().default('CRYPTO'),
-  /** Fiat deals: ISO 4217 code. */
+  /** Fiat deals: ISO 4217 code. A crypto deal in BTC: 'BTC'; one in USD: null. */
   currency: text('currency'),
   /** Fiat deals: the bank holding the deal's currency at creation; never changed. */
   bankId: uuid('bank_id'),

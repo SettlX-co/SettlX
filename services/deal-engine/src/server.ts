@@ -115,6 +115,7 @@ import { registerDealDocumentRoutes } from './deal-documents';
 import { partyAllows, sidesOnDeal } from './b2b/trader';
 import { b2bExtras, dealForViewer, hidesSellerMoney, verdictsOf, type Viewer } from './b2b/view';
 import { feeLines } from './b2b/purchase';
+import { DealAmountError, canonicalDealAmount, dealFee, dealSum, trancheTexts } from './deal-amount';
 import {
   checkPurchaseAccept, dealAddressRefusal, disputableFrom, managedRefusal, purchaseCancelRefusal, requiredChainOf, saleAcceptRefusal,
   settlxReleaseRefusal,
@@ -735,10 +736,6 @@ const emptyContext: DealContext = {
 
 const TIMELOCK_PRESETS = [14, 30, 60, 90, 120, 180].map((d) => d * 24 * 3600);
 
-function computeFee(totalAmount: string | number, feeBps: number): string {
-  return ((Number(totalAmount) * feeBps) / 10_000).toFixed(7);
-}
-
 // Deal creation: buyer derived from session; created in DRAFT (terms/milestones added after)
 const INCOTERMS_2020 = ['EXW', 'FCA', 'FAS', 'FOB', 'CFR', 'CIF', 'CPT', 'CIP', 'DAP', 'DPU', 'DDP'] as const;
 
@@ -755,8 +752,9 @@ const createDealSchema = {
       // sign, exponents, "NaN"/"Infinity" and anything non-numeric. Found by
       // testing: without this, "not-a-number" reached the INSERT and failed
       // as a raw, query-dumping 500, and "-500" was silently accepted,
-      // creating a negative-amount DRAFT deal.
-      totalAmount: { type: 'string', pattern: '^\\d+(\\.\\d{1,2})?$' },
+      // creating a negative-amount DRAFT deal. Up to 6 decimals for a deal in
+      // BTC; the route refuses more than 2 for any other (deal-amount.ts).
+      totalAmount: { type: 'string', pattern: '^\\d+(\\.\\d{1,6})?$' },
       lcMode: { type: 'boolean' },
       assetDescription: { type: 'string' },
       productType: { type: 'string', enum: ['AGRI', 'METALS', 'MACHINERY', 'TEXTILE', 'CHEMICALS', 'ENERGY', 'OTHER'] },
@@ -1634,12 +1632,26 @@ app.post('/v1/deals', { schema: createDealSchema, preHandler: requireAuth }, asy
     return reply.code(409).send({ error: checked.refusal.message, code: checked.refusal.code });
   }
   const btcDeal = isBtcDeal(checked.stamp);
+  let totalAmount = String(b.totalAmount ?? '0');
+  try {
+    // A BTC amount is used in its stored form from here on; a USD or fiat one as it was given, as ever (the repository
+    // stores it with two decimals).
+    const stored = canonicalDealAmount(totalAmount, checked.stamp);
+    if (btcDeal) totalAmount = stored;
+  } catch (e) {
+    if (e instanceof DealAmountError) return reply.code(400).send({ error: e.message });
+    throw e;
+  }
+  // The schema pattern rejects non-numeric input but not zero — a deal for
+  // nothing isn't meaningful and would divide-by-zero-adjacent every % based
+  // milestone/buffer computation downstream.
+  if (Number(totalAmount) <= 0) return reply.code(400).send({ error: 'totalAmount must be greater than zero' });
   // A Stellar refund wallet must exist and trust USDC, a Bitcoin one must not be SettlX's own, or no refund can ever
   // reach it; and a price in BTC must be one Bitcoin can pay back to it.
   if (checked.stamp.chain && checked.stamp.buyerRefundWallet) {
     if (await refuseWalletCannotReceive(reply, checked.stamp.chain, checked.stamp.buyerRefundWallet)) return;
     if (btcDeal && await refuseTooSmall(
-      reply, checked.stamp.chain, checked.stamp.buyerRefundWallet, displayToBase(String(b.totalAmount), BTC.mirrorDecimals), 'PRICE',
+      reply, checked.stamp.chain, checked.stamp.buyerRefundWallet, displayToBase(totalAmount, BTC.mirrorDecimals), 'PRICE',
     )) return;
   }
   // A fiat deal is stamped with the bank holding its currency now, and is in
@@ -1649,17 +1661,12 @@ app.post('/v1/deals', { schema: createDealSchema, preHandler: requireAuth }, asy
     return reply.code(409).send({ error: `${checked.stamp.currency} was just taken off the list`, code: 'CURRENCY_NOT_OFFERED' });
   }
 
-  const totalAmount = String(b.totalAmount ?? '0');
-  // The schema pattern rejects non-numeric input but not zero — a deal for
-  // nothing isn't meaningful and would divide-by-zero-adjacent every % based
-  // milestone/buffer computation downstream.
-  if (Number(totalAmount) <= 0) return reply.code(400).send({ error: 'totalAmount must be greater than zero' });
   // The fee is the platform's setting for the deal's privacy, never the request's: SettlX sets it,
   // and the deal keeps the fee it was created with.
   const feeBps = dealFeeFor(checked.stamp.privacy, await repo.getFeeSettings());
-  const feeAmount = computeFee(totalAmount, feeBps);
-  const bufferAmount = computeFee(totalAmount, BUFFER_BPS);
-  const fundedAmount = Number(totalAmount).toFixed(7);
+  const feeAmount = dealFee(totalAmount, feeBps, checked.stamp);
+  const bufferAmount = dealFee(totalAmount, BUFFER_BPS, checked.stamp);
+  const fundedAmount = dealSum([totalAmount], checked.stamp);
 
   // The seller's country is never taken from the buyer's request — it is
   // resolved from the seller's own contact record, since it drives the
@@ -1814,22 +1821,22 @@ app.get('/v1/deals/:id', { preHandler: requireAuth }, async (req, reply) => {
   }
   const deal = await loadDealForCaller(req, reply, id);
   if (!deal) return;
-  const feeAmount = computeFee(deal.totalAmount, Number(deal.feeBps));
-  const bufferAmount = deal.bufferAmount ?? computeFee(deal.totalAmount, BUFFER_BPS);
+  const feeAmount = dealFee(deal.totalAmount, Number(deal.feeBps), deal);
+  const bufferAmount = deal.bufferAmount ?? dealFee(deal.totalAmount, BUFFER_BPS, deal);
   // The platform fee is drawn FROM the buffer once the buffer is held by the
   // contract, so it is no longer added on top of it. Adding both would
   // over-state what the buyer owes by the fee, and the surplus returned at
   // close would quietly absorb the difference — a discrepancy nobody would
   // trace back to this line.
-  const buyerTotalDue = deal.bufferLocation === 'ESCROW'
-    ? Number(deal.totalAmount) + Number(bufferAmount)
-    : Number(deal.totalAmount) + Number(feeAmount) + Number(bufferAmount);
+  const buyerTotalDue = dealSum(deal.bufferLocation === 'ESCROW'
+    ? [deal.totalAmount, bufferAmount]
+    : [deal.totalAmount, feeAmount, bufferAmount], deal);
   // A back-to-back deal: the fee on two lines, and what this viewer sees of the pair (b2b/view.ts).
   const viewer = viewerOf((req as any).user, deal);
   const pair = deal.b2bRole ? await b2bDealExtras(deal, viewer) : null;
   // A SettlX loan (deal loans): the buyer and SettlX see what is financed; buyerTotalDue is then what the buyer brings.
   const financed = seesLoan((req as any).user, deal) ? await loanStore.financedPrincipal(deal.id) : 0n;
-  const loanFields = financed > 0n ? loanDueFields(buyerTotalDue.toFixed(7), financed, (await securexEnv()).decimals) : {};
+  const loanFields = financed > 0n ? loanDueFields(buyerTotalDue, financed, (await securexEnv()).decimals) : {};
   // The counterparty this viewer invited and who has not registered yet (D7): the inviter only, PENDING or EXPIRED.
   // The invitee, an operator or an inspector never gets it. A failure to read it does not fail the view.
   const counterpartyInvite = await repo.counterpartyInviteFor(deal, (req as any).user).catch(() => null);
@@ -1841,8 +1848,8 @@ app.get('/v1/deals/:id', { preHandler: requireAuth }, async (req, reply) => {
     backToBack: pair?.backToBack ?? false,
     ...(pair?.b2b ? { b2b: pair.b2b } : {}),
     bufferAmount,
-    sellerPayout: Number(deal.totalAmount).toFixed(7),
-    buyerTotalDue: buyerTotalDue.toFixed(7),
+    sellerPayout: dealSum([deal.totalAmount], deal),
+    buyerTotalDue,
     feeSource: deal.bufferLocation === 'ESCROW' ? 'BUFFER_AT_COMPLETION' : 'ADDED_AT_FUNDING',
     feePayer: 'BUYER',
     ...loanFields,
@@ -2301,6 +2308,7 @@ app.post('/v1/deals/:id/documents/generate', { preHandler: requireAuth }, async 
   }
 
   // Milestone scoping (shipment-specific documents).
+  const trancheAmounts = trancheTexts(String(deal.totalAmount), milestones, deal);
   let milestoneScope: { seq: number; title: string; pct: number; amount: string } | undefined;
   const scoping = MILESTONE_SCOPED[docType];
   if (scoping) {
@@ -2309,7 +2317,7 @@ app.post('/v1/deals/:id/documents/generate', { preHandler: requireAuth }, async 
     } else {
       const m = milestones.find((x) => x.seq === Number(milestoneSeq));
       if (!m) return reply.code(404).send({ error: 'milestone not found' });
-      milestoneScope = { seq: m.seq, title: m.title, pct: m.pct, amount: ((m.pct / 100) * Number(deal.totalAmount)).toFixed(2) };
+      milestoneScope = { seq: m.seq, title: m.title, pct: m.pct, amount: trancheAmounts.get(m.seq)! };
     }
   }
 
@@ -2347,7 +2355,7 @@ app.post('/v1/deals/:id/documents/generate', { preHandler: requireAuth }, async 
     ...fee,
     milestones: milestones.map((m) => ({
       seq: m.seq, title: m.title, pct: m.pct,
-      amount: ((m.pct / 100) * Number(deal.totalAmount)).toFixed(2),
+      amount: trancheAmounts.get(m.seq)!,
     })),
     refundDeadline: deal.refundDeadline,
     timelockWindowDays: Math.round((deal.timelockWindowSecs ?? 0) / 86400),
@@ -7911,7 +7919,9 @@ app.post('/v1/securex/deals', { preHandler: requireAuth }, async (req, reply) =>
   let row: { id: string } | undefined;
   {
     try {
-      const displayTotal = b.displayAmount ?? '0';
+      // A secure deal, in USD: two decimals, and a price of more is refused (repo.create), not rounded away from the escrow's.
+      const displayTotal = String(b.displayAmount ?? '0');
+      const usd = { rail: 'CRYPTO', currency: null };
       row = await repo.create({
         reference: b.reference ?? `SX-${Date.now()}-${randomUUID().slice(0, 8)}`,
         buyerId: b.buyerId ?? u.userId,
@@ -7920,9 +7930,9 @@ app.post('/v1/securex/deals', { preHandler: requireAuth }, async (req, reply) =>
         payoutCurrency: 'USDC',
         totalAmount: displayTotal,
         feeBps,
-        feeAmount: computeFee(displayTotal, feeBps),
+        feeAmount: dealFee(displayTotal, feeBps, usd),
         feePayer: 'BUYER',
-        bufferAmount: computeFee(displayTotal, BUFFER_BPS),
+        bufferAmount: dealFee(displayTotal, BUFFER_BPS, usd),
         assetDescription: b.assetDescription,
         // Secure by construction: this route writes a record into the
         // SecureX escrow, which is how secure deals settle. Its parties were

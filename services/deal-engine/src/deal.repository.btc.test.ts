@@ -7,6 +7,14 @@ jest.mock('./db/client', () => {
   return { db: drizzle(async (sql: string, params: unknown[]) => { queries.push({ sql, params }); return { rows: [] }; }, { schema }), schema };
 });
 
+jest.mock('./crypto', () => ({
+  ...jest.requireActual('./crypto'),
+  keys: () => ({}),
+  blindIndex: async () => 'bidx',
+  sealRow: async (_k: unknown, _t: string, row: Record<string, unknown>) => row,
+  openRow: async (_k: unknown, _t: string, row: unknown) => row,
+}));
+
 import { DealRepository } from './deal.repository';
 
 const repo = new DealRepository();
@@ -37,4 +45,32 @@ it("a deposit is written in its rail's currency: BTC on a Bitcoin network, USDC 
     expect(params).toContain('USDC');
     expect(params).not.toContain('BTC');
   }
+});
+
+describe('the amount a deal is written with', () => {
+  const create = async (totalAmount: string, over: Record<string, unknown> = {}) => {
+    queries.length = 0;
+    await repo.create({
+      reference: 'r', buyerId: '00000000-0000-4000-8000-000000000001', sellerId: '00000000-0000-4000-8000-000000000002',
+      fundingCurrency: 'USDC', payoutCurrency: 'USDC', totalAmount, feeBps: 100, context: {} as any, privacy: 'PUBLIC', rail: 'CRYPTO', ...over,
+    } as any, { queueInviteEmail: false }).catch(() => undefined); // the stand-in answers no row
+    const q = queries.find((x) => x.sql.startsWith('insert into "deals"'));
+    if (!q) return null;
+    const at = (c: string) => q.sql.slice(q.sql.indexOf('(') + 1).split(', ').findIndex((x) => x.startsWith(`"${c}"`));
+    // `default` columns take no parameter: count those before it out.
+    const values = q.sql.slice(q.sql.indexOf('values (') + 8).split(', ');
+    const n = Number(/\$(\d+)/.exec(values[at('total_amount')])![1]);
+    return q.params[n - 1];
+  };
+  it('is two decimals for USD and fiat whatever the caller sent, as the column always made it', async () => {
+    expect(await create('100')).toBe('100.00');
+    expect(await create('100.5', { rail: 'FIAT', currency: 'EUR' })).toBe('100.50');
+  });
+  it('is up to six for BTC, and one of more decimals is refused before anything is written', async () => {
+    expect(await create('1.234567', { currency: 'BTC' })).toBe('1.234567');
+    for (const [amount, over] of [['1.2345678', { currency: 'BTC' }], ['1.234', {}]] as const) {
+      expect(await create(amount, over)).toBeNull();
+      expect(queries).toEqual([]);
+    }
+  });
 });
