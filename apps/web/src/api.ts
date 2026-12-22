@@ -1,6 +1,6 @@
 import { isEd25519PublicKey } from '@settlx/shared';
 import type {
-  EvmNetwork, InspectionCriterion, InspectionFileKind, InspectionGoods, InspectionOfferStatus, InspectionOrderStatus,
+  BitcoinNetwork, EvmNetwork, InspectionCriterion, InspectionFileKind, InspectionGoods, InspectionOfferStatus, InspectionOrderStatus,
   InspectionScope, InspectionSite, InspectionTerms, InspectionVerdict, InspectionWindow,
 } from '@settlx/shared';
 import { getAssertion, describeCeremonyError } from './webauthn';
@@ -9,6 +9,8 @@ import type { RegistrationOptionsJSON, AssertionOptionsJSON } from './webauthn';
 const BASE = import.meta.env.VITE_API_BASE ?? 'http://localhost:3000';
 
 export type Currency = 'USDC' | 'EURC';
+/** What a deal is priced in: a public crypto deal may be in BTC. */
+export type DealCurrency = Currency | 'BTC';
 
 /** Platform modes: SettlX sets a user's mode; the user chooses their rails. */
 export type Mode = 'PUBLIC' | 'SECURE';
@@ -29,6 +31,8 @@ export interface MyProfile {
   mode: Mode; rails: Rails; bankAccounts: BankAccount[];
   /** The chains a public crypto deal can settle on here, Ethereum first. Empty: no crypto deal can be made. */
   availableChains: string[];
+  /** The same by the deal's currency: `USD` as above, `BTC` the Bitcoin networks. Empty BTC: no Bitcoin rail runs, no deal can be in it. */
+  chainsByCurrency?: { USD?: string[]; BTC?: string[] };
   /** Invited by a secure buyer, and SettlX has not made this account secure yet. */
   pendingSecure?: boolean;
   /** What a deal I propose costs: the deal fee for my mode, and the transfer fee on every deposit and payout (basis points). */
@@ -361,12 +365,12 @@ export interface AssistantAutofillResult {
 
 type TypedMessage = { domain: any; types: Record<string, Array<{ name: string; type: string }>>; value: Record<string, any> };
 
-export type RailNetwork = 'stellar-testnet' | EvmNetwork;
+export type RailNetwork = 'stellar-testnet' | EvmNetwork | BitcoinNetwork;
 
 export interface RailInfo {
   network: RailNetwork;
   /** What the screens branch on: never the network's name. */
-  kind: 'evm' | 'stellar';
+  kind: 'evm' | 'stellar' | 'bitcoin';
   /** The chain's name, e.g. "Base Sepolia". */
   label: string;
   testnet: boolean;
@@ -382,8 +386,10 @@ export interface RailInfo {
 
 export interface RailDeposit {
   id: string; network: RailNetwork; createdAt: string;
-  /** Stellar: the account to pay. Sepolia: the reference to deposit with. */
+  /** Stellar: the account to pay. Sepolia: the reference to deposit with. Bitcoin: this deposit's own address. */
   address: string;
+  /** Bitcoin only: the amount in satoshis, and the payment link (BIP-21) that carries the address and the amount. */
+  sats?: string; paymentRequest?: string;
   /** EVM only: the deposit contract, the token, the chain. amountUnits is in 6-decimal mirror units. */
   escrow?: string; token?: string; chainId?: number; amountUnits: string;
   /** EVM only: the amount to send in the token's own base units, and the token's decimals. */
@@ -444,7 +450,7 @@ export function isSecurexAccount(a: SecurexAccount | PublicAccount): a is Secure
 }
 export interface DepositProgress {
   id: string; network: RailNetwork; openedAt: string; amount: string;
-  /** Seen on its chain: when, which transaction, and (Ethereum) which block. */
+  /** Seen on its chain: when, which transaction, and (Ethereum) which block. Bitcoin: always null for now, only `minted` tells. */
   paid: { at: string | null; tx: string; block?: number } | null;
   /** Ethereum only: how deep the payment is, and how deep it must be. */
   confirmations: { have: number; need: number } | null;
@@ -523,6 +529,13 @@ export interface DealPayouts {
    * waits on their deal address, still theirs, until the wallet can be paid.
    */
   waitingForWallet?: Array<{ party: 'SELLER' | 'BUYER'; amount: string }>;
+  /** What the amounts are in when not dollars: a deal in BTC. */
+  currency?: 'BTC';
+  /**
+   * A deal in BTC only: money no wallet is at fault for, waiting for the
+   * Bitcoin miner fee to fall (MINER_FEE) or to be known (NO_FEE_QUOTE).
+   */
+  heldAmounts?: Array<{ party: 'SELLER' | 'BUYER'; amount: string; reason: 'MINER_FEE' | 'NO_FEE_QUOTE' }>;
 }
 
 export type ComplianceRead =
@@ -583,13 +596,13 @@ export interface Deal {
   buyerId: string;
   sellerId: string;
   totalAmount: string;
-  fundingCurrency: Currency;
-  payoutCurrency: Currency;
+  fundingCurrency: DealCurrency;
+  payoutCurrency: DealCurrency;
   /** Stamped at creation from the parties' shared mode; never changes. Secure deals show a "Privé" badge. */
   privacy: Mode;
   /** The one rail the deal funds and pays on, stamped at creation. */
   rail: Rail;
-  /** Fiat deals: the ISO 4217 currency. */
+  /** Fiat deals: the ISO 4217 currency. A deal in BTC: `BTC`. Any other crypto deal: none. */
   currency?: string | null;
   /** Public crypto deals: the rails network the money comes in and goes out on. */
   chain?: string | null;
@@ -1684,8 +1697,9 @@ export const api = {
 
   createDeal: (b: {
     sellerId: string; totalAmount: string;
-    fundingCurrency: Currency; payoutCurrency: Currency;
-    /** Public deals only: the rail (the server presets it when only one is shared) and what that rail needs. */
+    /** Left out of a deal in BTC: the server stamps BTC on both. */
+    fundingCurrency?: Currency; payoutCurrency?: Currency;
+    /** Public deals only: the rail (the server presets it when only one is shared) and what that rail needs. `currency` is a fiat deal's, or BTC. */
     rail?: Rail; currency?: string; buyerBankAccountId?: string;
     chain?: string; buyerRefundWallet?: string;
     assetDescription?: string;

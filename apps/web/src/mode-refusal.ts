@@ -8,10 +8,13 @@
  * bottom that says nothing about where to look. Matching is on the code, never
  * on the English message, so a translated screen says the same thing.
  */
+import { btcTooSmall } from './btc-refusal';
+import { railKind } from './rail-names';
+
 type T = (key: string, opts?: Record<string, unknown>) => string;
 
 /** Where a refusal belongs on the form. `funding` is the action that moves money in. */
-export type ModeField = 'seller' | 'rail' | 'currency' | 'account' | 'wallet' | 'funding';
+export type ModeField = 'seller' | 'rail' | 'currency' | 'account' | 'wallet' | 'funding' | 'amount';
 /*
  * Public crypto deals (part B): WALLET_CANNOT_RECEIVE is the stamped wallet
  * (a Stellar account with no USDC trustline), DEPOSIT_WRONG_CHAIN a deposit
@@ -39,12 +42,32 @@ const FIELD_OF: Record<string, ModeField> = {
   DEPOSIT_WRONG_CHAIN: 'funding',
   PAYOUT_PERMIT_REQUIRED: 'funding',
   REFUND_PERMIT_REQUIRED: 'funding',
+  // A deal in BTC (btc-refusal.ts), and a deal that is over.
+  CURRENCY_NOT_SUPPORTED: 'currency',
+  CURRENCY_CHAIN_MISMATCH: 'currency',
+  CURRENCY_TOKEN_MISSING: 'funding',
+  BTC_AMOUNT_TOO_SMALL: 'amount',
+  DEAL_CLOSED: 'funding',
 };
 
-/** The refusal a failed request carries, or null when it is not one of the platform-modes codes. */
-export function modeRefusal(e: unknown, t: T, step: ModeStep): ModeRefusal | null {
-  const code = (e as { body?: { code?: unknown } } | null)?.body?.code;
-  if (typeof code !== 'string' || !MODE_CODES.has(code)) return null;
+/** The codes above whose words are with the other Bitcoin ones. */
+const BTC_CODES = new Set(['CURRENCY_NOT_SUPPORTED', 'CURRENCY_CHAIN_MISMATCH', 'CURRENCY_TOKEN_MISSING', 'DEAL_CLOSED']);
+
+/**
+ * The refusal a failed request carries, or null when it is not one of the platform-modes codes. `chain` is the network
+ * the request was about, where there is one: on Bitcoin a wallet is refused, and a rail does not answer, for reasons of its own.
+ */
+export function modeRefusal(e: unknown, t: T, step: ModeStep, chain?: string | null): ModeRefusal | null {
+  const body = (e as { body?: { code?: unknown; error?: unknown } } | null)?.body;
+  const code = body?.code;
+  if (typeof code !== 'string') return null;
+  if (chain && railKind(chain) === 'bitcoin') {
+    if (code === 'WALLET_CANNOT_RECEIVE') return { code, field: 'wallet', text: t('btc.refusal.WALLET_CANNOT_RECEIVE') };
+    if (code === 'RAIL_UNAVAILABLE') return { code, field: 'funding', text: t('btc.refusal.RAIL_UNAVAILABLE') };
+  }
+  if (!MODE_CODES.has(code)) return null;
+  if (code === 'BTC_AMOUNT_TOO_SMALL') return { code, field: FIELD_OF[code], text: btcTooSmall(String(body?.error ?? ''), t) };
+  if (BTC_CODES.has(code)) return { code, field: FIELD_OF[code], text: t(`btc.refusal.${code}`) };
   // The same code means a different thing to each side: a buyer picks a seller
   // in their mode, a seller whose own mode moved after the deal was proposed
   // has to ask SettlX.

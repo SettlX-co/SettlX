@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Check, Loader2 } from 'lucide-react';
 import { api, type DepositProgress as Progress, type RailNetwork } from './api';
-import { railKey, railLabel, txUrl } from './rail-names';
+import { railKey, railKind, railLabel, txUrl } from './rail-names';
 
 /**
  * A deposit, live: each step ticks as it happens on the chains, with a
@@ -10,6 +10,8 @@ import { railKey, railLabel, txUrl } from './rail-names';
  *
  *   EVM:     payment sent -> in a block -> 1/n ... n/n confirmations (the chain's own n) -> minted on SecureX -> credited
  *   Stellar:  payment sent -> final on Stellar (no confirmations to wait for) -> minted -> credited
+ *   Bitcoin:  payment sent -> confirmed -> counted on the deal. The API shows a payment only once it is counted: the
+ *             wait is explained instead of counted down, and the confirmations show as soon as it sends them.
  *
  * The countdown is an estimate from the chain's block time and the
  * watcher's cycle; it is corrected every time a new block or step arrives.
@@ -57,9 +59,13 @@ export function DepositProgress({ depositId, dealId, network, sentAt, onCredited
   }, [depositId, dealId, onCredited]);
 
   if (!p) return null;
-  const stellar = network === 'stellar-testnet';
+  const kind = railKind(network);
+  const stellar = kind === 'stellar';
+  const bitcoin = kind === 'bitcoin';
+  // On Bitcoin a payment may be known only by what it became.
+  const arrived = !!p.paid || (bitcoin && !!p.minted);
   const conf = p.confirmations;
-  const confirmedDeep = stellar ? !!p.paid : !!conf && conf.have >= conf.need;
+  const confirmedDeep = stellar ? !!p.paid : (!!conf && conf.have >= conf.need) || (bitcoin && !!p.minted);
   // A plain transfer to the receiving address is forwarded into the deposit
   // contract once confirmed, and that deposit is confirmed in turn.
   const viaAddress = p.via === 'address';
@@ -92,19 +98,19 @@ export function DepositProgress({ depositId, dealId, network, sentAt, onCredited
 
   const steps: Array<{ key: string; state: StepState; label: string; detail?: React.ReactNode }> = [];
   steps.push({
-    key: 'sent', state: p.paid || sentAt ? 'done' : 'active',
+    key: 'sent', state: arrived || sentAt ? 'done' : 'active',
     label: t('depositProgress.sent'),
-    detail: !p.paid && !sentAt ? t('depositProgress.waitingForPayment') : undefined,
+    detail: !arrived && !sentAt ? t('depositProgress.waitingForPayment') : undefined,
   });
   steps.push({
-    key: 'onchain', state: p.paid ? 'done' : sentAt ? 'active' : 'waiting',
-    label: viaAddress ? t('depositProgress.receivedAtAddress') : t(`depositProgress.onChain.${railKey(network)}`, { chain: railLabel(network) }),
+    key: 'onchain', state: arrived ? 'done' : sentAt ? 'active' : 'waiting',
+    label: viaAddress ? t('depositProgress.receivedAtAddress') : bitcoin ? t('btc.progress.confirmed', { chain: railLabel(network) }) : t(`depositProgress.onChain.${railKey(network)}`, { chain: railLabel(network) }),
     detail: p.paid ? (
       <>
         {p.paid.block ? t('depositProgress.inBlock', { block: p.paid.block.toLocaleString() }) : t('depositProgress.final')}
         {' · '}<a className="text-gold hover:text-gold-soft" target="_blank" rel="noreferrer" href={txUrl(network, p.paid.tx) ?? undefined}>{t('dealDetail.tx')}</a>
       </>
-    ) : sentAt ? t('depositProgress.waitingForBlock', { seconds: p.blockSeconds }) : undefined,
+    ) : bitcoin ? (arrived ? undefined : t('btc.progress.waiting')) : sentAt ? t('depositProgress.waitingForBlock', { seconds: p.blockSeconds }) : undefined,
   });
   if (!stellar && conf) {
     steps.push({
@@ -134,7 +140,7 @@ export function DepositProgress({ depositId, dealId, network, sentAt, onCredited
   }
   steps.push({
     key: 'minted', state: p.minted ? 'done' : readyToMint ? 'active' : 'waiting',
-    label: t(dealId ? 'depositProgress.mintedDeal' : 'depositProgress.minted'),
+    label: t(bitcoin ? 'btc.progress.counted' : dealId ? 'depositProgress.mintedDeal' : 'depositProgress.minted'),
     detail: readyToMint && !p.minted ? t('depositProgress.waitingForWatcher', { seconds: p.passSeconds }) : undefined,
   });
   // On a deal there is no account to credit: minted to the deal address is the end.

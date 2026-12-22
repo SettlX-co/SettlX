@@ -5,6 +5,7 @@ import { RefreshCw, ShieldCheck, AlertTriangle } from 'lucide-react';
 import { PageHeader } from './components/PageHeader';
 import { StatusPill } from './components/StatusPill';
 import { usePolling } from './usePolling';
+import { fmtBtc } from './btc';
 
 type Row = {
   milestoneId: string; dealId: string; seq: number; title: string;
@@ -78,7 +79,7 @@ export function Disputes({ onOpen }: { onOpen: (id: string) => void }) {
                     </div>
                   </div>
                   <div className="text-right shrink-0">
-                    <div className="text-lg font-bold text-cream">{r.trancheAmount ?? r.totalAmount} <span className="text-sm font-normal text-cream-dim">{r.fundingCurrency}</span></div>
+                    <div className="text-lg font-bold text-cream">{r.fundingCurrency === 'BTC' ? fmtBtc(r.trancheAmount ?? r.totalAmount) : r.trancheAmount ?? r.totalAmount} <span className="text-sm font-normal text-cream-dim">{r.fundingCurrency}</span></div>
                     {stale && <div className="text-red-500 text-xs mt-1">{ageLabel(r.disputedAt, t)}</div>}
                   </div>
                 </button>

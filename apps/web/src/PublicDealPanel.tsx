@@ -6,13 +6,18 @@ import { api } from './api';
 import type { Deal, DealFunding, DealPayouts, PublicPayout, RailNetwork } from './api';
 import { DepositProgress } from './DepositProgress';
 import { PayDepositModal } from './PayDepositModal';
-import { isEvmNetwork, railLabel, txUrl } from './rail-names';
+import { railKind, railLabel, txUrl } from './rail-names';
 import { securexRefusal, withDealKey } from './securex-sign';
 import { Spinner } from './components/Loading';
 import { StatusPill } from './components/StatusPill';
 import type { PillTone } from './components/StatusPill';
 import { fmtMoney } from './format';
 import { modeRefusal } from './mode-refusal';
+import { fmtBtc, isPositive } from './btc';
+import { isBtcDeal } from './btc-deal';
+import { BtcPayCard } from './BtcPayCard';
+import { BtcPayouts } from './BtcPayouts';
+import { TestNetworkNotice } from './components/TestNetworkNotice';
 
 const m = (v: string) => fmtMoney(v, 6);
 const SENT_KEY = 'settlx.deal.depositSentAt';
@@ -31,6 +36,9 @@ const STATUS_TONE: Record<PublicPayout['status'], PillTone> = { REQUESTED: 'neut
  * refund to the buyer's wallet is listed here with its status and its
  * transaction, less the 0.2% transfer fee. A payout that waits for a wallet
  * that cannot receive says so to the person whose wallet it is.
+ *
+ * A deal in BTC goes the same way on Bitcoin, in BTC: its payment has its own
+ * card (BtcPayCard), its payouts their own list (BtcPayouts).
  */
 export function PublicDealPanel({ deal, me, finalise, busy: actionBusy, onApprove }: {
   deal: Deal; me: 'BUYER' | 'SELLER';
@@ -46,7 +54,10 @@ export function PublicDealPanel({ deal, me, finalise, busy: actionBusy, onApprov
   const chainName = railLabel(chain);
   const [funding, setFunding] = useState<DealFunding | null>(null);
   const [fundingFailed, setFundingFailed] = useState(false);
+  /** The server cannot resolve the deal's currency now: its rail is off, nothing can be paid in. */
+  const [paused, setPaused] = useState(false);
   const [payouts, setPayouts] = useState<DealPayouts | null>(null);
+  const [payoutsFailed, setPayoutsFailed] = useState(false);
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
   const [sentAt, setSentAt] = useState<Record<string, number>>(() => load(SENT_KEY, {}));
@@ -61,9 +72,10 @@ export function PublicDealPanel({ deal, me, finalise, busy: actionBusy, onApprov
 
   const refresh = useCallback(async () => {
     if (iAmBuyer && beforeFunding) {
-      try { setFunding(await api.securexDeposits(deal.id)); setFundingFailed(false); } catch { setFundingFailed(true); }
+      try { setFunding(await api.securexDeposits(deal.id)); setFundingFailed(false); setPaused(false); }
+      catch (e: any) { setFundingFailed(true); setPaused(e?.body?.code === 'CURRENCY_TOKEN_MISSING'); }
     }
-    try { setPayouts(await api.dealPayouts(deal.id)); } catch { /* shown as absent */ }
+    try { setPayouts(await api.dealPayouts(deal.id)); setPayoutsFailed(false); } catch { setPayoutsFailed(true); }
   }, [deal.id, iAmBuyer, beforeFunding]);
 
   useEffect(() => {
@@ -74,8 +86,11 @@ export function PublicDealPanel({ deal, me, finalise, busy: actionBusy, onApprov
 
   const active = funding?.deposits.find((d) => d.status !== 'CREDITED');
   const rail = funding?.rails.find((r) => r.network === chain);
-  const isEth = isEvmNetwork(chain);
-  const sent = !!active && (!!sentAt[active.id] || !!seen[active.id] || Number(active.received) > 0);
+  const kind = rail?.kind ?? railKind(chain);
+  const btc = isBtcDeal(deal);
+  // Bitcoin off: the deal's token cannot be resolved, or its network is not among the rails. Nothing may be sent then.
+  const btcPaused = btc && (paused || (!!funding && funding.rails.length === 0));
+  const sent = !!active && (!!sentAt[active.id] || !!seen[active.id] || isPositive(active.received));
   const markSent = (id: string) => setSentAt((s) => { const n = { ...s, [id]: s[id] ?? Date.now() }; save(SENT_KEY, n); return n; });
 
   // Look for the payment on its chain while waiting: a transfer from an
@@ -100,7 +115,7 @@ export function PublicDealPanel({ deal, me, finalise, busy: actionBusy, onApprov
   const run = async (label: string, fn: () => Promise<unknown>) => {
     setBusy(label); setError('');
     try { await fn(); await refresh(); }
-    catch (e: any) { setError(modeRefusal(e, t, 'accept')?.text ?? securexRefusal(e) ?? e?.shortMessage ?? e?.body?.error ?? e?.message ?? String(e)); }
+    catch (e: any) { setError(modeRefusal(e, t, 'accept', chain)?.text ?? securexRefusal(e) ?? e?.shortMessage ?? e?.body?.error ?? e?.message ?? String(e)); }
     finally { setBusy(''); }
   };
 
@@ -108,9 +123,9 @@ export function PublicDealPanel({ deal, me, finalise, busy: actionBusy, onApprov
   const transferBps = payouts?.withdrawFeeBps ?? funding?.depositFeeBps ?? 20;
   const myWallet = iAmBuyer ? deal.buyerRefundWallet : deal.sellerPayoutWallet;
   const fundedOrBeyond = !beforeFunding && !['DRAFT', 'PROPOSED'].includes(deal.state);
-  const fullyDeposited = !!funding && Number(funding.shortfall) === 0;
+  const fullyDeposited = !!funding && !isPositive(funding.shortfall);
   const approved = !!finalise && finalise.approvals.some((a) => a.approver === 'BUYER');
-  const defaultReason = chain.startsWith('stellar') ? t('rails.public.reasonStellar') : t('rails.public.reasonGeneric');
+  const defaultReason = kind === 'stellar' ? t('rails.public.reasonStellar') : t('rails.public.reasonGeneric');
 
   const statusLabel = (s: PublicPayout['status']) => t(`rails.public.status.${s}`);
   const purposeLabel = (p: PublicPayout) => {
@@ -126,11 +141,14 @@ export function PublicDealPanel({ deal, me, finalise, busy: actionBusy, onApprov
       <p className="text-cream-dim text-sm">{t('rails.public.subtitle', { chain: chainName })}</p>
       <div className="hr-gold !mx-0 !my-4" />
 
+      {/* The buyer about to pay reads it on the payment card itself. */}
+      {btc && !(iAmBuyer && active && !fullyDeposited) && <div className="mb-4"><TestNetworkNotice network={chain} /></div>}
       <div className="grid gap-3 sm:grid-cols-2 text-sm">
         <div>
           <div className="label mb-1">{t('rails.public.feesLabel')}</div>
           <p>{t('rails.public.dealFee', { pct: feePct(deal.feeBps) })}</p>
           <p className="text-cream-dim text-xs">{t('rails.public.transferFee', { pct: feePct(transferBps) })}</p>
+          {btc && <p className="text-cream-dim text-xs">{t('btc.out.minerFee')}</p>}
         </div>
         {myWallet && (
           <div>
@@ -146,15 +164,23 @@ export function PublicDealPanel({ deal, me, finalise, busy: actionBusy, onApprov
         <p className="mt-5 text-sm text-cream-dim">{t('rails.public.sellerWaiting', { chain: chainName })}</p>
       )}
 
-      {iAmBuyer && beforeFunding && !funding && fundingFailed && (
+      {btc && iAmBuyer && beforeFunding && !funding && !fundingFailed && (
+        <p className="mt-5 text-sm text-cream-dim inline-flex items-center gap-2"><Spinner size={13} />{t('btc.fund.loading')}</p>
+      )}
+      {iAmBuyer && beforeFunding && btcPaused && !fullyDeposited && (
+        <p className="mt-5 rounded-xl border border-amber-600/60 dark:border-amber-400/50 bg-amber-500/10 p-3 text-sm text-cream">{t('btc.fund.paused')}</p>
+      )}
+      {iAmBuyer && beforeFunding && !funding && fundingFailed && !btcPaused && (
         <p className="mt-5 text-sm text-red-600 dark:text-red-400">{t('rails.public.fundingUnavailable')}</p>
       )}
 
       {/* ---- the buyer funds on the deal's chain ---- */}
-      {iAmBuyer && beforeFunding && funding && (
+      {iAmBuyer && beforeFunding && funding && (!btcPaused || fullyDeposited) && (
         <div className="mt-6 space-y-4">
           <h4 className="font-medium flex items-center gap-1.5"><ArrowDownToLine size={15} className="text-gold" />{t('rails.public.fundHeading', { chain: chainName })}</h4>
-          <p className="text-sm">{t('rails.public.needs', { needed: m(funding.needed), balance: m(funding.balance), fee: feePct(deal.feeBps) })}</p>
+          <p className="text-sm">{btc
+            ? t('btc.fund.needs', { needed: fmtBtc(funding.needed), balance: fmtBtc(funding.balance), fee: feePct(deal.feeBps) })
+            : t('rails.public.needs', { needed: m(funding.needed), balance: m(funding.balance), fee: feePct(deal.feeBps) })}</p>
 
           {fullyDeposited ? (
             <div className="rounded-xl border border-gold/30 p-4 space-y-2">
@@ -175,13 +201,13 @@ export function PublicDealPanel({ deal, me, finalise, busy: actionBusy, onApprov
               {/* With a deposit open, "what to send" below says it; a missing of 0 above it would read as nothing to do. */}
               {!active && (
                 <p className="text-sm text-cream-dim">
-                  {t('rails.public.missing', { missing: m(funding.shortfall) })}
+                  {btc ? t('btc.fund.missing', { missing: fmtBtc(funding.shortfall) }) : t('rails.public.missing', { missing: m(funding.shortfall) })}
                 </p>
               )}
 
               {!active && (
                 <div className="space-y-2">
-                  <p className="text-cream-dim text-xs">{t('rails.public.openHint', { pct: feePct(funding.depositFeeBps) })}</p>
+                  <p className="text-cream-dim text-xs">{t(btc ? 'btc.fund.openHint' : 'rails.public.openHint', { pct: feePct(funding.depositFeeBps) })}</p>
                   <button disabled={!!busy || funding.rails.length === 0} className="btn-gold text-sm"
                     onClick={() => run('open', () => withDealKey(deal.id, () => api.openSecurexDeposit(deal.id, chain as RailNetwork)))}>
                     {busy === 'open' ? <Spinner size={13} /> : t('rails.public.open')}
@@ -190,7 +216,27 @@ export function PublicDealPanel({ deal, me, finalise, busy: actionBusy, onApprov
                 </div>
               )}
 
-              {active && (
+              {active && btc && (
+                <div className="space-y-3">
+                  {(!sent || active.status === 'PARTLY_CREDITED') && (
+                    <BtcPayCard deposit={active} feePct={feePct(funding.depositFeeBps)}
+                      onSent={active.status === 'PARTLY_CREDITED' ? undefined : () => markSent(active.id)} />
+                  )}
+                  {/* Once a part is counted the steps would all read as done: the card says what is missing instead. */}
+                  {sent && active.status !== 'PARTLY_CREDITED' && (
+                    <div className="space-y-2">
+                      <DepositProgress key={active.id} dealId={deal.id} depositId={active.id} network={active.network} sentAt={sentAt[active.id]}
+                        onCredited={() => { void refresh(); }} />
+                      <button className="text-xs text-gold hover:text-gold-soft" onClick={() => setShowDetails((v) => !v)}>
+                        {showDetails ? t('bringIn.hideDetails') : t('bringIn.showDetails')}
+                      </button>
+                      {showDetails && <BtcPayCard deposit={active} feePct={feePct(funding.depositFeeBps)} />}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {active && !btc && (
                 <div className="space-y-3">
                   <p className="text-cream">{t('bringIn.sendWhat', { amount: m(active.amount), chain: chainName })}</p>
                   <p className="text-cream-dim text-xs">{t('account.feeNote', { fee: m(active.fee), net: m(active.net), asset: 'USDC' })}</p>
@@ -198,7 +244,7 @@ export function PublicDealPanel({ deal, me, finalise, busy: actionBusy, onApprov
                     <p className="text-sm">{t('rails.public.partly', { received: m(active.received), amount: m(active.amount) })}</p>
                   )}
 
-                  {(!sent || active.status === 'PARTLY_CREDITED') && (isEth ? (
+                  {(!sent || active.status === 'PARTLY_CREDITED') && (kind === 'evm' ? (
                     <>
                       <div className="grid gap-3 sm:grid-cols-2">
                         <button className="rounded-xl border border-ink-600 hover:border-gold/50 p-4 text-left space-y-1 transition-colors"
@@ -275,7 +321,7 @@ export function PublicDealPanel({ deal, me, finalise, busy: actionBusy, onApprov
                       {showDetails && (
                         <div className="text-xs text-cream-dim space-y-1 break-all">
                           <p>{t('bringIn.sendWhat', { amount: m(active.amount), chain: chainName })}</p>
-                          {active.network === 'stellar-testnet' ? <p className="font-mono">{active.address}</p> : (
+                          {kind === 'stellar' ? <p className="font-mono">{active.address}</p> : (
                             <>
                               {active.receiveAddress && <p>{t('bringIn.receiveAddress')} <span className="font-mono">{active.receiveAddress}</span></p>}
                               <p>{t('rails.reference')} <span className="font-mono">{active.address}</span></p>
@@ -297,7 +343,15 @@ export function PublicDealPanel({ deal, me, finalise, busy: actionBusy, onApprov
       )}
 
       {/* ---- what the deal has paid out and refunded ---- */}
-      {fundedOrBeyond && payouts && (
+      {btc && fundedOrBeyond && (
+        <div className="mt-6 space-y-3">
+          <h4 className="font-medium flex items-center gap-1.5"><ArrowUpFromLine size={15} className="text-gold" />{t('rails.public.payoutsHeading')}</h4>
+          {payouts ? <BtcPayouts payouts={payouts} me={me} purposeLabel={purposeLabel} />
+            : payoutsFailed ? <p className="text-sm text-red-600 dark:text-red-400">{t('btc.out.unreadable')}</p>
+            : <p className="text-sm text-cream-dim inline-flex items-center gap-2"><Spinner size={13} />{t('btc.out.loading')}</p>}
+        </div>
+      )}
+      {!btc && fundedOrBeyond && payouts && (
         <div className="mt-6 space-y-3">
           <h4 className="font-medium flex items-center gap-1.5"><ArrowUpFromLine size={15} className="text-gold" />{t('rails.public.payoutsHeading')}</h4>
 

@@ -1,5 +1,6 @@
 import { useTranslation } from 'react-i18next';
-import { isEvmNetwork } from '../rail-names';
+import { isBitcoinNetwork, isEvmNetwork, railLabel } from '../rail-names';
+import { btcAddressProblem, btcAddressStarts } from '../btc-address';
 import type { BankAccount, Rail, Rails } from '../api';
 import { SelectModal } from './SelectModal';
 
@@ -16,14 +17,22 @@ export function railsOf(rails: Rails | null | undefined): Rail[] {
 
 /**
  * The shape of an address on a chain: a 0x address on Ethereum, a G... key on
- * Stellar. Only the shape, to catch a typo before the round trip: the server
+ * Stellar, an address of that very network on Bitcoin. Only the shape, to catch a typo before the round trip: the server
  * checks it for real (a Stellar key's checksum included).
  */
 export function walletFormatOk(chain: string, address: string): boolean {
   const a = address.trim();
   if (isEvmNetwork(chain) || chain.startsWith('ethereum-') || chain.startsWith('bnb-')) return /^0x[0-9a-fA-F]{40}$/.test(a);
+  if (isBitcoinNetwork(chain)) return btcAddressProblem(chain, a) === null;
   if (chain.startsWith('stellar-')) return /^G[A-Z2-7]{55}$/.test(a);
   return false;
+}
+
+/** What to say of a wallet typed for `chain` that does not have its shape, or null: nothing typed yet, or nothing to say. */
+export function walletProblem(chain: string, address: string, t: (key: string, opts?: Record<string, unknown>) => string): string | null {
+  if (!address.trim() || walletFormatOk(chain, address)) return null;
+  if (!isBitcoinNetwork(chain)) return t('deals.walletInvalidFor', { chain: railLabel(chain) });
+  return t(`btc.address.${btcAddressProblem(chain, address)}`, { chain: railLabel(chain), starts: btcAddressStarts(chain).join(', ') });
 }
 
 /** "Label, bank, ending 1234": enough to tell two accounts in one currency apart. */

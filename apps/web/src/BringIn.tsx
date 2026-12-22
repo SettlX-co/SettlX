@@ -8,7 +8,7 @@ import { DepositProgress } from './DepositProgress';
 import { PayDepositModal } from './PayDepositModal';
 import { Spinner } from './components/Loading';
 import { fmtMoney } from './format';
-import { isEvmNetwork, railLabel } from './rail-names';
+import { railKind, railLabel } from './rail-names';
 
 /**
  * Bringing money into the SecureX account, one screen at a time:
@@ -119,7 +119,7 @@ export function BringIn({ acct, refresh }: { acct: SecurexAccount; refresh: () =
         {showDetails && (
           <div className="text-xs text-cream-dim space-y-1 break-all">
             <p>{t('bringIn.sendWhat', { amount: m(active.amount), chain: railLabel(active.network) })}</p>
-            {active.network === 'stellar-testnet' ? <p className="font-mono">{active.address}</p> : (
+            {(rail?.kind ?? railKind(active.network)) === 'stellar' ? <p className="font-mono">{active.address}</p> : (
               <>
                 {active.receiveAddress && <p>{t('bringIn.receiveAddress')} <span className="font-mono">{active.receiveAddress}</span></p>}
                 <p>{t('rails.reference')} <span className="font-mono">{active.address}</span></p>
@@ -133,7 +133,7 @@ export function BringIn({ acct, refresh }: { acct: SecurexAccount; refresh: () =
 
   // ---- 2. how to pay ----------------------------------------------------------
   if (active) {
-    const isEth = isEvmNetwork(active.network);
+    const isEth = (rail?.kind ?? railKind(active.network)) === 'evm';
     return (
       <div className="space-y-4">
         {stepper(1)}

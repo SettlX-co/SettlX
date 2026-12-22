@@ -49,27 +49,14 @@ const MESSAGE_IS_ENOUGH: Record<string, string> = {
   RETURN_REFUSED:
     'A 409 when an operator returns a stuck Bitcoin payout to an account: there is no BTC ledger, nothing was read, '
     + 'minted or credited, and the sentence says to retry it instead (the retry button on the same row).',
-  CURRENCY_NOT_SUPPORTED:
-    'A 409 when BTC is asked for where it does not apply: a secure deal, a wire, a deployment with no Bitcoin rail, a loan, '
-    + 'a back-to-back purchase, an inspection, a guaranty-fund top-up. The app does not offer BTC yet, and the sentence names what is not possible and why.',
-  CURRENCY_CHAIN_MISMATCH:
-    'A 409 when a deal is created in BTC on a USD chain, or in USD on Bitcoin. The app offers only the chains the engine '
-    + 'lists for USD, so only a client of the API sends one; the sentence says which chain the currency does not go with.',
-  CURRENCY_TOKEN_MISSING:
-    'A 409 on any step of a deal whose mirror token cannot be resolved here (its rail is off, or its currency has no '
-    + 'token). Nothing was done; the sentence says which currency, and only SettlX can put the rail back.',
-  BTC_AMOUNT_TOO_SMALL:
-    'A 409 when a BTC deal is created, accepted or part-funded with an amount it could owe someone under what Bitcoin can carry to them now. The '
-    + 'sentence gives the amount, the least it must be and what makes it up; the remedy is another amount.',
-  DEAL_CLOSED:
-    'A 409 when a deposit is opened on a deal that is over. The app shows no deposit form then, so only a page left open '
-    + 'or a client of the API sends one; nothing was opened, and the sentence says the deal is over.',
   VAULT_SHARE_NOT_PQ:
     'A 400 when a vault arrives with a recovery share not sealed with ML-KEM-768. The current app always seals, '
     + 'so only a stale cached bundle sends one; the sentence says to reload, which is the whole remedy.',
   VAULT_ACCOUNT_ADDRESS_MISSING:
     'A 400 when a vault arrives without its account address. The current app always sends it, so only a stale '
     + 'cached bundle does not; the sentence says to reload, which is the whole remedy.',
+  // The refusals of a deal in BTC (CURRENCY_*, BTC_AMOUNT_TOO_SMALL) and DEAL_CLOSED are handled: apps/web/src/mode-refusal.ts
+  // and btc-refusal.ts word each one in the reader's language, with the figures BTC_AMOUNT_TOO_SMALL carries.
   // The six invite-by-email codes (COUNTERPARTY_NOT_INVITABLE, INVITE_*, ONLY_TRADERS_INVITE_BUYERS) are handled:
   // apps/web/src/invite-refusal.ts words each one in the reader's language.
 };

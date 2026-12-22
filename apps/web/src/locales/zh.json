@@ -2475,5 +2475,104 @@
     "invalidPct": "{{min}} 到 {{max}} 之间的百分比，最多两位小数。",
     "invalidTerm": "{{min}} 到 {{max}} 之间的整数天数。",
     "saved": "设置已保存。"
+  },
+  "btc": {
+    "testNetwork": "测试网络",
+    "testTitle": "{{chain}} 是测试网络",
+    "testBody": "请只使用测试比特币：它没有任何价值，真实的比特币不能在这里使用。",
+    "sats": "{{sats}} 聪",
+    "create": {
+      "option": "BTC（比特币）",
+      "amountHint": "以 BTC 计，最多 6 位小数，例如 0.05。",
+      "amountInvalid": "请输入大于零的 BTC 金额，例如 0.05。",
+      "amountDecimals": "BTC 交易最多支持 6 位小数。",
+      "both": "BTC 交易以 BTC 出资、以 BTC 付款，且只在比特币网络上进行。不做任何兑换。",
+      "sellerNoCrypto": "您或该卖方不使用加密货币结算，因此这笔交易不能用 BTC。请选择其他币种或其他卖方。",
+      "unavailable": "目前无法创建 BTC 交易。请选择其他币种。",
+      "minerFee": "比特币网络还会对每笔付款和退款收取矿工费。费用从发送金额中扣除，每天都会变化。",
+      "noInspections": "BTC 交易不支持通过 SettlX 订购检验。",
+      "refundWalletHint": "退款以及剩余的保证金会以 BTC 发送到此地址。请仔细核对：交易创建后无法更改。"
+    },
+    "address": {
+      "SHAPE": "这不是完整的比特币地址。请从您的钱包重新复制。",
+      "NETWORK": "此地址属于另一个比特币网络。在 {{chain}} 上，请提供以 {{starts}} 开头的地址。"
+    },
+    "accept": {
+      "hint": "请提供您用于收款的 {{chain}} 地址。您将以 BTC 收款，每笔付款会扣除 {{transfer}}% 的转账费和当时的比特币矿工费。"
+    },
+    "fund": {
+      "needs": "这笔交易需要 {{needed}} BTC：价款加 10% 的保证金，保证金同时支付 {{fee}}% 的交易费（剩余部分最后退还给您）。目前已到账 {{balance}} BTC。",
+      "missing": "扣除转账费后仍差 {{missing}} BTC。",
+      "openHint": "您会得到一个只用于这笔交易的比特币地址。需要发送的金额比缺口略多：{{pct}}% 的转账费将从中扣除。",
+      "loading": "正在读取这笔交易所需的金额…",
+      "paused": "SettlX 目前暂停了比特币付款，这笔交易暂时无法出资。请不要向您之前保存的地址发送任何款项。本页面会自动重新检查。",
+      "partly": "已到账 {{received}} BTC，共需 {{amount}} BTC。请把差额发送到同一地址。"
+    },
+    "pay": {
+      "title": "请准确发送此金额",
+      "titleRest": "请发送剩余差额",
+      "address": "比特币地址",
+      "network": "网络",
+      "copyAmount": "复制金额",
+      "copyAddress": "复制地址",
+      "copyNetwork": "复制网络名称",
+      "copied": "已复制",
+      "copyFailed": "请选中后复制",
+      "feeIncluded": "此金额已包含 {{pct}}% 的转账费（{{fee}} BTC）：其中 {{net}} BTC 计入交易。",
+      "walletFee": "您的钱包会另外收取矿工费。如从交易所发送，请确认全额到账：有些交易所会从金额中扣除手续费。",
+      "onlyNetwork": "请只在 {{chain}} 上发送比特币。发送到此地址的其他任何资产都无法入账。",
+      "time": "比特币大约每 10 分钟产生一个区块，我们会等待若干个区块后才计入这笔付款。请预留一小时或更长时间。",
+      "openWallet": "在比特币钱包中打开",
+      "scan": "用比特币钱包扫描：地址和金额会自动填入。",
+      "scanAddress": "用比特币钱包扫描可填入地址，然后请手动输入金额。"
+    },
+    "progress": {
+      "confirmed": "已在 {{chain}} 上确认",
+      "waiting": "比特币网络确认后，我们才会显示这笔付款。大约每 10 分钟产生一个区块，我们会等待若干个：请预留一小时或更长时间。您可以关闭本页面，稍后再来查看。",
+      "counted": "已计入您的交易"
+    },
+    "out": {
+      "minerFee": "比特币矿工费：按当天价格，从每笔付款和退款中扣除。",
+      "status": {
+        "REQUESTED": "排队中",
+        "BURNED": "发送中",
+        "PAID": "已发送",
+        "HELD": "已暂扣"
+      },
+      "sent": "已发送 {{net}} BTC",
+      "toSend": "待发送 {{net}} BTC",
+      "parts": "{{gross}} BTC，扣除转账费 {{transfer}} BTC 和矿工费 {{miner}} BTC",
+      "partsOne": "{{gross}} BTC，扣除费用 {{fee}} BTC",
+      "finality": "“已发送”表示付款已提交到比特币网络。确认后即为最终结果，通常在一小时内：打开交易链接可跟踪进度。",
+      "loading": "正在读取付款…",
+      "unreadable": "无法读取付款信息。本页面几秒后会重试。"
+    },
+    "held": {
+      "mine": "为您暂扣 {{amount}} BTC",
+      "SELLER": "为卖方暂扣 {{amount}} BTC",
+      "BUYER": "为买方暂扣 {{amount}} BTC",
+      "MINER_FEE": "金额太小，今天无法发送：比特币矿工费会占去过大的部分。问题不在钱包。我们每隔几分钟重试一次，费用足够低时就会发出。",
+      "NO_FEE_QUOTE": "目前无法读取比特币矿工费。问题不在钱包。我们每隔几分钟重试一次，得知费用后就会发出。"
+    },
+    "wallet": {
+      "mineBody": "为您释放的 {{amount}} BTC 无法发送：您在这笔交易中提供的地址无法收款。款项仍属于您。请联系 SettlX。",
+      "otherBody": "已释放的 {{amount}} BTC 无法发送：对方在这笔交易中提供的地址无法收款。款项仍属于对方。"
+    },
+    "refusal": {
+      "CURRENCY_NOT_SUPPORTED": "这里不能使用 BTC。只有以加密货币支付的公开交易才能用 BTC，且不支持检验、补充保证金、贷款或背对背采购。",
+      "CURRENCY_CHAIN_MISMATCH": "该币种与该网络不匹配：BTC 在比特币网络上支付，其他币种在各自的网络上支付。请重新选择。",
+      "CURRENCY_TOKEN_MISSING": "SettlX 目前无法处理这笔交易的币种。未执行任何操作。请稍后重试，如持续出现请联系 SettlX。",
+      "DEAL_CLOSED": "这笔交易已结束：不能再向其付款。请不要发送任何款项。",
+      "WALLET_CANNOT_RECEIVE": "SettlX 无法向此地址付款。请提供您自己比特币钱包的收款地址，切勿使用 SettlX 为存款显示给您的地址。",
+      "RAIL_UNAVAILABLE": "目前无法连接比特币网络，因此无法完成检查。未执行任何操作：请几分钟后重试。",
+      "tooSmall": {
+        "FUND": "这个价格对比特币来说太小。交易结束时会有 {{left}} BTC 的保证金退还给您，而目前向此钱包付款至少需要 {{least}} BTC（其中矿工费 {{miner}} BTC）。请将价格设为 {{price}} BTC 或更高。",
+        "PRICE": "价格 {{amount}} BTC 对比特币来说太小：目前向此钱包付款至少需要 {{least}} BTC（其中矿工费 {{miner}} BTC）。请设置更高的价格。",
+        "TRANCHE": "这笔交易中最小的一笔付款为 {{amount}} BTC，对比特币来说太小：目前向此钱包付款至少需要 {{least}} BTC（其中矿工费 {{miner}} BTC）。需要更高的价格，或更少的里程碑。",
+        "REFUND": "这笔交易中最小的一笔退款为 {{amount}} BTC，对比特币来说太小：目前向买方钱包付款至少需要 {{least}} BTC（其中矿工费 {{miner}} BTC）。需要更高的价格，或更少的里程碑。",
+        "DEPOSIT": "加上这笔存款，交易中将有 {{amount}} BTC，金额太小而无法退款：目前向您的钱包付款至少需要 {{least}} BTC（其中矿工费 {{miner}} BTC）。请一次发送更多。",
+        "OTHER": "这笔交易中有一项金额太小，比特币目前无法承载：请选择更大的金额。（{{detail}}）"
+      }
+    }
   }
 }
