@@ -914,8 +914,9 @@ code is `services/deal-engine/src/rails/bitcoin/`, `rails/rail.ts` and
 nowhere: the rail interface, chain access and derivation, deposits and sweeps,
 withdrawals and the payment record, the adapter with the reserve report, the rails map
 and the operator routes, and a run of the stores against a real Postgres. Not built:
-the web app, the regtest end-to-end and a devnet run, the Phase B vaults, and BTC as a
-deal and account currency. **Phase A is a treasury hot wallet held by the engine, for
+the web app, a devnet run, the Phase B vaults, and BTC as an account currency. The rail
+has since been run whole on regtest, public BTC deals included
+(`services/deal-engine/e2e/README.md`). **Phase A is a treasury hot wallet held by the engine, for
 test networks only; the engine refuses `RAILS_BITCOIN_NETWORK=bitcoin`.** What stands
 between this and mainnet is `docs/Mainnet-Readiness.md`, section H.
 
@@ -1085,6 +1086,11 @@ returned to the ledger while its payment can still confirm, a double pay.
 `ABANDONED_CONFLICTED` needs the chain's proof: every version unknown to every backend
 and an input spent N deep, in a block on the best chain, by another transaction.
 
+- *The treasury needs a float.* A payout waits, burned, until treasury outputs N deep cover
+  its gross and one dust output. Nothing refills this rail, and the 0.2% kept of a small
+  deposit does not cover its sweep and that change: a payout the treasury cannot pay
+  whatever confirms is raised at error level (`raiseTreasuryShort`) until someone sends it
+  bitcoin.
 - *A Bitcoin payout is never returned to the ledger.* There is no BTC ledger, and the
   return would re-mint in the USD mirror, so a STUCK Bitcoin payout is retried (an
   operator can first abandon its payment) and `returnStuckPayout` refuses it.
@@ -1166,7 +1172,7 @@ as a fiat currency.
   (`docs/superpowers/plans/2026-11-27-bitcoin-rail-btc-currency-followup.md`).
 - A node of our own, a cross-check of backends, price conversion and hedging, Lightning,
   Liquid, a Bitcoin escrow, `testnet4` and `signet`.
-- The web app, the regtest end-to-end and the devnet run.
+- The web app and the devnet run.
 
 ## Compliance and confidentiality
 
