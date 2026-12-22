@@ -41,6 +41,7 @@ export function BridgeMap() {
     void api.stuckPayouts().then(setStuck).catch(() => {});
     void api.unconfirmedBitcoinPayouts().then(setUnconfirmed).catch(() => {});
   };
+  const gaveUp = (text: string) => { setNote(text); loadPayouts(); };
   useEffect(() => {
     const load = () => {
       loadPayouts();
@@ -56,13 +57,27 @@ export function BridgeMap() {
   // waiting for the party's wallet to be able to receive: retried by
   // themselves, never retried or returned by hand, and no fault of ours.
   const stuckRows = stuck.filter((w) => w.status !== 'HELD');
-  const heldRows = stuck.filter((w) => w.status === 'HELD');
+  // A Bitcoin payout is held for its payment, not its wallet: it has a list and a hint of its own.
+  const heldRows = stuck.filter((w) => w.status === 'HELD' && w.currency !== 'BTC');
+  const heldBtc = stuck.filter((w) => w.status === 'HELD' && w.currency === 'BTC');
   /** A payout in its own currency: a Bitcoin one is in BTC. */
   const amountOf = (w: StuckPayout) => `${fmtAmount(w.amount, w.currency)} ${w.currency ?? 'USDC'}`;
   // Only SettlX's operators may give a Bitcoin transaction up.
   const canAct = session?.institution === 'SETTLX';
   const btcPayment = (w: StuckPayout) => w.currency === 'BTC' && w.redemptionRef
-    && <BtcPaymentLine network={w.network} redemptionRef={w.redemptionRef} payment={w.payment ?? null} canAct={canAct} onDone={loadPayouts} />;
+    && <BtcPaymentLine network={w.network} redemptionRef={w.redemptionRef} payment={w.payment ?? null} canAct={canAct} onDone={gaveUp} />;
+  const heldRow = (w: StuckPayout) => (
+    <div key={w.id} className="rounded-xl border border-ink-600 p-3 text-sm space-y-1">
+      <p>
+        {amountOf(w)} · {railLabel(w.network)} → <span className="font-mono text-xs">{w.destination}</span>
+        {w.deal && <span className="text-cream-dim"> · {w.deal.reference ?? w.deal.id.slice(0, 8)}</span>}
+        <span className="text-cream-dim"> · {w.purpose === 'PUBLIC_REFUND' ? t('bridgeMap.heldRefund') : t('bridgeMap.heldPayout')}
+          {w.milestoneSeq != null ? ` #${w.milestoneSeq}` : ''} · {new Date(w.updatedAt).toLocaleString()}</span>
+      </p>
+      {w.error && <p className="text-cream-dim text-xs break-all">{w.error}</p>}
+      {btcPayment(w)}
+    </div>
+  );
   const check = (ok: boolean, label: string, detail?: string) => (
     <p className={`flex items-center gap-2 text-sm ${ok ? 'text-emerald-700 dark:text-emerald-300' : 'text-red-600 dark:text-red-400'}`}>
       {ok ? <CheckCircle2 size={15} /> : <AlertTriangle size={15} />}{label}{detail && <span className="text-cream-dim"> · {detail}</span>}
@@ -86,6 +101,9 @@ export function BridgeMap() {
           <p className="flex items-center gap-2 text-sm text-cream-dim">
             <AlertTriangle size={15} />{t('bridgeMap.heldPublic', { count: heldRows.length })}
           </p>
+        )}
+        {heldBtc.length > 0 && (
+          <p className="flex items-center gap-2 text-sm text-cream-dim"><AlertTriangle size={15} />{t('btc.ops.heldCount', { count: heldBtc.length })}</p>
         )}
         {check(map.checks.hotWalletEqualsAccounts, t('bridgeMap.accountsMatch'),
           map.checks.hotWalletEqualsAccounts ? undefined : t('bridgeMap.difference', { diff: map.checks.hotWalletMinusAccounts }))}
@@ -115,7 +133,7 @@ export function BridgeMap() {
             {row(t('bridgeMap.minted'), c.mintedOnSecurex, true)}
             <div className="mt-2">{check(c.covered, c.covered ? t('bridgeMap.covered') : t('bridgeMap.notCovered'))}</div>
             </>)}
-            {!!c.sweeps?.length && <BtcSweeps network={c.network} sweeps={c.sweeps} canAct={canAct} onDone={loadPayouts} />}
+            {!!c.sweeps?.length && <BtcSweeps network={c.network} sweeps={c.sweeps} canAct={canAct} onDone={gaveUp} />}
           </div>
         ))}
         <div className="rounded-xl border border-gold/40 p-4">
@@ -164,21 +182,17 @@ export function BridgeMap() {
         <div className="space-y-2">
           <h3 className="text-cream font-medium">{t('bridgeMap.heldTitle')}</h3>
           <p className="text-cream-dim text-sm">{t('bridgeMap.heldHint')}</p>
-          {heldRows.map((w) => (
-            <div key={w.id} className="rounded-xl border border-ink-600 p-3 text-sm space-y-1">
-              <p>
-                {amountOf(w)} · {railLabel(w.network)} → <span className="font-mono text-xs">{w.destination}</span>
-                {w.deal && <span className="text-cream-dim"> · {w.deal.reference ?? w.deal.id.slice(0, 8)}</span>}
-                <span className="text-cream-dim"> · {w.purpose === 'PUBLIC_REFUND' ? t('bridgeMap.heldRefund') : t('bridgeMap.heldPayout')}
-                  {w.milestoneSeq != null ? ` #${w.milestoneSeq}` : ''} · {new Date(w.updatedAt).toLocaleString()}</span>
-              </p>
-              {w.error && <p className="text-cream-dim text-xs break-all">{w.error}</p>}
-              {btcPayment(w)}
-            </div>
-          ))}
+          {heldRows.map(heldRow)}
         </div>
       )}
-      <BtcUnconfirmed rows={unconfirmed} canAct={canAct} onDone={loadPayouts} />
+      {heldBtc.length > 0 && (
+        <div className="space-y-2">
+          <h3 className="text-cream font-medium">{t('btc.ops.heldTitle')}</h3>
+          <p className="text-cream-dim text-sm">{t('btc.ops.heldHint')}</p>
+          {heldBtc.map(heldRow)}
+        </div>
+      )}
+      <BtcUnconfirmed rows={unconfirmed} canAct={canAct} onDone={gaveUp} />
       {note && <p className="text-sm">{note}</p>}
     </section>
   );

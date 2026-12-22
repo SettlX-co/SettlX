@@ -89,4 +89,10 @@ describe('the other refusals of a BTC deal', () => {
     expect(modeRefusal(e, en, 'create', 'ethereum-sepolia')).toBeNull();
     expect(modeRefusal(e, en, 'create')).toBeNull();
   });
+
+  it('says to try again only of what passes: a rail this deployment does not have (409) is left to its own sentence', () => {
+    const body = { code: 'RAIL_UNAVAILABLE', error: 'no such rail here' };
+    for (const status of [502, 503]) expect(modeRefusal({ status, body }, en, 'accept', CHAIN)!.text).toBe(en('btc.refusal.RAIL_UNAVAILABLE'));
+    expect(modeRefusal({ status: 409, body }, en, 'accept', CHAIN)).toBeNull();
+  });
 });

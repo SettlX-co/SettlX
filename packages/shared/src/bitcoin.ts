@@ -60,7 +60,8 @@ export const BITCOIN_NETWORKS = [
     genesisHash: '000000000019d6689c085ae165831e934ff763ae46a2a6c172b3f1b60a8ce26f',
   },
   {
-    network: 'bitcoin-testnet', label: 'Bitcoin Testnet', testnet: true,
+    // Testnet3, by its genesis block: testnet4 and signet are other chains with the same address prefix.
+    network: 'bitcoin-testnet', label: 'Bitcoin Testnet3', testnet: true,
     genesisHash: '000000000933ea01ad0ee984209779baaec3ced90fa3f408719526f8d77f4943',
   },
   {

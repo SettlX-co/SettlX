@@ -2631,7 +2631,10 @@
         "BROADCAST": "sent, not confirmed"
       },
       "unconfirmed": "Bitcoin payouts not confirmed yet",
-      "unconfirmedHint": "Sent, and waiting for Bitcoin: there is normally nothing to do. A button shows only on one that can never confirm."
+      "unconfirmedHint": "Sent, and waiting for Bitcoin: there is normally nothing to do. A button shows only on one that can never confirm.",
+      "heldTitle": "Held Bitcoin payouts",
+      "heldCount": "Bitcoin payouts held: {{count}}. Their payment did not go through, and is tried again by itself",
+      "heldHint": "A Bitcoin payout is held when its payment did not go through: the wallet is rarely the reason. SettlX tries it again every few minutes. There is something to do only when a button shows: its payment can never confirm, and giving it up lets the payout be paid again."
     },
     "rescue": {
       "button": "Give it up…",
@@ -2645,7 +2648,7 @@
       },
       "unsigned": {
         "title": "Give up a payment that was never signed",
-        "when": "For a stuck payout whose Bitcoin payment was prepared but never signed, so never sent.",
+        "when": "For a stuck payout whose Bitcoin payment was prepared but never signed, so never sent. A held payout is tried again by itself and is not accepted here.",
         "effect": "The coins set aside for it are freed. The payout stays stuck and is still owed: press Retry on it afterwards, or nobody is paid.",
         "done": "Done. The payout is still owed: press Retry on it now."
       },
@@ -2660,6 +2663,10 @@
         "NOT_ABANDONED": "Nothing was changed: it could not be shown to be dead. The check says: {{detail}}",
         "WRONG_WITHDRAWAL_STATUS": "Nothing was changed: this payout is not in a state this applies to. The check says: {{detail}}"
       }
+    },
+    "testOthers": "Testnet4 and Signet are other networks, though their addresses look the same: bitcoin sent there never arrives.",
+    "cancel": {
+      "refund": "All the bitcoin you already sent for it comes back to your refund wallet on {{chain}}, less the {{transfer}}% transfer fee, taken once on the way in and once on the way out, and the Bitcoin miner fee of the day. Cancelling does not stop a payment Bitcoin has not confirmed yet: it is refunded once confirmed, which can take an hour or more. A refund too small for the miner fee waits until the fee falls. Send nothing more. Your key vault may ask you to sign the refund permit first."
     }
   }
 }

@@ -21,6 +21,10 @@ describe('the names of the rails', () => {
     }
   });
 
+  it('says which Bitcoin test network it is: the others share its addresses', () => {
+    expect(names.railLabel('bitcoin-testnet')).toBe('Bitcoin Testnet3');
+  });
+
   it('leaves the other rails as they were', () => {
     for (const c of EVM_CHAINS) {
       expect(names.railKind(c.network)).toBe('evm');

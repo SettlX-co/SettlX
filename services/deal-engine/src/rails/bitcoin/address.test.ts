@@ -32,10 +32,10 @@ describe('validateBitcoinAddress', () => {
   it('refuses a mainnet address on a test network and the reverse, naming both', () => {
     expect(validateBitcoinAddress('bitcoin-testnet', MAIN.p2wpkh)).toMatch(/Bitcoin address.*not.*Bitcoin Testnet/i);
     expect(validateBitcoinAddress('bitcoin-regtest', MAIN.p2tr)).toMatch(/Bitcoin address.*not.*Bitcoin Regtest/i);
-    expect(validateBitcoinAddress('bitcoin', TEST.p2wpkh)).toMatch(/Bitcoin Testnet address.*not.*Bitcoin\b/i);
+    expect(validateBitcoinAddress('bitcoin', TEST.p2wpkh)).toMatch(/Bitcoin Testnet3 address.*not.*Bitcoin\b/i);
     expect(validateBitcoinAddress('bitcoin', REGTEST.p2wpkh)).toMatch(/Bitcoin Regtest address/i);
     // testnet and regtest do not share a bech32 prefix
-    expect(validateBitcoinAddress('bitcoin-regtest', TEST.p2wpkh)).toMatch(/Bitcoin Testnet address/i);
+    expect(validateBitcoinAddress('bitcoin-regtest', TEST.p2wpkh)).toMatch(/Bitcoin Testnet3 address/i);
     expect(validateBitcoinAddress('bitcoin-testnet', REGTEST.p2wpkh)).toMatch(/Bitcoin Regtest address/i);
   });
 

@@ -77,7 +77,7 @@ describe('bip21', () => {
     expect(bip21('bitcoin-testnet', TB, null)).toBe(`bitcoin:${TB}`);
   });
   it('refuses an address of another network, a zero amount and a negative one', () => {
-    expect(() => bip21('bitcoin-regtest', TB, 1n)).toThrow(/Testnet address/);
+    expect(() => bip21('bitcoin-regtest', TB, 1n)).toThrow(/Testnet3 address/);
     expect(() => bip21('bitcoin-testnet', TB, 0n)).toThrow(/more than zero/);
     expect(() => bip21('bitcoin-testnet', TB, -5n)).toThrow(/more than zero/);
   });

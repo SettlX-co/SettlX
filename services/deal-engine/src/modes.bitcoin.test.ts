@@ -84,7 +84,7 @@ describe('creating a deal in BTC', () => {
     expect(checkCreate({ ...btc, chain: 'bitcoin-regtest', buyerRefundWallet: REG.tr })).toEqual(refused('WALLET_INVALID_FOR_CHAIN'));
     expect(checkCreate({ ...btc, chain: undefined })).toEqual(refused('WALLET_INVALID_FOR_CHAIN'));
     const r = checkCreate({ ...btc, buyerRefundWallet: REG.tr });
-    expect(r).toEqual({ ok: false, refusal: { code: 'WALLET_INVALID_FOR_CHAIN', message: expect.stringContaining('not a Bitcoin Testnet address') } });
+    expect(r).toEqual({ ok: false, refusal: { code: 'WALLET_INVALID_FOR_CHAIN', message: expect.stringContaining('not a Bitcoin Testnet3 address') } });
   });
   it('a USD deal is refused on a Bitcoin network, whatever the caller offers', () => {
     for (const availableChains of [USD_CHAINS, [...USD_CHAINS, 'bitcoin-testnet']]) {

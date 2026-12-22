@@ -42,7 +42,7 @@ describe('the Bitcoin adapters in the rail registry', () => {
     // The other Bitcoin networks are known (a row on them still reads), not run.
     expect(() => r.railFor('bitcoin-testnet')).toThrow('this deployment has no bitcoin-testnet rail');
     expect(r.blockSecondsOf('bitcoin-testnet')).toBe(600);
-    expect(r.railDescription('bitcoin-testnet')).toMatchObject({ kind: 'bitcoin', label: 'Bitcoin Testnet' });
+    expect(r.railDescription('bitcoin-testnet')).toMatchObject({ kind: 'bitcoin', label: 'Bitcoin Testnet3' });
   });
 
   it('stays unknown to railFor, exactly like an unconfigured EVM chain, while the rail is not configured', () => {

@@ -63,7 +63,8 @@ export function modeRefusal(e: unknown, t: T, step: ModeStep, chain?: string | n
   if (typeof code !== 'string') return null;
   if (chain && railKind(chain) === 'bitcoin') {
     if (code === 'WALLET_CANNOT_RECEIVE') return { code, field: 'wallet', text: t('btc.refusal.WALLET_CANNOT_RECEIVE') };
-    if (code === 'RAIL_UNAVAILABLE') return { code, field: 'funding', text: t('btc.refusal.RAIL_UNAVAILABLE') };
+    // 502 and 503 pass; a 409 says this deployment has no such rail, and trying again would not help.
+    if (code === 'RAIL_UNAVAILABLE' && [502, 503].includes((e as { status?: number }).status ?? 0)) return { code, field: 'funding', text: t('btc.refusal.RAIL_UNAVAILABLE') };
   }
   if (!MODE_CODES.has(code)) return null;
   if (code === 'BTC_AMOUNT_TOO_SMALL') return { code, field: FIELD_OF[code], text: btcTooSmall(body, t) };

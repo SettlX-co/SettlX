@@ -1046,7 +1046,8 @@ export function DealDetail({ id, onBack, onProfile, onOpenDeal }: {
         >
           {deal.settlementChain === 'securex' && state === 'ACCEPTED' && (
             <p className="text-cream-dim text-sm">
-              {publicCrypto ? t('dealDetail.cancel.publicRefund', { chain: chainName })
+              {btc ? t('btc.cancel.refund', { chain: chainName, transfer: 0.2 })
+                : publicCrypto ? t('dealDetail.cancel.publicRefund', { chain: chainName })
                 : publicFiat ? t('dealDetail.cancel.fiatRefund') : t('dealDetail.cancel.secureRefund')}
             </p>
           )}

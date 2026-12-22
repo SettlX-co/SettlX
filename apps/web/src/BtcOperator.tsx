@@ -35,7 +35,7 @@ function TxLink({ network, txid }: { network: RailNetwork; txid: string | null }
  * server would accept it: when it applies and what it leaves to do, the same
  * again in the confirmation, then the passkey.
  */
-function GiveUp({ action, id, canAct, onDone }: { action: Rescue; id: string; canAct: boolean; onDone: () => void }) {
+function GiveUp({ action, id, canAct, onDone }: { action: Rescue; id: string; canAct: boolean; onDone: (text: string) => void }) {
   const { t } = useTranslation();
   const [asking, setAsking] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -43,7 +43,8 @@ function GiveUp({ action, id, canAct, onDone }: { action: Rescue; id: string; ca
   if (!canAct) return null;
   const giveUp = async () => {
     setBusy(true); setResult(null);
-    try { await CALL[action](id); setResult({ ok: true, text: t(`btc.rescue.${action}.done`) }); onDone(); }
+    // Said by the page as well: the row may leave this list, and what is left to do must stay on screen.
+    try { await CALL[action](id); const text = t(`btc.rescue.${action}.done`); setResult({ ok: true, text }); onDone(text); }
     catch (e) { setResult({ ok: false, text: rescueRefusal(e, t) }); }
     finally { setBusy(false); setAsking(false); }
   };
@@ -68,7 +69,7 @@ function GiveUp({ action, id, canAct, onDone }: { action: Rescue; id: string; ca
 export function BtcPaymentLine({ network, redemptionRef, payment, canAct, onDone }: {
   network: RailNetwork; redemptionRef: string; payment: BitcoinPayment | null;
   /** A SettlX operator: the server refuses anyone else. */
-  canAct: boolean; onDone: () => void;
+  canAct: boolean; onDone: (text: string) => void;
 }) {
   const { t } = useTranslation();
   const age = useAge();
@@ -86,7 +87,7 @@ export function BtcPaymentLine({ network, redemptionRef, payment, canAct, onDone
 }
 
 /** A Bitcoin rail's open sweep, on its card of the map. */
-export function BtcSweeps({ network, sweeps, canAct, onDone }: { network: RailNetwork; sweeps: BitcoinSweep[]; canAct: boolean; onDone: () => void }) {
+export function BtcSweeps({ network, sweeps, canAct, onDone }: { network: RailNetwork; sweeps: BitcoinSweep[]; canAct: boolean; onDone: (text: string) => void }) {
   const { t } = useTranslation();
   const age = useAge();
   return sweeps.map((s) => (
@@ -100,7 +101,7 @@ export function BtcSweeps({ network, sweeps, canAct, onDone }: { network: RailNe
 }
 
 /** Payouts sent and not confirmed: a dead one is in no other list, since its row says paid. */
-export function BtcUnconfirmed({ rows, canAct, onDone }: { rows: UnconfirmedPayout[]; canAct: boolean; onDone: () => void }) {
+export function BtcUnconfirmed({ rows, canAct, onDone }: { rows: UnconfirmedPayout[]; canAct: boolean; onDone: (text: string) => void }) {
   const { t } = useTranslation();
   if (!rows.length) return null;
   return (

@@ -12,6 +12,7 @@ export function TestNetworkNotice({ network }: { network: string }) {
       <div>
         <p className="font-semibold text-amber-700 dark:text-amber-300">{t('btc.testTitle', { chain: railLabel(network) })}</p>
         <p className="text-cream text-sm">{t('btc.testBody')}</p>
+        {network === 'bitcoin-testnet' && <p className="text-cream text-sm">{t('btc.testOthers')}</p>}
       </div>
     </div>
   );

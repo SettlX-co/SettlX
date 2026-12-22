@@ -109,7 +109,7 @@ function validateBase58(network: string, params: BitcoinAddressParams, s: string
         Address(other).decode(s);
         return mainnet
           ? wrongNetwork('bitcoin', network)
-          : `This is a test network address (Bitcoin Testnet or Bitcoin Regtest), not a ${label(network)} address.`;
+          : `This is a test network address (Bitcoin Testnet3 or Bitcoin Regtest), not a ${label(network)} address.`;
       } catch { /* not any network's */ }
       return 'That is not an address of any Bitcoin network (an unknown version byte).';
     }

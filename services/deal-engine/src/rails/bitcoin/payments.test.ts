@@ -125,7 +125,7 @@ describe('quoteMinerFee', () => {
 
   it('is refused above the cap and for a destination of another network', async () => {
     await expect(quote({ '3': MAX_WITHDRAWAL_FEE_RATE + 1 })).rejects.toThrow(/above the 100 sat\/vB/);
-    await expect(quote({ '3': 5 }, DEST.mainnet)).rejects.toThrow(/not a Bitcoin Testnet address|Bitcoin address/i);
+    await expect(quote({ '3': 5 }, DEST.mainnet)).rejects.toThrow(/not a Bitcoin Testnet3 address|Bitcoin address/i);
   });
 });
 

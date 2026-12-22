@@ -62,12 +62,15 @@ export function BtcPayouts({ payouts, me, purposeLabel }: {
                     : t('btc.out.partsOne', { gross: fmtBtc(p.gross), fee: fmtBtc(p.fee) })}
                 </p>
                 <p className="text-cream-dim/70 text-xs font-mono break-all">→ {p.destination}</p>
-                {p.status === 'HELD' && (
+                {p.status === 'HELD' && (p.heldReason === 'WALLET' ? (
+                  // The wallet's fault, said as such; the server's own words speak of a trustline Bitcoin does not have.
+                  <p className="text-red-600 dark:text-red-400 text-xs">{t(p.party === me ? 'btc.wallet.mineBody' : 'btc.wallet.otherBody', { amount: fmtBtc(p.net) })}</p>
+                ) : (
                   <div className="text-xs space-y-0.5">
                     <p className="text-red-600 dark:text-red-400">{t('rails.public.heldPayment')}</p>
                     {p.error && <p className="text-cream-dim/70 break-words">{p.error}</p>}
                   </div>
-                )}
+                ))}
               </li>
             );
           })}

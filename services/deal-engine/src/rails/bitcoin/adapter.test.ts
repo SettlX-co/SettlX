@@ -88,14 +88,14 @@ describe('the Bitcoin adapter: what it is', () => {
     expect(adapter).toMatchObject({ kind: 'bitcoin', network: NET, currency: 'BTC' });
     expect(adapter.mirrorToken()).toBe(MBTC);
     expect(adapter.assetCode()).toBe('BTC');
-    expect(adapter.label()).toBe('Bitcoin Testnet');
+    expect(adapter.label()).toBe('Bitcoin Testnet3');
     expect(adapter.testnet()).toBe(true);
     expect(adapter.blockSeconds()).toBe(BITCOIN_BLOCK_SECONDS);
     expect(adapter.originId()).toBe(ORIGIN);
     expect(await adapter.units()).toBe(BTC_UNITS);
     expect(await adapter.maxPerWithdrawal()).toBeNull();
     expect(adapter.describe()).toEqual({
-      network: NET, kind: 'bitcoin', label: 'Bitcoin Testnet', testnet: true, explorerTx: 'https://mempool.space/testnet/tx/{tx}', decimals: 6,
+      network: NET, kind: 'bitcoin', label: 'Bitcoin Testnet3', testnet: true, explorerTx: 'https://mempool.space/testnet/tx/{tx}', decimals: 6,
     });
     // No test payments: the devnet flag is never set, whatever the deployment.
     expect(await adapter.view(true)).toMatchObject({ asset: { code: 'BTC', token: MBTC }, devnet: false });
