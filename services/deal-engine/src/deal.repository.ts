@@ -15,6 +15,7 @@ import { assertRegisteredKey } from './signing';
 import { railsAllowed, type Mode, type Rails } from './modes';
 import { FEE_DEFAULTS, FEE_KEYS, LENDING_DEFAULTS, LENDING_KEYS, type FeeKey, type LendingKey } from './settings';
 import { publicDealFee, publicReserveRow } from './rails/reserve';
+import { BITCOIN_NETWORK_NAMES, type MirrorCurrency } from './rails/mirror-currency';
 import { finaliseUnderWay, fundingClaimRefusal, stillUnfunded } from './deal-cancel';
 import { canonicalDealAmount } from './deal-amount';
 import type { BankPartner, FiatCurrencyRow } from './fiat/banks';
@@ -197,6 +198,9 @@ const depositWatched = () => and(
   sql`${schema.depositIntents.recipient} IS NOT NULL`,
   sql`${schema.depositIntents.createdAt} > now() - ${sql.raw(`interval '${DEPOSIT_WATCH_DAYS} days'`)}`,
 );
+
+/** The Bitcoin networks as a SQL list: what a sum in USD leaves out and a sum in BTC takes, and nothing else. */
+const bitcoinNetworksSql = () => sql.join(BITCOIN_NETWORK_NAMES.map((n) => sql`${n}`), sql`, `);
 
 /** What the seller fixes when accepting a public deal, as deal columns. Only what is given is written. */
 export function acceptStampColumns(stamp: { sellerBankAccountId?: string; sellerPayoutWallet?: string }) {
@@ -2622,13 +2626,14 @@ export class DealRepository {
 
   /**
    * Carve-outs the escrow paid into the hot wallet that no supplier was paid from yet: the DUE rows (one exists only
-   * once its release is recorded). A public fiat sale's are in its currency's mirror token, not the USDC mirror's.
+   * once its release is recorded). A public fiat sale's are in its currency's mirror token, not the USDC mirror's; a
+   * BTC deal is never a sale (b2b/purchase.ts), and would be in mBTC.
    */
   async b2bSupplierDueInHotWallet(): Promise<bigint> {
     const rows = await db.execute(sql`
       SELECT coalesce(sum(p.amount::numeric), 0)::text AS due
       FROM b2b_supplier_payouts p JOIN deals d ON d.id = p.sale_deal_id
-      WHERE p.status = 'DUE' AND d.rail <> 'FIAT'`);
+      WHERE p.status = 'DUE' AND d.rail <> 'FIAT' AND d.currency IS DISTINCT FROM 'BTC'`);
     const [r] = rows as unknown as Array<{ due: string | null }>;
     return BigInt(r?.due ?? '0');
   }
@@ -4663,12 +4668,16 @@ export class DealRepository {
       .orderBy(schema.securexWithdrawals.createdAt);
   }
 
-  /** Public payouts, and back-to-back supplier payouts, collected into the hot wallet and not burned yet: there, but no account's. */
-  async publicPayoutsInHotWallet(): Promise<bigint> {
+  /**
+   * Public payouts, and back-to-back supplier payouts, collected into the hot wallet and not burned yet: there, but no
+   * account's. In one mirror only: the USD one, or (`BTC`) mBTC, whose rows are those on a Bitcoin network.
+   */
+  async publicPayoutsInHotWallet(currency: MirrorCurrency = 'USD'): Promise<bigint> {
     const rows = await db.select({ gross: schema.securexWithdrawals.gross }).from(schema.securexWithdrawals)
       .where(and(
         inArray(schema.securexWithdrawals.purpose, ['PUBLIC_PAYOUT', 'PUBLIC_REFUND', 'B2B_SUPPLIER']),
         sql`(${schema.securexWithdrawals.status} = 'REQUESTED' OR (${schema.securexWithdrawals.status} = 'HELD' AND ${schema.securexWithdrawals.burnTx} IS NULL))`,
+        (currency === 'BTC' ? inArray : notInArray)(schema.securexWithdrawals.network, BITCOIN_NETWORK_NAMES),
       ));
     return rows.reduce((t, r) => t + BigInt(r.gross), 0n);
   }
@@ -4701,8 +4710,15 @@ export class DealRepository {
    * deal key is still open: money released or returned to a deal address and
    * not collected yet (a wallet that cannot receive) is still owed there.
    * Closing the last key ends it.
+   *
+   * Only the deals of one currency: the USD ones, or (`BTC`) those in BTC on
+   * a Bitcoin network, their amounts in mBTC units. A deal whose currency and
+   * chain do not go together is in neither.
    */
-  async publicReserveRows(decimals: number): Promise<Array<{ chain: string; funded: bigint; paidOut: bigint }>> {
+  async publicReserveRows(decimals: number, currency: MirrorCurrency = 'USD'): Promise<Array<{ chain: string; funded: bigint; paidOut: bigint }>> {
+    const inCurrency = currency === 'BTC'
+      ? sql`d.currency = 'BTC' AND d.chain IN (${bitcoinNetworksSql()})`
+      : sql`d.currency IS DISTINCT FROM 'BTC' AND d.chain NOT IN (${bitcoinNetworksSql()})`;
     const terminal = sql.join(TERMINAL_DEAL_STATES.map((s) => sql`${s}`), sql`, `);
     const rows = await db.execute(sql`
       SELECT d.chain, d.total_amount, d.fee_bps, (d.context->>'escrowFunded' = 'true') AS escrow_funded,
@@ -4724,6 +4740,7 @@ export class DealRepository {
       FROM deals d
       WHERE d.privacy = 'PUBLIC' AND d.rail = 'CRYPTO' AND d.chain IS NOT NULL AND d.settlement_chain = 'securex'
         AND d.erased_at IS NULL
+        AND ${inCurrency}
         AND (d.context->>'escrowFunded' = 'true'
           OR EXISTS (SELECT 1 FROM deposit_intents i JOIN rail_deposit_credits c ON c.intent_id = i.id WHERE i.deal_id = d.id))
         AND (d.state NOT IN (${terminal})
@@ -5005,13 +5022,50 @@ export class DealRepository {
     return rows.reduce((s, r) => s + BigInt(r.gross), 0n);
   }
 
+  /**
+   * A deal's withdrawals not over yet. A Bitcoin row is PAID at its broadcast and can still be replaced, or never
+   * confirm (rails/bitcoin/payments.ts): it counts until its payment is CONFIRMED, N deep.
+   */
   async pendingWithdrawalCount(dealId: string): Promise<number> {
     const rows = await db.select({ id: schema.securexWithdrawals.id }).from(schema.securexWithdrawals)
       .where(and(
         eq(schema.securexWithdrawals.dealId, dealId),
-        sql`${schema.securexWithdrawals.status} IN ('REQUESTED', 'BURNED', 'STUCK', 'HELD')`,
+        or(
+          sql`${schema.securexWithdrawals.status} IN ('REQUESTED', 'BURNED', 'STUCK', 'HELD')`,
+          and(
+            eq(schema.securexWithdrawals.status, 'PAID'),
+            inArray(schema.securexWithdrawals.network, BITCOIN_NETWORK_NAMES),
+            sql`NOT EXISTS (SELECT 1 FROM bitcoin_payments bp WHERE bp.redemption_ref = securex_withdrawals.redemption_ref AND bp.state = 'CONFIRMED')`,
+          ),
+        ),
       ));
     return rows.length;
+  }
+
+  /**
+   * What of a BTC deal's money is still on its way (rails/public-payouts.ts keeps its addresses open meanwhile):
+   *
+   * - `payouts`: its payouts and refunds not over, one PAID at its broadcast included until its payment is CONFIRMED;
+   * - `deposits`: its Bitcoin deposits that can still mint to the buyer's address, that is one opened inside the
+   *   crediting window (with a day to spare: the window is judged at the payment's first sighting), or one with a
+   *   payment seen and not final.
+   */
+  async bitcoinMoneyMoving(dealId: string): Promise<{ payouts: number; deposits: number }> {
+    const rows = await db.execute(sql`
+      SELECT
+        (SELECT count(*)::int FROM securex_withdrawals w
+          WHERE w.deal_id = ${dealId} AND (w.status NOT IN ('PAID', 'FAILED', 'RETURNED')
+            OR (w.status = 'PAID' AND NOT EXISTS (SELECT 1 FROM bitcoin_payments bp
+              WHERE bp.redemption_ref = w.redemption_ref AND bp.state = 'CONFIRMED')))) AS payouts,
+        (SELECT count(*)::int FROM deposit_intents i
+          WHERE i.deal_id = ${dealId} AND i.network IN (${bitcoinNetworksSql()})
+            AND (i.created_at > now() - ${sql.raw(`interval '${DEPOSIT_WATCH_DAYS + 1} days'`)}
+              OR EXISTS (SELECT 1 FROM bitcoin_deposit_credits c
+                WHERE (c.intent_id = i.id OR c.deposit_id = i.id) AND c.state IN ('PENDING', 'HELD', 'MINTING')))) AS deposits`);
+    const [r] = rows as unknown as Array<{ payouts: number; deposits: number }>;
+    // No answer is no proof that nothing moves.
+    if (!r) throw new Error('could not read what of a BTC deal is still on its way');
+    return { payouts: Number(r.payouts), deposits: Number(r.deposits) };
   }
 
   /**

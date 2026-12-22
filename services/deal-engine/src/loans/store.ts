@@ -3,6 +3,7 @@ import { and, asc, desc, eq, inArray, isNull, lt, sql } from 'drizzle-orm';
 import { db, schema } from '../db/client';
 import { keys, openRow, sealRow } from '../crypto';
 import type { LedgerTx } from '../accounts/ledger';
+import { BITCOIN_NETWORK_NAMES } from '../rails/mirror-currency';
 import { fundingStarted, LoanRefused, type FundingContext } from './refusals';
 import {
   FINANCED, HOLDS_DEAL, OUTSTANDING,
@@ -486,12 +487,17 @@ export async function loanTransfersInFlight(): Promise<bigint> {
 
 // ---- deposits and public returns --------------------------------------------
 
-/** Loan deposits minted to the lender wallet and not recorded as a repayment yet. */
+/**
+ * Loan deposits minted to the lender wallet and not recorded as a repayment yet. Never a Bitcoin credit: loans are in
+ * USD, and its net is mBTC (as deal.repository.ts uncreditedAccountDeposits keeps them out of the account ledger).
+ */
 export async function unrecordedLoanDeposits(): Promise<Array<{ loanId: string; depositRef: string; net: bigint; mintTx: string | null }>> {
   const rows = await db.execute(sql`
     SELECT i.loan_id, c.deposit_ref, c.net, c.mint_tx
     FROM rail_deposit_credits c JOIN deposit_intents i ON i.id = c.intent_id
     WHERE i.loan_id IS NOT NULL
+      AND (i.network IS NULL OR i.network NOT IN (${sql.join(BITCOIN_NETWORK_NAMES.map((n) => sql`${n}`), sql`, `)}))
+      AND NOT EXISTS (SELECT 1 FROM bitcoin_deposit_credits b WHERE b.deposit_ref = c.deposit_ref)
       AND NOT EXISTS (SELECT 1 FROM loan_repayments r WHERE r.ref = 'deposit:' || c.deposit_ref)`);
   return (rows as unknown as Array<{ loan_id: string; deposit_ref: string; net: string; mint_tx: string | null }>)
     .map((r) => ({ loanId: r.loan_id, depositRef: r.deposit_ref, net: BigInt(r.net), mintTx: r.mint_tx }));

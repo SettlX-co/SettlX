@@ -1,4 +1,5 @@
 import { ethers } from 'ethers';
+import { bitcoinNetwork } from '@settlx/shared';
 import { creditWithin, type Entry, type LedgerTx } from '../accounts/ledger';
 import { wireOrderAmounts } from '../fiat/amounts';
 import { SYSTEM_SENT, type AccountProblem, type WireOrderRow } from '../fiat/payouts';
@@ -50,9 +51,13 @@ export interface SupplierEnv {
   collectRef: string;
 }
 
-/** WALLET: the redemption of a DUE row's payout, deterministic in its collect reference, read before the transaction. */
+/**
+ * WALLET: the redemption of a DUE row's payout, deterministic in its collect reference, read before the transaction.
+ * None on a Bitcoin network: a supplier's share is in USD, and a payout there burns mBTC, so the row stays DUE.
+ */
 export async function supplierRedemption(ctx: SupplierPayContext, row: DueRow, collectRef: string, redemption: RedemptionOf): Promise<Redemption | null> {
   if (ctx.channel !== 'WALLET' || !ctx.supplierChain || !ctx.supplierWallet) return null;
+  if (bitcoinNetwork(ctx.supplierChain)) return null;
   return redemption(ctx.supplierChain, ctx.supplierWallet, row.amount, collectRef);
 }
 
