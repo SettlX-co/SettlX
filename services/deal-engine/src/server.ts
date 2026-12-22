@@ -52,7 +52,7 @@ import { BITCOIN_PASS_LOCK_NAMESPACE, bitcoinAlarms } from './rails/bitcoin/tick
 import {
   abandonConflictedAsOperator, abandonSweepAsOperator, abandonUnsignedAsOperator, type BitcoinOperatorDeps,
 } from './rails/bitcoin/operator';
-import { blockSecondsOf, hotBalanceOf, knownRail, maxPerWithdrawalOf, originOf, railBackingOf, railFor, railUnitsOf } from './rails/rail-of';
+import { bitcoinReceives, bitcoinWalletRefusal, blockSecondsOf, hotBalanceOf, knownRail, maxPerWithdrawalOf, originOf, railBackingOf, railFor, railUnitsOf } from './rails/rail-of';
 import { depositQuote, withdrawalAmounts, type DepositWant, type OpenedDeposit, type Redemption } from './rails/rail';
 import { reserveDrivers, reservePolicy, reserveReport, reservesPass, sumByMovable, vaultHoldings, withPassLock } from './rails/reserves';
 import { checkEvmTokens, checkMirrorDecimals, depositWallet, devnetMintTo, evmRail, evmRails, recentLogs, tokenUnitsOf } from './rails/evm';
@@ -1863,7 +1863,7 @@ async function publicMoneyWaitingForWallet(deal: any): Promise<Array<{ party: 'S
       const holder = await dealKeyAddress(p.userId, deal.id);
       if (!holder) continue;
       const balance = await cfg.sx.tokenBalance(holder);
-      const receives = balance === 0n ? null : await publicWalletReceives(deal.chain, p.wallet, stellarTrusts);
+      const receives = balance === 0n ? null : await publicWalletReceives(deal.chain, p.wallet, stellarTrusts, bitcoinReceives(deal.chain, balance));
       if (!isWaitingForWallet({ party: p.party, wallet: p.wallet, holds: balance > 0n, receives, buyerStillFunding: funding })) continue;
       waiting.push({ party: p.party, amount: ethers.formatUnits(balance, env.decimals) });
     }
@@ -2775,15 +2775,22 @@ const stellarTrusts = (address: string): Promise<boolean> => {
 
 /**
  * A refund or payout wallet that cannot be paid on its chain: 409
- * WALLET_CANNOT_RECEIVE. Horizon failing to answer is not the wallet's fault:
- * 503 RAIL_UNAVAILABLE. Returns true when it has answered.
+ * WALLET_CANNOT_RECEIVE. Horizon (or our Bitcoin rail) failing to answer is
+ * not the wallet's fault: 503 RAIL_UNAVAILABLE. `payout` is the least the
+ * wallet would be paid, in mirror units: on Bitcoin an output under the dust
+ * limit cannot be sent. Returns true when it has answered.
  */
-async function refuseWalletCannotReceive(reply: any, chain: string, wallet: string): Promise<boolean> {
+async function refuseWalletCannotReceive(reply: any, chain: string, wallet: string, payout?: bigint): Promise<boolean> {
   let cannot;
-  try { cannot = await walletReceives(chain, wallet, stellarTrusts); }
+  try { cannot = await walletReceives(chain, wallet, stellarTrusts, (address) => bitcoinWalletRefusal(chain, address, payout)); }
   catch (e: any) {
-    reply.log?.warn?.({ err: e?.message }, 'Horizon did not answer the trustline check');
-    reply.code(503).send({ error: 'the Stellar network could not be asked whether this wallet can receive USDC: try again', code: 'RAIL_UNAVAILABLE' });
+    reply.log?.warn?.({ err: e?.message, chain }, 'could not check that a wallet can receive');
+    reply.code(503).send({
+      error: chain.startsWith('stellar-')
+        ? 'the Stellar network could not be asked whether this wallet can receive USDC: try again'
+        : `this wallet could not be checked on ${chain} now: try again`,
+      code: 'RAIL_UNAVAILABLE',
+    });
     return true;
   }
   if (!cannot) return false;

@@ -228,6 +228,14 @@ describe('publicPayoutsTick', () => {
     expect(w.bal.get('0xSellerAddr')).toBe(10n);
   });
 
+  it('asks whether the wallet can receive this very amount: a rail with a dust limit answers by it', async () => {
+    const w = world([key(), buyerKey()], { '0xSellerAddr': 10n });
+    const asked: unknown[][] = [];
+    w.deps.canReceive = async (...a: unknown[]) => { asked.push(a); return false; };
+    await publicPayoutsTick(w.deps);
+    expect(asked).toEqual([['ethereum-sepolia', SELLER_WALLET, 10n]]);
+  });
+
   it('waits, blaming nobody, when it cannot tell whether the wallet can receive', async () => {
     const w = world([key({ deal_id: 'd-unknown' }), buyerKey({ deal_id: 'd-unknown' })], { '0xSellerAddr': 10n });
     w.deps.canReceive = async () => null;
@@ -461,6 +469,25 @@ describe('publicWalletReceives', () => {
   it('cannot tell during a Horizon outage, or with no Stellar rail', async () => {
     expect(await publicWalletReceives('stellar-testnet', G, async () => { throw new Error('502'); })).toBeNull();
     expect(await publicWalletReceives('stellar-testnet', G, null)).toBeNull();
+  });
+
+  it('asks the Bitcoin rail, only for an address of the deal network, and never Stellar', async () => {
+    const TB = 'tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx';
+    const stellar = jest.fn();
+    const asked: string[] = [];
+    const bitcoin = (answer: boolean | null) => async (a: string) => { asked.push(a); return answer; };
+    expect(await publicWalletReceives('bitcoin-testnet', TB, stellar, bitcoin(true))).toBe(true);
+    expect(await publicWalletReceives('bitcoin-testnet', TB, stellar, bitcoin(false))).toBe(false);
+    expect(await publicWalletReceives('bitcoin-testnet', TB, stellar, bitcoin(null))).toBeNull();
+    expect(asked).toEqual([TB, TB, TB]);
+    // A testnet address on a regtest deal, a malformed one: no, without asking.
+    expect(await publicWalletReceives('bitcoin-regtest', TB, stellar, bitcoin(true))).toBe(false);
+    expect(await publicWalletReceives('bitcoin-testnet', SELLER_WALLET, stellar, bitcoin(true))).toBe(false);
+    expect(asked).toHaveLength(3);
+    // No rail here, or an explorer that does not answer: cannot tell.
+    expect(await publicWalletReceives('bitcoin-testnet', TB, stellar)).toBeNull();
+    expect(await publicWalletReceives('bitcoin-testnet', TB, stellar, async () => { throw new Error('502'); })).toBeNull();
+    expect(stellar).not.toHaveBeenCalled();
   });
 });
 

@@ -9,7 +9,7 @@ import { depositGrossOn, depositNetOn } from './fees';
  * network instead of branching on its kind.
  *
  * Sites that still branch on the kind: modes.ts and public-payouts.ts (pure
- * `chain.startsWith('stellar-')` format checks with their own validators),
+ * format checks with their own validators, by the chain's name or registry),
  * and the per-kind tick wiring in runtime.ts (stellarTick, evmTick,
  * publicReceives). `railOf` (rail-of.ts) builds the typed `RailRef` of the two
  * kinds that have one, for the code that needs the rail's own objects.

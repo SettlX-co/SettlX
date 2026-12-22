@@ -38,7 +38,7 @@ import {
   depositEvent, evmOriginId, evmRails, forwardReceived, payEvmWithdrawal, payoutFloat, railVar,
   sweepEscrow, tokenUnitsOf, type EvmRail,
 } from './evm';
-import { availableRailAdapters, configuredRail, knownRail, railAdaptersOf, type Network } from './rail-of';
+import { availableRailAdapters, bitcoinReceives, configuredRail, knownRail, railAdaptersOf, type Network } from './rail-of';
 import { USD_RAIL_CURRENCY } from './rail';
 import { bitcoinRuntime, bitcoinTick, type BitcoinRuntime } from './bitcoin/tick';
 import { bitcoinWithdrawalDeps, watchBitcoinPayments, type PaymentWatchResult } from './bitcoin/payments';
@@ -101,13 +101,14 @@ function pendingRows(repo: DealRepository, network: Network) {
 /**
  * Can a public payout's wallet receive now (rails/public-payouts.ts)? On
  * Stellar the account must exist and trust the asset; only "no such
- * account" reads as no, an outage as "cannot tell" (null).
+ * account" reads as no, an outage as "cannot tell" (null). On Bitcoin the
+ * rail says it, for a payout of `gross` (BitcoinAdapter.canPay).
  */
-function publicReceives(chain: string, address: string): Promise<boolean | null> {
+function publicReceives(chain: string, address: string, gross?: bigint): Promise<boolean | null> {
   // No rail for the chain here: nothing could pay it, so nothing is collected.
-  if (!availableRails().includes(chain as Network)) return Promise.resolve(null);
+  if (!configuredRail(chain)) return Promise.resolve(null);
   const stellar = stellarRail();
-  return publicWalletReceives(chain, address, stellar ? (a) => receivesAsset(stellar, a) : null);
+  return publicWalletReceives(chain, address, stellar ? (a) => receivesAsset(stellar, a) : null, bitcoinReceives(chain, gross));
 }
 
 function withdrawalDeps(repo: DealRepository, sx: Sx, network: Network, origin: string, log: Log) {

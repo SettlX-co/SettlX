@@ -4,7 +4,7 @@ import { evmRail, type EvmRail } from './evm';
 import { EvmAdapter } from './evm-adapter';
 import { STELLAR_BLOCK_SECONDS, StellarAdapter } from './stellar-adapter';
 import { BitcoinAdapter, currentBitcoinRuntime } from './bitcoin/adapter';
-import { availableRailAdapters, knownRail, railFor, registerRail, type Network, type RailDescription } from './rail';
+import { availableRailAdapters, configuredRail, knownRail, railFor, registerRail, type Network, type RailDescription } from './rail';
 
 export { availableRailAdapters, configuredRail, knownRail, railAdaptersOf, railCurrency, railFor, registerRail } from './rail';
 export type { KnownNetwork, Network, RailAdapter, RailDescription, RailKind } from './rail';
@@ -69,6 +69,25 @@ export interface BackingReader { backing(origin: string): Promise<bigint>; withT
 export function railBackingOf(sx: BackingReader, network: string): Promise<bigint> {
   const token = railFor(network).mirrorToken?.();
   return (token ? sx.withToken(token) : sx).backing(originOf(network));
+}
+
+/** The Bitcoin rail of `network` as this deployment runs it, or null. */
+function bitcoinRail(network: string): BitcoinAdapter | null {
+  const a = configuredRail(network);
+  return a instanceof BitcoinAdapter ? a : null;
+}
+
+/** Why a wallet stamped on a deal can never be paid on a Bitcoin network (BitcoinAdapter.destinationRefusal); throws with no such rail here. */
+export async function bitcoinWalletRefusal(network: string, address: string, gross?: bigint): Promise<string | null> {
+  const rail = bitcoinRail(network);
+  if (!rail) throw new Error(`this deployment has no ${network} rail`);
+  return rail.destinationRefusal(address, gross);
+}
+
+/** What publicWalletReceives asks of a Bitcoin network, for a payout of `gross`; null for any other network, or with no such rail here. */
+export function bitcoinReceives(network: string, gross?: bigint): ((address: string) => Promise<boolean | null>) | null {
+  const rail = bitcoinRail(network);
+  return rail ? (address) => rail.canPay(address, gross) : null;
 }
 
 /** What the rail's hot wallet can pay now, in mirror units: the Stellar treasury, or the payout contract's float. */

@@ -1,5 +1,6 @@
 import { ethers } from 'ethers';
 import { moneyAuditTarget } from '../b2b/view';
+import { bitcoinNetwork } from '@settlx/shared';
 import { walletValidForChain } from '../modes';
 import { withdrawNet } from './fees';
 import { withdrawalAmounts, type Redemption } from './rail';
@@ -130,19 +131,22 @@ export function planPublicMoves(
 
 /**
  * Can `address` be paid on `chain` right now? Re-validated before every
- * payout: the format (EVM checksummed and not zero, Stellar StrKey), and on
- * Stellar that the account exists and trusts the asset. `null` when that
- * cannot be told now (Horizon down, no Stellar rail here): try again later,
- * blame nobody.
+ * payout: the format (EVM checksummed and not zero, Stellar StrKey, an
+ * address of that Bitcoin network), on Stellar that the account exists and
+ * trusts the asset, and on Bitcoin what the rail says of it (never SettlX's
+ * own address, never an output under the dust limit). `null` when that cannot
+ * be told now (Horizon or the explorer down, no such rail here): try again
+ * later, blame nobody.
  */
 export async function publicWalletReceives(
   chain: string, address: string, stellarReceives: ((account: string) => Promise<boolean>) | null,
+  bitcoinReceives: ((address: string) => Promise<boolean | null>) | null = null,
 ): Promise<boolean | null> {
   if (!walletValidForChain(chain, address)) return false;
-  if (!chain.startsWith('stellar-')) return true;
-  if (!stellarReceives) return null;
+  const ask = bitcoinNetwork(chain) ? bitcoinReceives : chain.startsWith('stellar-') ? stellarReceives : async () => true;
+  if (!ask) return null;
   try {
-    return await stellarReceives(address);
+    return await ask(address);
   } catch {
     return null;
   }
@@ -197,8 +201,8 @@ export interface PublicPayoutDeps {
   } | null;
   /** The deal address a key controls. */
   addressOf(jwk: unknown): string | null;
-  /** publicWalletReceives, wired to the live Stellar rail. */
-  canReceive(chain: string, address: string): Promise<boolean | null>;
+  /** publicWalletReceives, wired to the live Stellar and Bitcoin rails, for a payout of `gross` (mirror units). */
+  canReceive(chain: string, address: string, gross?: bigint): Promise<boolean | null>;
   /** The redemption reference (and EVM payout nonce) for a payout, deterministic in `collectRef`. */
   redemption(network: string, destination: string, gross: bigint, collectRef: string)
     : Promise<Redemption | null>;
@@ -404,7 +408,7 @@ export async function publicPayoutsTick(deps: PublicPayoutDeps): Promise<{ queue
 
       for (const m of moves) {
         const p = m.party === 'SELLER' ? seller! : buyer!;
-        const receives = await deps.canReceive(m.network, m.destination);
+        const receives = await deps.canReceive(m.network, m.destination, m.gross);
         if (receives === null) {
           once(`unknown:${dealId}:${m.party}`, () => log('public payout: cannot tell now whether the wallet can receive (or no rail for the chain); retried every pass', { dealId, party: m.party }));
           continue;
@@ -416,7 +420,7 @@ export async function publicPayoutsTick(deps: PublicPayoutDeps): Promise<{ queue
             log('public payout: the stamped wallet cannot receive; left on the deal address', { dealId, party: m.party });
             void audited(m.party, 'PUBLIC_PAYOUT_BLOCKED', {
               party: m.party, network: m.network, destination: m.destination, gross: m.gross.toString(),
-              reason: 'the wallet cannot receive on this chain (address, or on Stellar the account and its USDC trustline)',
+              reason: 'the wallet cannot receive on this chain (address, on Stellar the account and its USDC trustline, on Bitcoin an amount under the dust limit)',
             }).catch(() => {});
           });
           continue;

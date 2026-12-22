@@ -221,6 +221,33 @@ describe('the Bitcoin adapter: withdrawals', () => {
     await expect(adapter.publicRedemption(DEST, 14n, '0xseed', 1n)).rejects.toThrow(/dust limit/);
   });
 
+  it('says why an address stamped on a deal can never be paid: the treasury, a deposit address in any case, a net under the dust limit', async () => {
+    const { adapter, payments } = setup();
+    expect(await adapter.destinationRefusal(DEST)).toBeNull();
+    expect(await adapter.destinationRefusal(MAINNET_DEST)).not.toBeNull();
+    expect(await adapter.destinationRefusal(TREASURY)).toMatch(/own treasury/);
+    expect(await adapter.destinationRefusal(TREASURY.toUpperCase())).toMatch(/own treasury/);
+    const deposit = depositAddress(cfg, 'dep-1').address;
+    payments.deposits.add(deposit);
+    expect(await adapter.destinationRefusal(deposit)).toMatch(/own deposit addresses/);
+    expect(await adapter.destinationRefusal(deposit.toUpperCase())).toMatch(/own deposit addresses/);
+    // By address type: 3 units (300 sat) is over P2WPKH's 294 sat and under P2TR's 330 sat.
+    expect(await adapter.destinationRefusal(DEST, 3n)).toBeNull();
+    expect(await adapter.destinationRefusal(DEST, 2n)).toMatch(/294 sat dust limit/);
+    expect(await adapter.destinationRefusal(DEST_TR, 3n)).toMatch(/330 sat dust limit/);
+  });
+
+  it('says whether a payout can be paid now, its miner fee counted: no under the dust limit, cannot tell with no quote', async () => {
+    const { adapter, chain } = setup();
+    expect(await adapter.canPay(DEST, 5_000n)).toBe(true);
+    // The quote is 12 units: 12 nets nothing, 14 nets 200 sat, under the dust limit.
+    expect(await adapter.canPay(DEST, 12n)).toBe(false);
+    expect(await adapter.canPay(DEST, 14n)).toBe(false);
+    expect(await adapter.canPay(TREASURY, 5_000n)).toBe(false);
+    chain.feeRates = { '3': 500 };
+    expect(await adapter.canPay(DEST, 5_000n)).toBeNull();
+  });
+
   it('a row written with its quote is paid; one written with the 0.2% alone is refused for good after its burn', async () => {
     const { adapter, view, payments } = setup();
     const prepared = await adapter.prepareWithdrawal(DEST, 5_000n) as any;

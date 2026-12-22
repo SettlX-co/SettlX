@@ -7,10 +7,11 @@ import { validateBitcoinAddress } from './address';
 import { verifiedChain, type BitcoinChain, type VerifiedChain } from './deposits';
 import { Esplora } from './esplora';
 import { openBitcoinDeposit, type DepositAddressStore } from './open-deposit';
+import { withdrawNet } from '../fees';
 import { treasuryAddress } from './sweep';
 import {
   bitcoinDestinationError, bitcoinOrigin, bitcoinPermanentPayoutError, bitcoinTreasuryAvailableSats, bitcoinWithdrawalSplit,
-  findBitcoinPayment, quoteMinerFee, SATS_PER_MIRROR_UNIT, type BitcoinPaymentDeps, type BitcoinPaymentStore,
+  dustLimitSats, findBitcoinPayment, quoteMinerFee, SATS_PER_MIRROR_UNIT, type BitcoinPaymentDeps, type BitcoinPaymentStore,
   type BitcoinWithdrawalSplit,
 } from './payments';
 import type { BitcoinRuntime } from './tick';
@@ -200,6 +201,39 @@ export class BitcoinAdapter implements RailAdapter {
 
   devnetDeposit(_accountRef: string, _amount: bigint): Promise<string> {
     return Promise.reject(new BitcoinDevnetDepositUnsupportedError(this.network));
+  }
+
+  /** bitcoinDestinationError, with no explorer asked: only the address, our treasury key and our deposit addresses. */
+  private ownRefusal(destination: string, netSats: bigint): Promise<string | null> {
+    return bitcoinDestinationError(
+      { network: this.network, treasuryKey: this.cfg().treasuryKey, store: this.paymentStore() }, destination, netSats,
+    );
+  }
+
+  /**
+   * Why a wallet stamped on a deal can never be paid, or null: not an address
+   * of this network, the treasury or one of our deposit addresses (compared by
+   * script, so in any case), or, for a payout of `gross` (mirror units), a net
+   * under the dust limit of its address type even before the miner fee.
+   */
+  async destinationRefusal(destination: string, gross?: bigint): Promise<string | null> {
+    const bad = this.validateDestination(destination);
+    if (bad) return bad;
+    return this.ownRefusal(destination, gross === undefined ? dustLimitSats(this.network, destination) : withdrawNet(gross) * SATS_PER_MIRROR_UNIT);
+  }
+
+  /**
+   * Whether a payout of `gross` to a stamped wallet can be paid now, its miner
+   * fee counted; null when that cannot be told (no fee quote to be had now).
+   * Asked before the money is collected, so what cannot be paid stays put.
+   */
+  async canPay(destination: string, gross?: bigint): Promise<boolean | null> {
+    if (await this.destinationRefusal(destination, gross)) return false;
+    if (gross === undefined) return true;
+    let minerFee: bigint;
+    try { minerFee = await quoteMinerFee(this.cfg(), destination, gross, { chain: await this.chain() }); } catch { return null; }
+    const net = withdrawNet(gross) - minerFee;
+    return net > 0n && (await this.ownRefusal(destination, net * SATS_PER_MIRROR_UNIT)) === null;
   }
 
   /**

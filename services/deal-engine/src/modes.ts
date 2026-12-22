@@ -10,7 +10,8 @@
  */
 import { StrKey } from '@stellar/stellar-sdk';
 import { ethers } from 'ethers';
-import { isEvmNetwork } from '@settlx/shared';
+import { bitcoinNetwork, isEvmNetwork } from '@settlx/shared';
+import { validateBitcoinAddress } from './rails/bitcoin/address';
 
 export type Mode = 'PUBLIC' | 'SECURE';
 export type Rails = 'FIAT' | 'CRYPTO' | 'BOTH';
@@ -45,7 +46,9 @@ const isEvmChain = (chain: string) => isEvmNetwork(chain) || chain.startsWith('e
  * The address format of a rails Network. An unknown chain has no valid address.
  * EVM: a 0x address that ethers accepts, so a mixed-case one must carry its
  * checksum (all lower or all upper case carries none and is accepted), and
- * never the zero address, which no one can spend from.
+ * never the zero address, which no one can spend from. Bitcoin: an address of
+ * that very network (rails/bitcoin/address.ts), so a testnet one is refused on
+ * regtest and the reverse; only a base58 test address cannot be told apart.
  */
 export function walletValidForChain(chain: string, address: string): boolean {
   if (isEvmChain(chain)) {
@@ -53,11 +56,17 @@ export function walletValidForChain(chain: string, address: string): boolean {
     return ethers.getAddress(address) !== ethers.ZeroAddress;
   }
   if (chain.startsWith('stellar-')) return StrKey.isValidEd25519PublicKey(address);
+  if (bitcoinNetwork(chain)) return validateBitcoinAddress(chain, address) === null;
   return false;
 }
 
-/** The form a valid wallet is stored in: EVM checksummed, Stellar as given. */
+/**
+ * The form a valid wallet is stored in: EVM checksummed, Stellar as given,
+ * Bitcoin bech32 in lower case (an all upper-case one, as a QR code carries
+ * it, is the same address), base58 as given (its case is part of it).
+ */
 export function normaliseWallet(chain: string, address: string): string {
+  if (bitcoinNetwork(chain)) return /^(bcrt|bc|tb)1/i.test(address) ? address.toLowerCase() : address;
   return isEvmChain(chain) ? ethers.getAddress(address) : address;
 }
 
@@ -65,11 +74,19 @@ export function normaliseWallet(chain: string, address: string): string {
  * Whether a valid wallet can be paid on its chain, or the refusal. A Stellar
  * account must exist and hold a USDC trustline (`trusts`, the rail's
  * `trustsAsset`, injected so this is tested without Horizon); an EVM address
- * can always receive.
+ * can always receive. A Bitcoin one is refused for what the rail says
+ * (`bitcoinRefusal`: SettlX's own treasury or deposit addresses, an amount
+ * under the dust limit of its type); with no rail to ask, this throws.
  */
 export async function walletReceives(
   chain: string, address: string, trusts: (address: string) => Promise<boolean>,
+  bitcoinRefusal?: (address: string) => Promise<string | null>,
 ): Promise<Refusal | null> {
+  if (bitcoinNetwork(chain)) {
+    if (!bitcoinRefusal) throw new Error('no Bitcoin rail to ask whether this wallet can be paid');
+    const why = await bitcoinRefusal(address);
+    return why ? { code: 'WALLET_CANNOT_RECEIVE', message: `this Bitcoin wallet cannot be paid: ${why}` } : null;
+  }
   if (!chain.startsWith('stellar-')) return null;
   if (await trusts(address)) return null;
   return {
