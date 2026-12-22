@@ -2573,6 +2573,65 @@
         "DEPOSIT": "With this deposit, {{amount}} BTC would be on the deal, too little to be refunded: a payment to your wallet takes at least {{least}} BTC now (that includes {{miner}} BTC of miner fee). Send more at once.",
         "OTHER": "An amount of this deal is too small for Bitcoin to carry now: choose a larger one. ({{detail}})"
       }
+    },
+    "ops": {
+      "apart": "In BTC, never added to the dollar figures.",
+      "treasury": "In the treasury",
+      "atRisk": "At risk (one key, no vault)",
+      "free": "Can be paid out now",
+      "securex": "SecureX, in BTC",
+      "toPayOut": "Hot wallet (payouts to go out)",
+      "unread": "Deal addresses that could not be read: {{count}}. Their BTC is missing from these figures.",
+      "backed": "All the BTC minted on SecureX is backed by bitcoin",
+      "payoutsMatch": "The hot wallet holds exactly the BTC payouts still to go out",
+      "payoutsDiffer": "difference {{diff}} BTC: a payout waiting for its miner fee, or a fault if it lasts",
+      "noReturn": "No SecureX account holds BTC, so this cannot be returned to one. Retry it; if its Bitcoin payment is dead or was never signed, give that payment up first, below.",
+      "unavailable": "Bitcoin cannot be read right now, so the treasury's figures are not shown. This page tries again by itself.",
+      "treasuryHolds": "Treasury: {{amount}}",
+      "noVault": "One key on SettlX's server and no vault behind it: everything in it is at risk.",
+      "ceiling": "Ceiling: {{amount}}. A deposit that would take the treasury above it waits.",
+      "noCeiling": "No ceiling is set.",
+      "reserved": "Set aside for deals in BTC: {{amount}}",
+      "volume": "BTC volume",
+      "volumeHint": "Every deal in BTC, whatever its state. Counted apart, never converted.",
+      "otherVolume": "Total volume (without BTC)",
+      "tvl": "Escrow TVL (BTC)",
+      "tvlHint": "Active deals in BTC: {{count}}",
+      "tvlUnread": "Cannot be read right now"
+    },
+    "rescue": {
+      "title": "Bitcoin: give up a blocked transaction",
+      "intro": "For a Bitcoin transaction that can no longer go through. None of these sends money. SettlX first checks that the transaction is really dead, and changes nothing if it is not. The identifier to enter is in the alert SettlX's server logged. Your passkey is asked each time.",
+      "sweepId": "Sweep identifier",
+      "payoutRef": "Payout reference",
+      "badSweepId": "A sweep identifier looks like 1b4e28ba-2fa1-41d2-883f-0016d3cca427.",
+      "badPayoutRef": "A payout reference is 0x followed by 64 characters, from 0 to 9 and a to f.",
+      "button": "Give it up…",
+      "confirm": "Give it up",
+      "keep": "Change nothing",
+      "sweep": {
+        "title": "Give up a sweep",
+        "when": "A sweep gathers deposits into the treasury. Use this when Bitcoin never received it and it keeps the next ones waiting.",
+        "effect": "The sweep is dropped for good and its deposits go into the next one. Refused if Bitcoin knows the sweep, or if one of its deposits was already spent.",
+        "done": "Done. Its deposits go into the next sweep."
+      },
+      "unsigned": {
+        "title": "Give up a payment that was never signed",
+        "when": "For a stuck payout whose Bitcoin payment was prepared but never signed, so never sent.",
+        "effect": "The coins set aside for it are freed. The payout stays stuck and is still owed: press Retry on it afterwards, or nobody is paid.",
+        "done": "Done. The payout is still owed: press Retry on it now."
+      },
+      "conflicted": {
+        "title": "Give up a payment that can never confirm",
+        "when": "For a payment that was signed, and that Bitcoin can no longer confirm because another transaction spent the same coins.",
+        "effect": "The payout goes back to stuck and is still owed: press Retry and it is paid again, with a new transaction. Refused unless Bitcoin proves the first one dead, so that nobody is paid twice.",
+        "done": "Done. The payout is among the stuck ones and still owed: press Retry on it now."
+      },
+      "refusal": {
+        "BITCOIN_PASS_RUNNING": "SettlX was working on Bitcoin at that moment, so nothing was changed. Try again in a minute: your passkey is asked again.",
+        "NOT_ABANDONED": "Nothing was changed: it could not be shown to be dead. The check says: {{detail}}",
+        "WRONG_WITHDRAWAL_STATUS": "Nothing was changed: this payout is not in a state this applies to. The check says: {{detail}}"
+      }
     }
   }
 }

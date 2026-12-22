@@ -2573,6 +2573,65 @@
         "DEPOSIT": "Avec ce dépôt, le deal détiendrait {{amount}} BTC, trop peu pour être remboursé : un paiement vers votre portefeuille demande au moins {{least}} BTC aujourd’hui (dont {{miner}} BTC de frais de minage). Envoyez davantage en une fois.",
         "OTHER": "Un montant de ce deal est trop petit pour que Bitcoin le porte aujourd’hui : choisissez-en un plus grand. ({{detail}})"
       }
+    },
+    "ops": {
+      "apart": "En BTC, jamais ajouté aux montants en dollars.",
+      "treasury": "Dans la trésorerie",
+      "atRisk": "À risque (une clé, aucun coffre)",
+      "free": "Payable dès maintenant",
+      "securex": "SecureX, en BTC",
+      "toPayOut": "Portefeuille chaud (paiements à envoyer)",
+      "unread": "Adresses de deals illisibles : {{count}}. Leurs BTC manquent dans ces montants.",
+      "backed": "Tous les BTC émis sur SecureX sont couverts par des bitcoins",
+      "payoutsMatch": "Le portefeuille chaud détient exactement les paiements en BTC encore à envoyer",
+      "payoutsDiffer": "écart {{diff}} BTC : un paiement qui attend ses frais de minage, ou une anomalie si cela dure",
+      "noReturn": "Aucun compte SecureX ne détient de BTC : ce versement ne peut pas être rendu à un compte. Réessayez-le ; si son paiement Bitcoin est mort ou n’a jamais été signé, abandonnez d’abord ce paiement, ci-dessous.",
+      "unavailable": "Bitcoin ne peut pas être lu pour le moment : les montants de la trésorerie ne sont pas affichés. Cette page réessaie toute seule.",
+      "treasuryHolds": "Trésorerie : {{amount}}",
+      "noVault": "Une seule clé sur le serveur de SettlX et aucun coffre derrière : tout ce qu’elle contient est à risque.",
+      "ceiling": "Plafond : {{amount}}. Un dépôt qui ferait dépasser ce plafond attend.",
+      "noCeiling": "Aucun plafond n’est fixé.",
+      "reserved": "Réservé aux deals en BTC : {{amount}}",
+      "volume": "Volume en BTC",
+      "volumeHint": "Tous les deals en BTC, quel que soit leur état. Comptés à part, jamais convertis.",
+      "otherVolume": "Volume total (hors BTC)",
+      "tvl": "TVL escrow (BTC)",
+      "tvlHint": "Deals actifs en BTC : {{count}}",
+      "tvlUnread": "Illisible pour le moment"
+    },
+    "rescue": {
+      "title": "Bitcoin : abandonner une transaction bloquée",
+      "intro": "Pour une transaction Bitcoin qui ne peut plus aboutir. Aucune de ces actions n’envoie d’argent. SettlX vérifie d’abord que la transaction est vraiment morte, et ne change rien sinon. L’identifiant à saisir est dans l’alerte enregistrée par le serveur de SettlX. Votre clé d’accès est demandée à chaque fois.",
+      "sweepId": "Identifiant du regroupement",
+      "payoutRef": "Référence du versement",
+      "badSweepId": "Un identifiant de regroupement ressemble à 1b4e28ba-2fa1-41d2-883f-0016d3cca427.",
+      "badPayoutRef": "Une référence de versement est 0x suivi de 64 caractères, de 0 à 9 et de a à f.",
+      "button": "Abandonner…",
+      "confirm": "Abandonner",
+      "keep": "Ne rien changer",
+      "sweep": {
+        "title": "Abandonner un regroupement",
+        "when": "Un regroupement rassemble les dépôts dans la trésorerie. À utiliser quand Bitcoin ne l’a jamais reçu et qu’il fait attendre les suivants.",
+        "effect": "Le regroupement est abandonné définitivement et ses dépôts passent dans le suivant. Refusé si Bitcoin connaît ce regroupement, ou si l’un de ses dépôts a déjà été dépensé.",
+        "done": "Fait. Ses dépôts passent dans le prochain regroupement."
+      },
+      "unsigned": {
+        "title": "Abandonner un paiement jamais signé",
+        "when": "Pour un versement bloqué dont le paiement Bitcoin a été préparé mais jamais signé, donc jamais envoyé.",
+        "effect": "Les fonds mis de côté pour lui sont libérés. Le versement reste bloqué et toujours dû : appuyez ensuite sur Réessayer, sinon personne n’est payé.",
+        "done": "Fait. Le versement est toujours dû : appuyez maintenant sur Réessayer."
+      },
+      "conflicted": {
+        "title": "Abandonner un paiement qui ne sera jamais confirmé",
+        "when": "Pour un paiement signé que Bitcoin ne peut plus confirmer, parce qu’une autre transaction a dépensé les mêmes fonds.",
+        "effect": "Le versement redevient bloqué et reste dû : appuyez sur Réessayer et il est payé de nouveau, par une nouvelle transaction. Refusé tant que Bitcoin ne prouve pas que le premier est mort, pour que personne ne soit payé deux fois.",
+        "done": "Fait. Le versement est parmi les versements bloqués et toujours dû : appuyez maintenant sur Réessayer."
+      },
+      "refusal": {
+        "BITCOIN_PASS_RUNNING": "SettlX travaillait sur Bitcoin à ce moment-là : rien n’a été changé. Réessayez dans une minute ; votre clé d’accès sera redemandée.",
+        "NOT_ABANDONED": "Rien n’a été changé : rien ne prouve que la transaction est morte. La vérification dit : {{detail}}",
+        "WRONG_WITHDRAWAL_STATUS": "Rien n’a été changé : l’état de ce versement ne permet pas cette action. La vérification dit : {{detail}}"
+      }
     }
   }
 }

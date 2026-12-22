@@ -3,8 +3,12 @@ import { useTranslation } from 'react-i18next';
 import { CheckCircle2, AlertTriangle } from 'lucide-react';
 import { api, type BridgeMap as Map, type StuckPayout } from './api';
 import { Spinner } from './components/Loading';
-import { fmtMoney } from './format';
+import { fmtAmount, fmtMoney } from './format';
 import { railLabel } from './rail-names';
+import { useSession } from './session';
+import { fmtBtc } from './btc';
+import { BtcChainRows, BtcSecurexCard } from './BtcReserves';
+import { BtcRescue } from './BtcRescue';
 
 const m = (v: string) => fmtMoney(v, 2);
 
@@ -16,10 +20,11 @@ const m = (v: string) => fmtMoney(v, 2);
  * is shown apart, as at risk, and counts as no collateral); SecureX holds what
  * was minted against it: in the platform's hot wallet (company accounts), in
  * escrow (live deals), and on deal addresses not yet collected. Two checks
- * must always hold.
+ * must always hold. Bitcoin is in BTC, in cards and checks of its own.
  */
 export function BridgeMap() {
   const { t } = useTranslation();
+  const { session } = useSession();
   const [map, setMap] = useState<Map | null>(null);
   const [stuck, setStuck] = useState<StuckPayout[]>([]);
   const [busy, setBusy] = useState('');
@@ -47,6 +52,9 @@ export function BridgeMap() {
   // themselves, never retried or returned by hand, and no fault of ours.
   const stuckRows = stuck.filter((w) => w.status !== 'HELD');
   const heldRows = stuck.filter((w) => w.status === 'HELD');
+  /** A payout in its own currency: a Bitcoin one is in BTC. */
+  const amountOf = (w: StuckPayout) => `${fmtAmount(w.amount, w.currency)} ${w.currency ?? 'USDC'}`;
+  const hasBitcoin = map.chains.some((c) => c.currency === 'BTC');
   const check = (ok: boolean, label: string, detail?: string) => (
     <p className={`flex items-center gap-2 text-sm ${ok ? 'text-emerald-700 dark:text-emerald-300' : 'text-red-600 dark:text-red-400'}`}>
       {ok ? <CheckCircle2 size={15} /> : <AlertTriangle size={15} />}{label}{detail && <span className="text-cream-dim"> · {detail}</span>}
@@ -73,12 +81,18 @@ export function BridgeMap() {
         )}
         {check(map.checks.hotWalletEqualsAccounts, t('bridgeMap.accountsMatch'),
           map.checks.hotWalletEqualsAccounts ? undefined : t('bridgeMap.difference', { diff: map.checks.hotWalletMinusAccounts }))}
+        {map.checks.btcMintedIsBacked !== undefined && check(map.checks.btcMintedIsBacked, t('btc.ops.backed'))}
+        {map.checks.btcHotWalletEqualsPayouts !== undefined && check(map.checks.btcHotWalletEqualsPayouts, t('btc.ops.payoutsMatch'),
+          map.checks.btcHotWalletEqualsPayouts ? undefined : t('btc.ops.payoutsDiffer', { diff: fmtBtc(map.checks.btcHotWalletMinusPayouts ?? '') }))}
       </div>
       <div className="grid gap-4 md:grid-cols-3">
         {map.chains.map((c) => (
           <div key={c.network} className="rounded-xl border border-ink-600 p-4">
             <h3 className="text-cream font-medium mb-2">{railLabel(c.network)}</h3>
-            {c.unavailable ? <p className="text-sm text-amber-700 dark:text-amber-300">{t('bridgeMap.unavailable')}</p> : (<>
+            {c.unavailable ? <p className="text-sm text-amber-700 dark:text-amber-300">{t('bridgeMap.unavailable')}</p> : c.currency === 'BTC' ? (<>
+            <BtcChainRows c={c} />
+            <div className="mt-2">{check(c.covered, c.covered ? t('bridgeMap.covered') : t('bridgeMap.notCovered'))}</div>
+            </>) : (<>
             {row(t('bridgeMap.inDepositAddresses'), c.inDepositAddresses)}
             {row(t('bridgeMap.hot'), c.hot)}
             {row(t('bridgeMap.vaults', { count: c.vaults.filter((v) => v.movable).length }), c.inVaults)}
@@ -107,6 +121,7 @@ export function BridgeMap() {
           {Number(map.securex.mintedOutsideIssuer) > 0 && row(t('bridgeMap.mintedOutsideIssuer'), map.securex.mintedOutsideIssuer)}
           <p className="mt-2 font-mono text-[11px] text-cream-dim break-all">{map.securex.hotWallet.address}</p>
         </div>
+        <BtcSecurexCard s={map.securex} />
       </div>
       {stuckRows.length > 0 && (
         <div className="space-y-2">
@@ -115,7 +130,7 @@ export function BridgeMap() {
           {stuckRows.map((w) => (
             <div key={w.id} className="rounded-xl border border-red-500/40 p-3 text-sm space-y-1">
               <p>
-                {m(w.amount)} USDC · {railLabel(w.network)} → <span className="font-mono text-xs">{w.destination}</span>
+                {amountOf(w)} · {railLabel(w.network)} → <span className="font-mono text-xs">{w.destination}</span>
                 <span className="text-cream-dim"> · {t('bridgeMap.attempts', { count: w.attempts })} · {new Date(w.updatedAt).toLocaleString()}</span>
               </p>
               {w.error && <p className="text-cream-dim text-xs break-all">{w.error}</p>}
@@ -123,10 +138,14 @@ export function BridgeMap() {
                 <button className="btn text-sm" disabled={!!busy} onClick={() => act(`retry-${w.id}`, () => api.retryPayout(w.id), t('bridgeMap.retried'))}>
                   {busy === `retry-${w.id}` ? <Spinner size={13} /> : t('bridgeMap.retry')}
                 </button>
-                <button className="btn-gold text-sm" disabled={!!busy} onClick={() => act(`return-${w.id}`, () => api.returnPayout(w.id), t('bridgeMap.returned'))}>
-                  {busy === `return-${w.id}` ? <Spinner size={13} /> : t('bridgeMap.returnToAccount')}
-                </button>
+                {/* No account holds BTC: the server refuses to give a Bitcoin payout back (RETURN_REFUSED). */}
+                {w.currency !== 'BTC' && (
+                  <button className="btn-gold text-sm" disabled={!!busy} onClick={() => act(`return-${w.id}`, () => api.returnPayout(w.id), t('bridgeMap.returned'))}>
+                    {busy === `return-${w.id}` ? <Spinner size={13} /> : t('bridgeMap.returnToAccount')}
+                  </button>
+                )}
               </div>
+              {w.currency === 'BTC' && <p className="text-cream-dim text-xs">{t('btc.ops.noReturn')}</p>}
             </div>
           ))}
         </div>
@@ -138,7 +157,7 @@ export function BridgeMap() {
           {heldRows.map((w) => (
             <div key={w.id} className="rounded-xl border border-ink-600 p-3 text-sm space-y-1">
               <p>
-                {m(w.amount)} USDC · {railLabel(w.network)} → <span className="font-mono text-xs">{w.destination}</span>
+                {amountOf(w)} · {railLabel(w.network)} → <span className="font-mono text-xs">{w.destination}</span>
                 {w.deal && <span className="text-cream-dim"> · {w.deal.reference ?? w.deal.id.slice(0, 8)}</span>}
                 <span className="text-cream-dim"> · {w.purpose === 'PUBLIC_REFUND' ? t('bridgeMap.heldRefund') : t('bridgeMap.heldPayout')}
                   {w.milestoneSeq != null ? ` #${w.milestoneSeq}` : ''} · {new Date(w.updatedAt).toLocaleString()}</span>
@@ -147,6 +166,9 @@ export function BridgeMap() {
             </div>
           ))}
         </div>
+      )}
+      {hasBitcoin && session?.institution === 'SETTLX' && (
+        <BtcRescue open={stuckRows.some((w) => w.currency === 'BTC')} onDone={() => { void api.stuckPayouts().then(setStuck).catch(() => {}); }} />
       )}
       {note && <p className="text-sm">{note}</p>}
     </section>

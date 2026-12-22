@@ -480,6 +480,10 @@ export interface AccountAvailability {
 }
 export interface BridgeMap {
   chains: Array<{
+    /** BTC on a Bitcoin network, where every figure is in it: never to be added to the others. */
+    currency?: 'BTC';
+    /** Bitcoin only: what the treasury can pay out now. */
+    free?: string;
     network: RailNetwork; inDepositAddresses: string; hot: string; inVaults: string; atRisk: string; held: string; owed: string; reserved?: string;
     /** The chain could not be read just now: its figures are not shown, and it pays nothing out until it can be. */
     unavailable?: boolean;
@@ -492,16 +496,27 @@ export interface BridgeMap {
     minted: string; hotWallet: { address: string; balance: string }; companyAccounts: string;
     inEscrow: string; onDealAddresses: string; testMoney: string; publicPayoutsInHotWallet?: string;
     earlierOrigins: string; mintedOutsideIssuer: string;
+    /** Where the BTC minted on SecureX is, in BTC; absent with no Bitcoin rail. */
+    btc?: {
+      token: string; minted: string; backed: string; earlierOrigins: string;
+      hotWallet: string; publicPayoutsInHotWallet: string; inEscrow: string; onDealAddresses: string;
+    };
+    /** Deal addresses whose BTC could not be read: unknown, not zero. */
+    btcDealAddressesUnread?: number;
   };
   checks: {
     everythingMintedIsBacked: boolean; noStuckPayouts: boolean; hotWalletEqualsAccounts: boolean; hotWalletMinusAccounts: string;
     /** Public deals' payouts held until a wallet can receive (counted apart from the stuck ones). */
     heldPublicPayouts?: number;
+    /** In BTC, with a Bitcoin rail only: its minted total against the bitcoin behind it, and its hot wallet against the payouts to go out. */
+    btcMintedIsBacked?: boolean; btcHotWalletEqualsPayouts?: boolean; btcHotWalletMinusPayouts?: string;
   };
 }
 export interface StuckPayout {
   id: string; network: RailNetwork; destination: string; amount: string; net: string;
   attempts: number; error: string | null; createdAt: string; updatedAt: string; fromAccount: boolean;
+  /** What `amount` and `net` are in when not dollars: a Bitcoin payout. */
+  currency?: 'BTC';
   /** STUCK (an operator retries or returns it), or HELD: a public deal's payout, retried every pass, never returned. */
   status: 'STUCK' | 'HELD';
   purpose: 'ACCOUNT' | 'PUBLIC_PAYOUT' | 'PUBLIC_REFUND'; party: string; milestoneSeq: number | null;
@@ -547,6 +562,10 @@ export interface ComplianceAccess { id: string; recordId: string; dealId: string
 
 export interface RailReserves {
   network: RailNetwork;
+  /** A Bitcoin network's entry: in BTC, one treasury key and no vault. */
+  currency?: 'BTC';
+  /** Bitcoin only: the most the treasury may hold (null: no ceiling), and whether it could not be read now (every figure is then zero). */
+  maxTreasury?: string | null; unavailable?: boolean;
   hot: { address: string; balance: string; target: string };
   inflow: string; vaultCap: string;
   vaults: Array<{ id: string; address: string; status: 'ANNOUNCED' | 'ACTIVE' | 'ROTATING' | 'RETIRED' | 'QUARANTINED'; balance: string; movable: boolean; unreadable: boolean; activeAt: string; createdAt: string; owners: string[] }>;
@@ -554,6 +573,9 @@ export interface RailReserves {
   /** `held` counts only vaults the engine can move; `atRisk` is what sits in the others, and `shortfall` what held lacks of backing + owed. */
   backing: string; owed: string; held: string; atRisk: string; shortfall: string; covered: boolean; reserved?: string;
 }
+
+/** What the escrow holds in BTC (null: it could not be read) and for how many active deals; absent with no Bitcoin rail and no deal in BTC. */
+export interface BtcEscrow { escrowTvl: string | null; activeDealCount: number }
 
 export interface WithdrawalBatchTerms {
   permit: TypedMessage; intents: TypedMessage[]; permitDeadline: string; destroy?: TypedMessage | null;
@@ -1650,12 +1672,14 @@ export const api = {
     escrowTvl: { USDC: string; EURC: string };
     activeDealCount: number;
     feeAccount: { USDC: string; EURC: string };
+    btc?: BtcEscrow;
   }>('GET', '/v1/treasury/overview'),
 
   // operator dashboard KPIs: deal volume, controller performance, disputes/SLA, treasury
   dashboardKpis: () => req<{
     volume: {
-      byState: Array<{ state: string; count: number; totalAmount: string }>;
+      /** `totalAmount` leaves out the deals in BTC, summed in `btcTotalAmount`. */
+      byState: Array<{ state: string; count: number; totalAmount: string; btcTotalAmount?: string }>;
       avgSecsDraftToProposed: number | null;
       avgSecsProposedToAccepted: number | null;
       avgSecsAcceptedToActive: number | null;
@@ -1679,6 +1703,7 @@ export const api = {
       escrowTvl: { USDC: string; EURC: string };
       activeDealCount: number;
       feeAccount: { USDC: string; EURC: string };
+      btc?: BtcEscrow;
     };
   }>('GET', '/v1/dashboard/kpis'),
 
