@@ -16,10 +16,13 @@ import type { ScenarioName } from './bitcoin/e2e-scenarios';
  *   reorg      a block invalidated before the credit, after it, and after a payout
  *   crash      the engine killed between signing and broadcasting, and between the broadcast and its record
  *   explorer   the Esplora API gone in the middle of a pass
+ *   outputs    a treasury in many small outputs: within the platform's allowance, beyond it, and once a larger one comes
+ *   closing    a deposit opened as its buyer's address closes
+ *   hybrid     a deal signed with ECDSA and ML-DSA-65
  *
  * What it needs and every variable it reads: e2e/README.md. Exits non-zero on any failed check.
  */
-const NAMES: ScenarioName[] = ['deposit', 'deal', 'cancel', 'reorg', 'crash', 'explorer'];
+const NAMES: ScenarioName[] = ['deposit', 'deal', 'cancel', 'reorg', 'crash', 'explorer', 'outputs', 'closing', 'hybrid'];
 
 async function main(): Promise<number> {
   const args = process.argv.slice(2);

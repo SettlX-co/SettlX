@@ -32,6 +32,9 @@ file named at the start.
 | `reorg` | `invalidateblock` before the credit (mined again; or double-spent and dropped), after it, and after a payout confirmed; at two confirmations |
 | `crash` | The engine killed with a payout signed and not sent, then with one sent and not recorded: one payment each time |
 | `explorer` | The Esplora API frozen in the middle of a pass, then refusing connections: the USD rail goes on paying; back up, the Bitcoin payouts go out |
+| `outputs` | The treasury split into many small outputs: a payout its quote does not cover is paid with the platform's allowance, the seller's net unchanged; with an allowance too small it is not started and nothing of it is burned, and it is paid once a larger output comes |
+| `closing` | A deposit opened before its deal is called off keeps the buyer's address open, and what comes is returned; one opened as the address closes is refused |
+| `hybrid` | A BTC deal signed with ECDSA and ML-DSA-65; the verifier is deployed and registered on the SecureX node the first time |
 
 Each ends by closing the books: every payout paid, every payment and sweep confirmed, each deposit minted once, the
 treasury's coins in the node's own UTXO set equal to what was swept less what was paid, every mBTC backed by them, and the

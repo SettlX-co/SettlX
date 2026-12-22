@@ -1,6 +1,6 @@
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { createWriteStream, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { createWriteStream, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { createServer, request, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { join, resolve } from 'node:path';
 import { ethers } from 'ethers';
@@ -216,6 +216,8 @@ type Verdict = 'pass' | 'drop';
 export class Door {
   private server: Server | null = null;
   private trap: { match: (method: string, path: string) => boolean; caught: () => void; verdict: Promise<Verdict> } | null = null;
+  /** A trap not sprung yet is taken back. */
+  release(): void { this.trap = null; }
   /** Every request the engine made, oldest first. */
   readonly seen: { method: string; path: string; at: number }[] = [];
   /** The bodies of the broadcasts that were let through. */
@@ -350,6 +352,30 @@ async function grantRelay(a: SecurexAddresses): Promise<void> {
     const c = d.at(`${name}.sol/${name}.json`, at);
     if (!(await c.hasRole(await c[role](), d.address))) await d.grant(c, role, d.address);
   }
+}
+
+/**
+ * The ML-DSA-65 verifier registered on the stand-in's escrow (scheme 2), deployed and registered the first time by the
+ * contracts repository's own script; what a hybrid deal needs. The script's record is moved here: that repository keeps
+ * the records of real deployments.
+ */
+export async function pqVerifier(escrow: string): Promise<string> {
+  const d = await deployer(PORTS.securex, SECUREX_CHAIN_ID, BESU_DEV_KEY);
+  const c = d.at('DealEscrow.sol/DealEscrow.json', escrow);
+  const there = String(await c.pqVerifier(2));
+  if (there !== ethers.ZeroAddress) return there;
+  const record = join(CONTRACTS, `pq-verifiers-${SECUREX_CHAIN_ID}.json`);
+  if (!existsSync(record)) {
+    const cli = join(CONTRACTS, 'node_modules', 'hardhat', 'internal', 'cli', 'bootstrap.js');
+    const r = spawnSync(process.execPath, [cli, 'run', '--no-compile', 'scripts/deploy-pq-verifiers.ts', '--network', 'besu'], {
+      cwd: CONTRACTS, env: { ...process.env, BESU_RPC: `http://127.0.0.1:${PORTS.securex}` }, encoding: 'utf8', timeout: 180_000,
+    });
+    if (r.status !== 0) throw new Error(`deploy-pq-verifiers: ${r.error?.message ?? `${r.stdout}\n${r.stderr}`.trim().slice(-1_500)}`);
+  }
+  const { mlDsa65 } = JSON.parse(readFileSync(record, 'utf8')) as { mlDsa65: string };
+  renameSync(record, join(WORK, `pq-verifiers-${Date.now()}.json`));
+  await (await c.registerPqScheme(2, mlDsa65, FREE)).wait();
+  return mlDsa65;
 }
 
 /** The stand-in for Ethereum Sepolia and its rail's contracts, no vaults; and a wallet of a buyer's with test tokens. */
@@ -519,7 +545,7 @@ export async function deploy(): Promise<Stack> {
       SANCTIONS_PATH: lists, PEP_SCREENING: 'off', MAIL_TRANSPORT: 'capture', RAILS_EVERY_MS: '2000',
       SECUREX_RPC: `http://127.0.0.1:${PORTS.securex}`, SECUREX_CHAIN_ID: String(SECUREX_CHAIN_ID),
       SECUREX_TOKEN: securex.token, SECUREX_ESCROW: securex.escrow, SECUREX_ISSUER: securex.issuer,
-      SECUREX_REGISTRAR_KEY: BESU_DEV_KEY, SECUREX_PLATFORM_KEY: `0x${hex()}`, SECUREX_HOT_WALLET_KEY: `0x${hex()}`,
+      SECUREX_REGISTRAR_KEY: BESU_DEV_KEY, SECUREX_PLATFORM_KEY: `0x${hex()}`, SECUREX_PLATFORM_PQ_SEED: `0x${hex()}`, SECUREX_HOT_WALLET_KEY: `0x${hex()}`,
       ...origin.env,
       E2E_API: `http://127.0.0.1:${PORTS.engine}`,
     };

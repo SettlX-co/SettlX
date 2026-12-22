@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { ethers } from 'ethers';
+import { p2tr, Transaction, utils } from '@scure/btc-signer';
 import { API, Session, dealWallet, operatorSession, registerKey, signStep } from '../../securex/e2e-helpers';
 import { hashPassword, keys } from '../../crypto';
 import { pg } from '../../db/client';
@@ -7,11 +8,12 @@ import { DealRepository } from '../../deal.repository';
 import { securex } from '../../securex.service';
 import { amountsOf, chainDealId, trancheOf } from '../../securex/actions';
 import { depositNet, feeOf, WITHDRAW_FEE_BPS, withdrawNet } from '../fees';
-import { bitcoinRailConfig } from './config';
+import { bitcoinAddressParams } from './address';
+import { bitcoinRailConfig, DEFAULT_MAX_PLATFORM_FEE } from './config';
 import { btcDepositSats, btcDepositSplit } from './fees';
 import { treasuryAddress } from './sweep';
 import {
-  btc, explorerCaughtUp, mine, PAYER, pauseEsplora, replaceFrom, satsAt, toBtc, toSats, unpauseEsplora, until, type Stack,
+  btc, explorerCaughtUp, mine, PAYER, pauseEsplora, pqVerifier, replaceFrom, satsAt, toBtc, toSats, unpauseEsplora, until, type Stack,
 } from './e2e-stack';
 
 /**
@@ -26,6 +28,9 @@ const USD_NET = 'ethereum-sepolia';
 const SAT = 100n;
 const units = (v: string | number) => ethers.parseUnits(String(v), 6);
 const show = (v: bigint) => ethers.formatUnits(v, 6);
+
+/** What came to the treasury, or left it, by this script's hand rather than the engine's, in satoshis. */
+let byHand = 0n;
 
 let failures = 0;
 export const failed = () => failures;
@@ -205,8 +210,8 @@ const forMilestone = (seq: number) => payoutOf((p) => p.purpose === 'PUBLIC_PAYO
 const refundFor = (reason: string) => payoutOf((p) => p.purpose === 'PUBLIC_REFUND' && p.reason === reason);
 
 /**
- * A payout paid. Burned and not started, it may be waiting for the treasury's own coins (a sweep, the change of the
- * payment before it) to be mined: a block then, as time would bring.
+ * A payout paid. Not started, it may be waiting for the treasury's own coins (a sweep, the change of the payment before
+ * it) to be mined: a block then, as time would bring.
  */
 async function paid(d: Deal, find: (rows: Payout[]) => Payout | undefined, what: string, ms = 60_000): Promise<Payout> {
   let rows: Payout[] = [];
@@ -215,14 +220,14 @@ async function paid(d: Deal, find: (rows: Payout[]) => Payout | undefined, what:
       rows = await payoutsOf(d);
       const r = find(rows);
       if (r?.status === 'PAID') return r;
-      if (r?.status === 'BURNED' && r.network === NET && (await count(pg`select count(*) as n from bitcoin_payments where withdrawal_id = ${r.id}`)) === 0) await mine(1);
+      if (r && ['REQUESTED', 'BURNED'].includes(r.status) && r.network === NET && (await count(pg`select count(*) as n from bitcoin_payments where withdrawal_id = ${r.id}`)) === 0) await mine(1);
       return null;
     }, ms, 1_000);
   } catch (e) { throw new Error(`${(e as Error).message}; its rows: ${showRows(rows)}`); }
 }
 
 /** One Bitcoin payout against what it states: the 0.2%, a miner fee within the cap, and the net in the payee's wallet. */
-async function checkPayout(d: Deal, p: Payout, gross: bigint, wallet: string, what: string): Promise<bigint> {
+async function checkPayout(d: Deal, p: Payout, gross: bigint, wallet: string, what: string, platformPays = 0n): Promise<bigint> {
   const [g, fee, net] = [units(p.gross), units(p.fee), units(p.net)];
   const minerFee = fee - feeOf(gross, WITHDRAW_FEE_BPS);
   check(`${what}: ${show(gross)} BTC, less 0.2% and a miner fee of ${show(minerFee)}, to the stamped wallet on ${NET}`,
@@ -232,7 +237,10 @@ async function checkPayout(d: Deal, p: Payout, gross: bigint, wallet: string, wh
   let spent = 0n;
   for (const i of tx.vin) spent += toSats((await btc<any>('getrawtransaction', [i.txid, 1])).vout[i.vout].value);
   const took = spent - tx.vout.reduce((t: bigint, o: any) => t + toSats(o.value), 0n);
-  check(`${what}: miners took ${took} sat, within the ${minerFee * SAT} stated (half as much again, for one input more)`, took > 0n && took <= minerFee * SAT && minerFee * SAT <= took * 3n);
+  if (platformPays > 0n) {
+    check(`${what}: miners took ${took} sat, more than the ${minerFee * SAT} stated, the rest within the ${platformPays} the platform may add`,
+      took > minerFee * SAT && took <= minerFee * SAT + platformPays);
+  } else check(`${what}: miners took ${took} sat, within the ${minerFee * SAT} stated (half as much again, for one input more)`, took > 0n && took <= minerFee * SAT && minerFee * SAT <= took * 3n);
   const toPayee = tx.vout.filter((o: any) => o.scriptPubKey.address === wallet).map((o: any) => toSats(o.value));
   same(`${what}: its transaction pays that wallet the net, to the satoshi, once`, toPayee, [net * SAT]);
   return net;
@@ -278,7 +286,7 @@ async function closeBooks(): Promise<void> {
   const inTreasury = await satsAt(treasury());
   const [flow] = await pg`select (select coalesce(sum(amount_sats), 0) from bitcoin_sweeps where state = 'CONFIRMED')::text as swept,
     (select coalesce(sum(net_sats + fee_sats), 0) from bitcoin_payments where state = 'CONFIRMED')::text as paid`;
-  same('the treasury holds, to the satoshi, what was swept less what was paid and its miner fees', inTreasury, BigInt(flow.swept) - BigInt(flow.paid));
+  same('the treasury holds, to the satoshi, what was swept less what was paid and its miner fees', inTreasury, BigInt(flow.swept) - BigInt(flow.paid) + byHand);
   const supply = await mbtcSupply();
   check(`every mBTC is backed by bitcoin in the treasury (${toBtc(inTreasury)} BTC for ${show(supply)} mBTC)`, inTreasury >= supply * SAT);
 
@@ -289,6 +297,8 @@ async function closeBooks(): Promise<void> {
   check('the map: the hot wallet holds no money that is nobody\'s, in either', c.btcHotWalletEqualsPayouts === true && c.hotWalletEqualsAccounts === true, JSON.stringify(c));
   check('the map: no payout stuck or held', c.noStuckPayouts === true && c.heldPublicPayouts === 0, JSON.stringify(c));
   const r = (await op.call('GET', '/v1/rails/reserves')).find((x: any) => x.network === NET);
+  const [over] = await pg`select coalesce(sum(greatest(0, fee_sats - (ceiling_sats - platform_fee_sats))), 0)::text as n from bitcoin_payments where state = 'CONFIRMED'`;
+  same('the reserve report counts the miner fee the platform paid above the quotes', String(r?.platformFeeSats), over.n);
   check('the reserve report covers mBTC', r?.covered === true && r.currency === 'BTC' && units(r.backing) === supply && units(r.owed) === 0n && units(r.held) === inTreasury / SAT, JSON.stringify(r));
 }
 
@@ -596,7 +606,141 @@ async function explorer(st: Stack, op: Session) {
   await paid(usd, refundFor('BUFFER'), 'the rest of the USD guaranty fund');
 }
 
-const SCENARIOS = { deposit, deal, cancel, reorg, crash, explorer } as const;
+/** The treasury's own key, which this script gave the engine: all it holds, split into outputs of `each` satoshis (the last takes the rest). */
+async function splitTreasury(each: bigint): Promise<number> {
+  const cfg = bitcoinRailConfig()!;
+  const params = bitcoinAddressParams(cfg.network);
+  const script = p2tr(utils.pubSchnorr(cfg.treasuryKey), undefined, params).script;
+  const coins = (await btc<any>('scantxoutset', ['start', [`addr(${treasury()})`]])).unspents as Array<{ txid: string; vout: number; amount: number }>;
+  const total = coins.reduce((t, c) => t + toSats(c.amount), 0n);
+  const n = Number(total / each) - 1;
+  const fee = BigInt(58 * coins.length + 43 * n + 50) * 3n;
+  const tx = new Transaction();
+  for (const c of coins) tx.addInput({ txid: c.txid, index: c.vout, witnessUtxo: { script, amount: toSats(c.amount) }, tapInternalKey: utils.pubSchnorr(cfg.treasuryKey) });
+  for (let i = 0; i < n; i++) tx.addOutputAddress(treasury(), i === n - 1 ? total - fee - each * BigInt(n - 1) : each, params);
+  tx.sign(cfg.treasuryKey);
+  tx.finalize();
+  await btc('sendrawtransaction', [tx.hex]);
+  byHand -= fee;
+  await mine(1);
+  return n;
+}
+
+/** 7. A treasury in many small outputs: a payout is paid with the platform's allowance, not started beyond it, and paid once a larger output comes. */
+async function outputs(st: Stack, op: Session) {
+  const d = await openDeal(op, 'BTC', '0.05');
+  await fundAndActivate(st, d);
+  await settleBitcoin();
+  const hot = new ethers.Wallet(process.env.SECUREX_HOT_WALLET_KEY!).address;
+  const row = async (seq: number) => (await pg`select id, status, burn_tx, redemption_ref from securex_withdrawals where deal_id = ${d.id} and purpose = 'PUBLIC_PAYOUT' and milestone_seq = ${seq}`)[0] ?? null;
+
+  // --- its quote does not cover the outputs it needs, and the allowance does.
+  console.log(`  the treasury is split into ${await splitTreasury(200_000n)} outputs`);
+  const used = said(st, 'sat of miner fee above the quote of a payout');
+  await release(d, 1);
+  const p1 = await paid(d, forMilestone(1), 'milestone 1, with the allowance');
+  const net1 = await checkPayout(d, p1, tranche(d, 1), d.payoutWallet, 'with the allowance, milestone 1', DEFAULT_MAX_PLATFORM_FEE);
+  check('the platform\'s share is raised in the error log', said(st, 'sat of miner fee above the quote of a payout') > used);
+  await settleBitcoin();
+
+  // --- an allowance too small for it: held, nothing burned.
+  const held = 'a payout is not started, nothing of it is burned';
+  await st.engine.kill();
+  await st.engine.start({ RAILS_BITCOIN_MAX_PLATFORM_FEE: '10' });
+  let net2: bigint;
+  try {
+    console.log(`  the treasury is split into ${await splitTreasury(150_000n)} outputs, and the allowance is 10 sat`);
+    const before = said(st, held);
+    await release(d, 2);
+    await until('the payout to be recorded', () => row(2));
+    await until('the engine to say it is not started', async () => said(st, held) > before);
+    const passes = () => count(pg`select extract(epoch from updated_at) * 1000 as n from rail_cursors where name = ${`bitcoin:${NET}`}`);
+    const at = await passes();
+    await until('two more passes', async () => (await passes()) > at + 4_000);
+    const waiting = (await row(2))!;
+    check('beyond the allowance a payout is not started: requested, nothing burned', waiting.status === 'REQUESTED' && waiting.burn_tx === null, JSON.stringify(waiting));
+    const rest = await payoutsOf(d).then(refundFor('BUFFER'));
+    same('its mBTC is still in the hot wallet, and no payment is planned', [(await mbtc(hot)) - (rest?.status === 'REQUESTED' ? units(rest.gross) : 0n), await count(pg`select count(*) as n from bitcoin_payments where redemption_ref = ${waiting.redemption_ref}`)], [tranche(d, 2), 0]);
+
+    // --- one output large enough, as an operator would send.
+    await pay(treasury(), 2_200_000n);
+    byHand += 2_200_000n;
+    const p2 = await paid(d, forMilestone(2), 'milestone 2, one large output sent');
+    net2 = await checkPayout(d, p2, tranche(d, 2), d.payoutWallet, 'one large output sent, milestone 2');
+    await paid(d, refundFor('BUFFER'), 'the rest of the guaranty fund');
+    await settleBitcoin();
+  } finally {
+    await st.engine.kill();
+    await st.engine.start().catch((e) => check('the engine starts again with the allowance of always', false, String(e)));
+  }
+  same('the seller\'s wallet holds the two payouts, to the satoshi: the customer paid none of it', await satsAt(d.payoutWallet), (net1 + net2) * SAT);
+}
+
+/** 8. A deposit opened while its buyer's address closes: whichever is first, no deposit is left on a closed address. */
+async function closing(st: Stack, op: Session) {
+  const key = async (d: Deal) => (await pg`select closed_at from signing_keys where deal_id = ${d.id} and subject_id = ${d.buyer.userId}`)[0].closed_at;
+  const intents = (d: Deal) => count(pg`select count(*) as n from deposit_intents where deal_id = ${d.id}`);
+  const callOff = async (d: Deal) => {
+    const r = await answer(d.buyer, 'POST', `/v1/deals/${d.id}/cancel`, { refundPermit: await returnPermit(d.buyer, d.buyerVault, d.id) });
+    if (r.status !== 200) throw new Error(`not cancelled: ${r.status} ${JSON.stringify(r.body)}`);
+  };
+
+  // --- opened first: the deal is over, and its buyer's address stays open for what the deposit may still bring.
+  const a = await openDeal(op, 'BTC', '0.02');
+  const dep = await openDeposit(a);
+  await callOff(a);
+  await until('its seller\'s address to be closed', async () => (await pg`select closed_at from signing_keys where deal_id = ${a.id} and subject_id = ${a.seller.userId}`)[0].closed_at !== null);
+  check('a deposit opened before the deal was called off keeps the buyer\'s address open', (await key(a)) === null);
+  await pay(dep.address, BigInt(dep.sats));
+  await mine(1);
+  const back = await paid(a, refundFor('REFUND'), 'what came after the deal was over');
+  await checkPayout(a, back, depositNet(BigInt(dep.sats) / SAT), a.refundWallet, 'paid after the deal was over, the deposit');
+
+  // --- closed first: the route is stopped at the explorer, past its own checks; the deal is called off and its address closed.
+  let caught: Awaited<ReturnType<typeof answer>> | null = null;
+  let d!: Deal;
+  for (let i = 0; i < 6 && !caught; i++) {
+    d = await openDeal(op, 'BTC', '0.02');
+    // Just after a pass, so the next question to the explorer is the route's and not the next pass's.
+    const asked = st.door.seen.length;
+    await until('a pass', async () => st.door.seen.length > asked, 30_000, 20);
+    await until('its end', async () => Date.now() - st.door.seen[st.door.seen.length - 1].at > 250, 30_000, 20);
+    const held = st.door.hold((m, path) => m === 'GET' && path === '/block-height/0');
+    const opening = answer(d.buyer, 'POST', `/v1/deals/${d.id}/securex/deposits`, { amount: '0.01' });
+    await held.caught;
+    try {
+      await callOff(d);
+      await until('the buyer\'s address to be closed', async () => (await key(d)) !== null, 6_000);
+    } catch { held.end('pass'); await opening; continue; } // it was a pass that was held: another try
+    held.end('pass');
+    caught = await opening;
+  }
+  check('a deposit being opened as the address closed is refused, and nothing is written', caught?.status === 409 && caught.body.code === 'DEAL_CLOSED' && (await intents(d)) === 0, JSON.stringify(caught));
+}
+
+/** 9. A BTC deal signed hybrid, ECDSA and ML-DSA-65, as the devnet signs: created, funded, released and paid. */
+async function hybrid(st: Stack, op: Session) {
+  const verifier = await pqVerifier(process.env.SECUREX_ESCROW!);
+  await st.engine.kill();
+  await st.engine.start({ SECUREX_HYBRID: 'ml-dsa-65', SECUREX_PQ_VERIFIER: verifier });
+  // Kept on for what follows in this run: an open hybrid deal needs its verifier.
+  const d = await openDeal(op, 'BTC', '0.05');
+  same('the deal is hybrid', (await d.buyer.call('GET', `/v1/deals/${d.id}/securex/pq`)).scheme, 2);
+  const f = await fundAndActivate(st, d);
+  const binding = await sx().pqBindingOf(chainDealId(d.id));
+  check('and so is its escrow: bound to the ML-DSA-65 verifier and the three seats\' keys', binding.verifier.toLowerCase() === verifier.toLowerCase() && binding.commitments.every((x: string) => BigInt(x) !== 0n), JSON.stringify(binding));
+  const nets: bigint[] = [];
+  for (const seq of [1, 2]) {
+    await release(d, seq);
+    nets.push(await checkPayout(d, await paid(d, forMilestone(seq), `milestone ${seq}`), tranche(d, seq), d.payoutWallet, `hybrid, milestone ${seq}`));
+    await mine(1);
+  }
+  const rest = await checkPayout(d, await paid(d, refundFor('BUFFER'), 'the rest of the guaranty fund'), d.buffer - d.fee + f.credited - d.toFund, d.refundWallet, 'hybrid, the rest of the guaranty fund');
+  await mine(1);
+  same('both wallets hold what they are owed, to the satoshi', [await satsAt(d.payoutWallet), await satsAt(d.refundWallet)], [(nets[0] + nets[1]) * SAT, rest * SAT]);
+}
+
+const SCENARIOS = { deposit, deal, cancel, reorg, crash, explorer, outputs, closing, hybrid } as const;
 export type ScenarioName = keyof typeof SCENARIOS;
 
 /** Run one scenario and close the books after it. True when every check of it passed. */
