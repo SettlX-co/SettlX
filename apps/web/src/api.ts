@@ -476,8 +476,10 @@ export interface BitcoinDepositProgress {
   at: number | null;
   payBy: string; creditUntil: string;
 }
+/** Bitcoin that came for a deal and is not credited: after its address's time limit, or too small. */
+export interface BitcoinUncredited { late: Array<{ txid: string; amount: string }>; tooSmall: Array<{ txid: string; amount: string }> }
 /** What the buyer of a deal in BTC is to do now, all its deposits together. */
-export interface BitcoinFunding {
+export interface BitcoinFunding extends BitcoinUncredited {
   step: 'funded' | 'open' | 'pay' | 'wait' | 'new_address';
   pay: {
     depositId: string; address: string; sats: string; amount: string; paymentRequest: string;
@@ -490,7 +492,6 @@ export interface BitcoinFunding {
   following: string | null;
   /** Seen and not counted yet, in BTC. */
   onItsWay: string;
-  late: Array<{ txid: string; amount: string }>; tooSmall: Array<{ txid: string; amount: string }>;
 }
 export interface WithdrawalLatest {
   requestedAt: string | null; passSeconds: number;
@@ -574,6 +575,14 @@ export interface UnconfirmedPayout {
   id: string; status: 'PAID' | 'BURNED'; network: RailNetwork; destination: string; amount: string; net: string; currency: 'BTC';
   dealId: string | null; purpose: string; party: string; milestoneSeq: number | null; redemptionRef: string; payment: BitcoinPayment;
 }
+/** The same for SettlX, over every deal: the latest, and how many in all. */
+export interface UncreditedPayments {
+  total: number;
+  rows: Array<{
+    txid: string; vout: number; network: RailNetwork; amount: string; kind: 'late' | 'too_small'; seenAt: string;
+    deal: { id: string; reference: string | null } | null;
+  }>;
+}
 /** What giving up a Bitcoin sweep or payment answers when it was done; a refusal carries NOT_ABANDONED and the reason. */
 export interface BitcoinAbandon { ok: true; abandoned: true; already?: boolean; reason: string; sweepId?: string; withdrawalId?: string }
 
@@ -592,6 +601,8 @@ export interface DealPayouts {
    * Bitcoin miner fee to fall (MINER_FEE) or to be known (NO_FEE_QUOTE).
    */
   heldAmounts?: Array<{ party: 'SELLER' | 'BUYER'; amount: string; reason: 'MINER_FEE' | 'NO_FEE_QUOTE' }>;
+  /** A deal in BTC, to its buyer and operators, in every state: what came and is not credited, nor refunded by itself. */
+  uncredited?: BitcoinUncredited;
 }
 
 export type ComplianceRead =
@@ -1319,6 +1330,8 @@ export const api = {
   stuckPayouts: () => req<StuckPayout[]>('GET', '/v1/rails/withdrawals/stuck'),
   /** SettlX operators: Bitcoin payouts sent and not confirmed. */
   unconfirmedBitcoinPayouts: () => req<UnconfirmedPayout[]>('GET', '/v1/rails/bitcoin/unconfirmed'),
+  /** SettlX operators: bitcoin that came too late or too small to be credited. */
+  uncreditedBitcoin: () => req<UncreditedPayments>('GET', '/v1/rails/bitcoin/uncredited'),
   dealPayouts: (dealId: string) => req<DealPayouts>('GET', `/v1/deals/${dealId}/payouts`),
   retryPayout: (id: string) => req<{ ok: boolean }>('POST', `/v1/rails/withdrawals/${id}/retry`, {}),
   /** Give a stuck payout back to the account it came from (passkey). */

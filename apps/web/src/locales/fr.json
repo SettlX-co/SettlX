@@ -2512,8 +2512,9 @@
       "newTitle": "Ne payez plus l’adresse qui vous a été donnée",
       "newBody": "Elle a atteint sa limite de temps : un paiement envoyé maintenant ne serait pas compté. Oubliez-la si vous l’avez notée, et obtenez-en une nouvelle ici.",
       "newButton": "Obtenir une nouvelle adresse",
-      "late": "{{amount}} BTC sont arrivés après la limite de temps de leur adresse : ils n’ont pas été comptés. SettlX les a : contactez-les avec cette transaction.",
-      "tooSmall": "{{amount}} BTC sont arrivés, trop peu pour être comptés. Cela ne réduit pas ce que vous avez à envoyer."
+      "late": "{{amount}} BTC sont arrivés après la limite de temps de leur adresse : ils n’ont pas été comptés et ne sont pas remboursés tout seuls. SettlX les a : contactez-les avec cette transaction.",
+      "tooSmall": "{{amount}} BTC sont arrivés, trop peu pour être comptés. Cela ne réduit pas ce que vous avez à envoyer.",
+      "tooSmallAfter": "{{amount}} BTC sont arrivés, trop peu pour être comptés, et ne sont pas remboursés tout seuls. Contactez SettlX avec cette transaction."
     },
     "pay": {
       "title": "Envoyez exactement ce montant",
@@ -2634,7 +2635,16 @@
       "unconfirmedHint": "Envoyés, en attente de Bitcoin : il n’y a normalement rien à faire. Un bouton n’apparaît que sur un versement qui ne pourra jamais être confirmé.",
       "heldTitle": "Versements Bitcoin retenus",
       "heldCount": "Versements Bitcoin retenus : {{count}}. Leur paiement n’a pas abouti et est retenté tout seul",
-      "heldHint": "Un versement Bitcoin est retenu quand son paiement n’a pas abouti : le portefeuille est rarement en cause. SettlX réessaie toutes les quelques minutes. Il n’y a quelque chose à faire que si un bouton apparaît : son paiement ne pourra jamais être confirmé, et l’abandonner permet de payer de nouveau le versement."
+      "heldHint": "Un versement Bitcoin est retenu quand son paiement n’a pas abouti : le portefeuille est rarement en cause. SettlX réessaie toutes les quelques minutes. Il n’y a quelque chose à faire que si un bouton apparaît : son paiement ne pourra jamais être confirmé, et l’abandonner permet de payer de nouveau le versement.",
+      "uncredited": "Bitcoins reçus et non crédités",
+      "uncreditedHint": "Ils sont arrivés après la limite de temps de leur adresse, ou étaient trop petits. Rien ne les renvoie tout seul : voyez avec l’acheteur du deal, qui les voit aussi.",
+      "uncreditedKind": {
+        "late": "trop tard",
+        "too_small": "trop petit"
+      },
+      "seenAgo": "vu il y a {{age}}",
+      "noDeal": "aucun deal",
+      "uncreditedMore": "Les {{shown}} derniers sur {{total}}."
     },
     "rescue": {
       "button": "Abandonner…",
@@ -2666,7 +2676,9 @@
     },
     "testOthers": "Testnet4 et Signet sont d’autres réseaux, même si leurs adresses se ressemblent : des bitcoins envoyés là-bas n’arrivent jamais.",
     "cancel": {
-      "refund": "Tous les bitcoins que vous avez déjà envoyés pour ce deal reviennent à votre portefeuille de remboursement sur {{chain}}, moins les frais de transfert de {{transfer}} %, pris une fois à l’entrée et une fois à la sortie, et les frais de minage Bitcoin du jour. L’annulation n’arrête pas un paiement que Bitcoin n’a pas encore confirmé : il est remboursé une fois confirmé, ce qui peut prendre une heure ou plus. Un remboursement trop petit pour les frais de minage attend qu’ils baissent. N’envoyez plus rien. Votre coffre de clés peut vous demander de signer d’abord le permis de remboursement."
+      "refund": "Les bitcoins comptés sur ce deal reviennent à votre portefeuille de remboursement sur {{chain}}, moins les frais de transfert de {{transfer}} %, pris une fois à l’entrée et une fois à la sortie, et les frais de minage Bitcoin du jour. L’annulation n’arrête pas un paiement que Bitcoin n’a pas encore confirmé : il est remboursé une fois confirmé, ce qui peut prendre une heure ou plus. Un remboursement trop petit pour les frais de minage attend qu’ils baissent. N’envoyez plus rien. Votre coffre de clés peut vous demander de signer d’abord le permis de remboursement.",
+      "uncounted": "{{amount}} BTC ne reviennent pas tout seuls : ils sont arrivés trop tard ou étaient trop petits pour être comptés. Contactez SettlX à ce sujet, avec les transactions affichées sur cette page.",
+      "uncountedUnknown": "Un paiement arrivé trop tard, ou trop petit pour être compté, ne revient pas tout seul : contactez SettlX à ce sujet."
     }
   }
 }

@@ -1,14 +1,14 @@
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { CheckCircle2, AlertTriangle } from 'lucide-react';
-import { api, type BridgeMap as Map, type StuckPayout, type UnconfirmedPayout } from './api';
+import { api, type BridgeMap as Map, type StuckPayout, type UnconfirmedPayout, type UncreditedPayments } from './api';
 import { Spinner } from './components/Loading';
 import { fmtAmount, fmtMoney } from './format';
 import { railLabel } from './rail-names';
 import { useSession } from './session';
 import { fmtBtc } from './btc';
 import { BtcChainRows, BtcSecurexCard } from './BtcReserves';
-import { BtcPaymentLine, BtcSweeps, BtcUnconfirmed } from './BtcOperator';
+import { BtcPaymentLine, BtcSweeps, BtcUnconfirmed, BtcUncreditedList } from './BtcOperator';
 
 const m = (v: string) => fmtMoney(v, 2);
 
@@ -27,6 +27,7 @@ export function BridgeMap() {
   const { session } = useSession();
   const [map, setMap] = useState<Map | null>(null);
   const [stuck, setStuck] = useState<StuckPayout[]>([]);
+  const [uncredited, setUncredited] = useState<UncreditedPayments | null>(null);
   const [unconfirmed, setUnconfirmed] = useState<UnconfirmedPayout[]>([]);
   const [busy, setBusy] = useState('');
   const [note, setNote] = useState('');
@@ -40,6 +41,7 @@ export function BridgeMap() {
   const loadPayouts = () => {
     void api.stuckPayouts().then(setStuck).catch(() => {});
     void api.unconfirmedBitcoinPayouts().then(setUnconfirmed).catch(() => {});
+    void api.uncreditedBitcoin().then(setUncredited).catch(() => {});
   };
   const gaveUp = (text: string) => { setNote(text); loadPayouts(); };
   useEffect(() => {
@@ -192,6 +194,7 @@ export function BridgeMap() {
           {heldBtc.map(heldRow)}
         </div>
       )}
+      <BtcUncreditedList list={uncredited} />
       <BtcUnconfirmed rows={unconfirmed} canAct={canAct} onDone={gaveUp} />
       {note && <p className="text-sm">{note}</p>}
     </section>

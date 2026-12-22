@@ -1,4 +1,5 @@
-import type { BitcoinFunding } from './api';
+import type { BitcoinFunding, BitcoinUncredited } from './api';
+import { addBtc } from './btc';
 
 /**
  * What the buyer of a deal in BTC is shown. The server works out the step from
@@ -43,6 +44,11 @@ export function markSent(marks: SentMarks, pay: Pay, now: number): SentMarks {
 export function unmark(marks: SentMarks, pay: Pay): SentMarks {
   const { [keyOf(pay)]: _gone, ...rest } = marks;
   return rest;
+}
+
+/** What of the bitcoin sent for a deal neither counts nor comes back by itself, in BTC; null when that is not known. */
+export function uncountedTotal(u: BitcoinUncredited | null | undefined): string | null {
+  return u ? addBtc([...u.late, ...u.tooSmall].map((p) => p.amount)) : null;
 }
 
 /** The server's payment link, only when it says the very address and amount on the screen. */

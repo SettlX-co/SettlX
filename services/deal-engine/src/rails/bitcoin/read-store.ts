@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, or, sql } from 'drizzle-orm';
 import { db, schema } from '../../db/client';
 import type { BitcoinCreditState } from './deposits';
 import type { SeenPayment } from './deposit-progress';
@@ -46,10 +46,34 @@ export async function unconfirmedPayouts(network: string) {
   const w = schema.securexWithdrawals;
   const rows = await db.select({ payment: p, withdrawal: w }).from(p).innerJoin(w, eq(w.redemptionRef, p.redemptionRef))
     .where(and(
-      eq(p.network, network), inArray(w.status, ['PAID', 'BURNED']),
-      inArray(p.state, ['SIGNED', 'BROADCAST', 'REORGED_AFTER_PAY', 'ABANDONED_CONFLICTED']),
+      eq(p.network, network),
+      or(
+        and(inArray(w.status, ['PAID', 'BURNED']), inArray(p.state, ['SIGNED', 'BROADCAST', 'REORGED_AFTER_PAY'])),
+        // BURNED again, it was retried: the next pass prepares its payment afresh.
+        and(eq(w.status, 'PAID'), eq(p.state, 'ABANDONED_CONFLICTED')),
+      ),
     )).orderBy(asc(p.createdAt));
   return rows.map((r) => ({ payment: toPayment(r.payment), withdrawal: r.withdrawal }));
+}
+
+/**
+ * Payments that came and are not credited: too late (EXPIRED_INTENT) or too small (DUST), the late ones first, newest first,
+ * `limit` of them, and how many there are in all.
+ */
+export async function uncreditedPayments(network: string, limit: number) {
+  const c = schema.bitcoinDepositCredits;
+  const i = schema.depositIntents;
+  const which = and(eq(c.network, network), inArray(c.state, ['EXPIRED_INTENT', 'DUST']));
+  const [[n], rows] = await Promise.all([
+    db.select({ total: sql<number>`count(*)::int` }).from(c).where(which),
+    db.select({ txid: c.txid, vout: c.vout, sats: c.sats, state: c.state, seenAt: c.createdAt, dealId: i.dealId })
+      .from(c).leftJoin(i, eq(i.id, c.depositId)).where(which)
+      .orderBy(desc(sql`${c.state} = 'EXPIRED_INTENT'`), desc(c.createdAt), asc(c.txid), asc(c.vout)).limit(limit),
+  ]);
+  return {
+    total: n?.total ?? 0,
+    rows: rows.map(({ state, ...r }) => ({ ...r, kind: state === 'DUST' ? 'too_small' as const : 'late' as const })),
+  };
 }
 
 /** The network's open sweep (one at most), and when it was planned. */

@@ -53,8 +53,8 @@ import { bitcoinPaymentRequest } from './rails/bitcoin/fees';
 import { payoutTooSmall, refundsTooSmall } from './rails/bitcoin/minimum';
 import { reservesView } from './rails/reserves/view';
 import { bitcoinPaymentStore, bitcoinSweepStore } from './rails/bitcoin/store';
-import { bitcoinDepositFacts, bitcoinDepositView, bitcoinPaymentsOf, bitcoinSweepsOf, bitcoinUnconfirmedOf, type BitcoinDepositView } from './rails/bitcoin/views';
-import { bitcoinFunding, bitcoinOnItsWay } from './rails/bitcoin/funding-view';
+import { bitcoinDepositFacts, bitcoinDepositView, bitcoinPaymentsOf, bitcoinSweepsOf, bitcoinUnconfirmedOf, bitcoinUncreditedOf, type BitcoinDepositView } from './rails/bitcoin/views';
+import { bitcoinFunding, bitcoinOnItsWay, bitcoinUncredited } from './rails/bitcoin/funding-view';
 import { depositProgressVisibleTo } from './rails/bitcoin/deposit-progress';
 import { BITCOIN_PASS_LOCK_NAMESPACE, bitcoinAlarms } from './rails/bitcoin/tick';
 import {
@@ -1953,6 +1953,8 @@ app.get('/v1/deals/:id/payouts', { preHandler: requireAuth }, async (req, reply)
   const hide = hidesSellerMoney(viewerOf((req as any).user, deal), deal.b2bRole);
   const shown = hide ? rows.filter((w) => w.party === 'BUYER') : rows;
   const waiting = await publicMoneyWaiting(deal);
+  // The buyer's own money, so not for the seller: what came for a BTC deal and is not credited, whatever state the deal is in.
+  const btc = partyOf((req as any).user, deal) === 'SELLER' ? null : await btcDepositsOf(deal);
   return reply.send({
     network: deal.chain ?? null,
     // What the amounts below are in, when not dollars.
@@ -1962,6 +1964,7 @@ app.get('/v1/deals/:id/payouts', { preHandler: requireAuth }, async (req, reply)
     // A BTC deal's amounts the Bitcoin miner fee holds, not anyone's wallet: MINER_FEE (too small for it now) or
     // NO_FEE_QUOTE (none to be had now). Tried again every pass.
     ...(isBtcDeal(deal) ? { heldAmounts: waiting.held.filter((w) => !hide || w.party === 'BUYER') } : {}),
+    ...(btc ? { uncredited: bitcoinUncredited(btc) } : {}),
     payouts: shown.map((w) => ({
       id: w.id, purpose: w.purpose, party: w.party, milestoneSeq: w.milestoneSeq, reason: w.reason, network: w.network, destination: w.destination,
       gross: f(w.gross), fee: f(w.fee), net: f(w.net), status: w.status, payTx: w.payTx, error: w.error,
@@ -7503,6 +7506,20 @@ app.get('/v1/rails/bitcoin/unconfirmed', { preHandler: requireSettlx }, async (_
     id: w.id, status: w.status, network: w.network, destination: w.destination, amount: f(w.gross), net: f(w.net), currency: BTC.code,
     dealId: w.dealId, purpose: w.purpose, party: w.party, milestoneSeq: w.milestoneSeq, redemptionRef: w.redemptionRef, payment,
   })));
+});
+
+/** Bitcoin that came for a deal and is not credited, too late or too small: SettlX's to settle with its buyer. SettlX operators. */
+app.get('/v1/rails/bitcoin/uncredited', { preHandler: requireSettlx }, async (_req, reply) => {
+  const lists = await Promise.all(bitcoinRails().map((a) => bitcoinUncreditedOf(a.network)));
+  const rows = lists.flatMap((l) => l.rows);
+  const references = new Map<string, string | null>();
+  for (const id of new Set(rows.flatMap((r) => (r.dealId ? [r.dealId] : [])))) {
+    references.set(id, (await repo.get(id).catch(() => null))?.reference ?? null);
+  }
+  return reply.send({
+    total: lists.reduce((s, l) => s + l.total, 0),
+    rows: rows.map(({ dealId, ...r }) => ({ ...r, deal: dealId ? { id: dealId, reference: references.get(dealId) ?? null } : null })),
+  });
 });
 
 app.post('/v1/rails/withdrawals/:id/retry', { preHandler: requireSettlx }, async (req, reply) => {

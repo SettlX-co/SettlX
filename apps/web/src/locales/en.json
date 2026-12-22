@@ -2512,8 +2512,9 @@
       "newTitle": "Do not pay the address you were given",
       "newBody": "It has reached its time limit: a payment sent to it now would not be counted. Forget it if you saved it, and get a new one here.",
       "newButton": "Get a new address",
-      "late": "{{amount}} BTC came after the time limit of its address, so it was not counted. SettlX has it: contact them with this transaction.",
-      "tooSmall": "{{amount}} BTC came, too small to be counted. It does not reduce what you have to send."
+      "late": "{{amount}} BTC came after the time limit of its address, so it was not counted, and it is not refunded by itself. SettlX has it: contact them with this transaction.",
+      "tooSmall": "{{amount}} BTC came, too small to be counted. It does not reduce what you have to send.",
+      "tooSmallAfter": "{{amount}} BTC came, too small to be counted, and it is not refunded by itself. Contact SettlX with this transaction."
     },
     "pay": {
       "title": "Send exactly this amount",
@@ -2634,7 +2635,16 @@
       "unconfirmedHint": "Sent, and waiting for Bitcoin: there is normally nothing to do. A button shows only on one that can never confirm.",
       "heldTitle": "Held Bitcoin payouts",
       "heldCount": "Bitcoin payouts held: {{count}}. Their payment did not go through, and is tried again by itself",
-      "heldHint": "A Bitcoin payout is held when its payment did not go through: the wallet is rarely the reason. SettlX tries it again every few minutes. There is something to do only when a button shows: its payment can never confirm, and giving it up lets the payout be paid again."
+      "heldHint": "A Bitcoin payout is held when its payment did not go through: the wallet is rarely the reason. SettlX tries it again every few minutes. There is something to do only when a button shows: its payment can never confirm, and giving it up lets the payout be paid again.",
+      "uncredited": "Bitcoin received and not credited",
+      "uncreditedHint": "It came after the time limit of its address, or was too small. Nothing sends it back by itself: agree with the buyer of the deal, who sees it too.",
+      "uncreditedKind": {
+        "late": "too late",
+        "too_small": "too small"
+      },
+      "seenAgo": "seen {{age}} ago",
+      "noDeal": "no deal",
+      "uncreditedMore": "Showing the latest {{shown}} of {{total}}."
     },
     "rescue": {
       "button": "Give it up…",
@@ -2666,7 +2676,9 @@
     },
     "testOthers": "Testnet4 and Signet are other networks, though their addresses look the same: bitcoin sent there never arrives.",
     "cancel": {
-      "refund": "All the bitcoin you already sent for it comes back to your refund wallet on {{chain}}, less the {{transfer}}% transfer fee, taken once on the way in and once on the way out, and the Bitcoin miner fee of the day. Cancelling does not stop a payment Bitcoin has not confirmed yet: it is refunded once confirmed, which can take an hour or more. A refund too small for the miner fee waits until the fee falls. Send nothing more. Your key vault may ask you to sign the refund permit first."
+      "refund": "The bitcoin counted on this deal comes back to your refund wallet on {{chain}}, less the {{transfer}}% transfer fee, taken once on the way in and once on the way out, and the Bitcoin miner fee of the day. Cancelling does not stop a payment Bitcoin has not confirmed yet: it is refunded once confirmed, which can take an hour or more. A refund too small for the miner fee waits until the fee falls. Send nothing more. Your key vault may ask you to sign the refund permit first.",
+      "uncounted": "{{amount}} BTC does not come back by itself: it came too late or was too small to be counted. Contact SettlX about it, with the transactions shown on this page.",
+      "uncountedUnknown": "A payment that came too late, or was too small to be counted, does not come back by itself: contact SettlX about it."
     }
   }
 }

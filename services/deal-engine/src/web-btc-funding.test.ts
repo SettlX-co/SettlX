@@ -9,6 +9,7 @@ const web = loadWeb<{
   btcScreen: (f: Funding, marks: Marks, now: number) => { show: 'none' | 'open' | 'new_address' | 'pay' | 'marked' | 'wait'; pay: Funding['pay']; follow: string | null; sentAt?: number };
   markSent: (marks: Marks, pay: NonNullable<Funding['pay']>, now: number) => Marks;
   unmark: (marks: Marks, pay: NonNullable<Funding['pay']>) => Marks;
+  uncountedTotal: (u: { late: Array<{ amount: string }>; tooSmall: Array<{ amount: string }> } | null | undefined) => string | null;
   safeLink: (pay: NonNullable<Funding['pay']>) => string | null;
 }>('btc-funding.ts');
 
@@ -74,6 +75,13 @@ describe('what the buyer of a BTC deal is shown', () => {
   it('forgets marks older than any address', () => {
     const pay = engine([dep()], now).pay!;
     expect(Object.keys(web.markSent({ 'old:1': now - 40 * 24 * HOUR, 'recent:1': now - HOUR }, pay, now)).sort()).toEqual([`d1:${pay.sats}`, 'recent:1'].sort());
+  });
+
+  it('adds up what a cancellation does not give back, and tells nothing of it from not knowing', () => {
+    const f = engine([dep([paid(90n, 'DUST'), paid(5_000_000n, 'EXPIRED_INTENT', 'b')])], now);
+    expect(web.uncountedTotal(f)).toBe('0.0500009');
+    expect(web.uncountedTotal(engine([dep([paid(6_000_000n, 'CREDITED')])], now))).toBe('0');
+    expect(web.uncountedTotal(undefined)).toBeNull();
   });
 
   it('gives the payment link only when it says the address and the amount shown', () => {

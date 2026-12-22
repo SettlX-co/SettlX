@@ -1391,6 +1391,7 @@ export const bitcoinDepositCredits = pgTable('bitcoin_deposit_credits', {
   outpointUniq: unique('bitcoin_deposit_credits_outpoint_unique').on(t.network, t.txid, t.vout),
   byState: index('bitcoin_deposit_credits_state_idx').on(t.network, t.state),
   bySweep: index('bitcoin_deposit_credits_sweep_idx').on(t.sweepId),
+  byDeposit: index('bitcoin_deposit_credits_deposit_idx').on(t.depositId),
 }));
 
 /**

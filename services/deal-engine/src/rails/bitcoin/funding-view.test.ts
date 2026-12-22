@@ -1,7 +1,7 @@
 import { depositGross, depositNet } from '../fees';
 import { BITCOIN_CREDIT_WINDOW_DAYS, type BitcoinCreditState } from './deposits';
 import { btcDepositSplit } from './fees';
-import { LEAST_SENDABLE_SATS, PAY_MARGIN_MS, bitcoinDeadlines, bitcoinFunding, bitcoinOnItsWay, type BtcDepositFacts } from './funding-view';
+import { LEAST_SENDABLE_SATS, PAY_MARGIN_MS, bitcoinDeadlines, bitcoinFunding, bitcoinOnItsWay, bitcoinUncredited, type BtcDepositFacts } from './funding-view';
 import type { SeenPayment } from './deposit-progress';
 
 const NET = 'bitcoin-testnet';
@@ -105,6 +105,16 @@ describe('what the buyer of a BTC deal is to do now', () => {
     const small = deposit({ net: 50_000n });
     expect(btcDepositSplit(BigInt(show([small]).pay!.sats)).net).toBe(50_000n);
     expect(show([{ ...small, payments: [paid(BigInt(show([small]).pay!.sats))] }])).toMatchObject({ step: 'open', following: 'd1' });
+  });
+});
+
+describe('what came and will not be credited, whatever became of the deal', () => {
+  it('names every late and too-small payment, on a credited deposit too, and nothing else', () => {
+    const [ok, dust, late, pendingLate] = [paid(ASKED, 'CREDITED'), paid(90n, 'DUST'), paid(5_000_000n, 'EXPIRED_INTENT', at(31)), paid(6_000_000n, 'PENDING', at(31))];
+    expect(bitcoinUncredited([deposit({ id: 'd2', payments: [ok, dust] }), deposit({ address: OLD, payments: [late, pendingLate] })])).toEqual({
+      late: [{ txid: late.txid, amount: '0.05' }, { txid: pendingLate.txid, amount: '0.06' }], tooSmall: [{ txid: dust.txid, amount: '0.0000009' }],
+    });
+    expect(bitcoinUncredited([deposit({ payments: [ok, paid(1n, 'HELD'), paid(1n), paid(1n, 'REORGED_AFTER_CREDIT')] })])).toEqual({ late: [], tooSmall: [] });
   });
 });
 

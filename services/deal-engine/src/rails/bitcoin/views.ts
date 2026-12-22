@@ -2,9 +2,10 @@ import { ethers } from 'ethers';
 import { BTC } from '@settlx/shared';
 import type { BitcoinAdapter } from './adapter';
 import { bitcoinDepositProgress, type BitcoinDepositProgress } from './deposit-progress';
+import { btcDecimal } from './fees';
 import { bitcoinDeadlines, type BtcDepositFacts } from './funding-view';
 import { ChainProofs, bitcoinPaymentView, bitcoinSweepView, type BitcoinPaymentView, type BitcoinSweepView, type Proofs } from './operator-view';
-import { lastDepositTip, openSweepRow, paymentsByRef, paymentsOfDeposits, unconfirmedPayouts } from './read-store';
+import { lastDepositTip, openSweepRow, paymentsByRef, paymentsOfDeposits, uncreditedPayments, unconfirmedPayouts } from './read-store';
 
 /** What the routes send of the Bitcoin rail, read from its tables: the thin part between server.ts and the views. */
 
@@ -58,6 +59,15 @@ export async function bitcoinUnconfirmedOf(a: BitcoinAdapter) {
   return Promise.all((await unconfirmedPayouts(a.network)).map(async ({ payment, withdrawal }) => ({
     withdrawal, payment: await bitcoinPaymentView(payment, withdrawal, p),
   })));
+}
+
+/** The most the operators' list of uncredited payments shows of a rail: anyone can send dust to an address. */
+const UNCREDITED_SHOWN = 100;
+
+/** The payments of a rail that came and are not credited, in BTC, each with its deal. */
+export async function bitcoinUncreditedOf(network: string) {
+  const { total, rows } = await uncreditedPayments(network, UNCREDITED_SHOWN);
+  return { total, rows: rows.map(({ sats, seenAt, ...r }) => ({ ...r, network, amount: btcDecimal(sats), seenAt: seenAt.toISOString() })) };
 }
 
 /** The open sweep of a rail: none, or the one. */

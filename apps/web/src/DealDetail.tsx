@@ -53,6 +53,7 @@ import { canResignRider } from './b2b-sale-actions';
 import { SelectModal } from './components/SelectModal';
 import { fmtAmount, fmtMoney } from './format';
 import { btcTranches, fmtBtc, isPositive } from './btc';
+import { uncountedTotal } from './btc-funding';
 import { isBtcDeal } from './btc-deal';
 import { TestNetworkNotice } from './components/TestNetworkNotice';
 import { RailsPanel } from './RailsPanel';
@@ -246,6 +247,8 @@ export function DealDetail({ id, onBack, onProfile, onOpenDeal }: {
   const [resignErr, setResignErr] = useState('');
   // The buyer calling off a deal that is not funded yet, after a confirmation.
   const [cancelOpen, setCancelOpen] = useState(false);
+  // On a deal in BTC: what of the buyer's bitcoin a cancellation does not give back; null while that is not known.
+  const [uncounted, setUncounted] = useState<string | null>(null);
   const [cancelBusy, setCancelBusy] = useState(false);
   const [cancelErr, setCancelErr] = useState('');
   const [audit, setAudit] = useState<{
@@ -947,7 +950,12 @@ export function DealDetail({ id, onBack, onProfile, onOpenDeal }: {
               )}
               {buyerCanCancel && (
                 <button disabled={!!busy || cancelBusy} className="btn border-red-500/40 hover:border-red-400 hover:text-red-300"
-                  onClick={() => { setCancelErr(''); setCancelOpen(true); }}>
+                  onClick={() => {
+                    setCancelErr(''); setCancelOpen(true);
+                    if (!btc) return;
+                    setUncounted(null);
+                    api.dealPayouts(id).then((p) => setUncounted(uncountedTotal(p.uncredited))).catch(() => { /* said as not known */ });
+                  }}>
                   {t('dealDetail.cancelDeal')}
                 </button>
               )}
@@ -1049,6 +1057,11 @@ export function DealDetail({ id, onBack, onProfile, onOpenDeal }: {
               {btc ? t('btc.cancel.refund', { chain: chainName, transfer: 0.2 })
                 : publicCrypto ? t('dealDetail.cancel.publicRefund', { chain: chainName })
                 : publicFiat ? t('dealDetail.cancel.fiatRefund') : t('dealDetail.cancel.secureRefund')}
+            </p>
+          )}
+          {btc && state === 'ACCEPTED' && (uncounted === null || isPositive(uncounted)) && (
+            <p className="text-amber-700 dark:text-amber-300 text-sm">
+              {uncounted === null ? t('btc.cancel.uncountedUnknown') : t('btc.cancel.uncounted', { amount: uncounted })}
             </p>
           )}
           {cancelErr && <p className="text-red-600 dark:text-red-400 text-sm">{cancelErr}</p>}

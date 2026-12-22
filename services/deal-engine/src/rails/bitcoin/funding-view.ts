@@ -55,7 +55,20 @@ export function bitcoinOnItsWay(deposits: BtcDepositFacts[], now: Date): bigint 
   }, 0n);
 }
 
-export interface BitcoinFunding {
+/** Payments that came and are not credited, in BTC: after their address lapsed (an operator decides), or too small to be. */
+export interface BitcoinUncredited {
+  late: Array<{ txid: string; amount: string }>;
+  tooSmall: Array<{ txid: string; amount: string }>;
+}
+
+/** Every one of them on a deal's deposits, credited ones included: the buyer is told whatever became of the deal since. */
+export function bitcoinUncredited(deposits: BtcDepositFacts[]): BitcoinUncredited {
+  const named = (keep: (d: BtcDepositFacts, p: SeenPayment) => boolean) =>
+    deposits.flatMap((d) => d.payments.filter((p) => keep(d, p)).map((p) => ({ txid: p.txid, amount: btcDecimal(p.sats) })));
+  return { late: named(late), tooSmall: named((_d, p) => p.state === 'DUST') };
+}
+
+export interface BitcoinFunding extends BitcoinUncredited {
   step: 'funded' | 'open' | 'pay' | 'wait' | 'new_address';
   /** `pay` only: the address to pay, exactly what to send now, the link that says both, and until when. `rest`: a part has come already. */
   pay: {
@@ -65,21 +78,15 @@ export interface BitcoinFunding {
   following: string | null;
   /** What was seen and is not credited yet, in BTC. */
   onItsWay: string;
-  /** Payments that came after their address lapsed: not credited, an operator decides. */
-  late: Array<{ txid: string; amount: string }>;
-  /** Payments too small to be credited. */
-  tooSmall: Array<{ txid: string; amount: string }>;
 }
 
 /** `deposits` newest first; `shortfall` what the deal address still lacks, in mBTC units. */
 export function bitcoinFunding(i: { deposits: BtcDepositFacts[]; shortfall: bigint; now: Date }): BitcoinFunding {
   const flying = i.deposits.flatMap(inFlight);
-  const named = (keep: (d: BtcDepositFacts, p: SeenPayment) => boolean) =>
-    i.deposits.flatMap((d) => d.payments.filter((p) => keep(d, p)).map((p) => ({ txid: p.txid, amount: btcDecimal(p.sats) })));
   const view = {
     pay: null, following: i.deposits.find((d) => inFlight(d).length)?.id ?? null,
     onItsWay: btcDecimal(flying.reduce((s, p) => s + p.sats, 0n)),
-    late: named(late), tooSmall: named((_d, p) => p.state === 'DUST'),
+    ...bitcoinUncredited(i.deposits),
   };
   if (i.shortfall <= 0n) return { ...view, step: 'funded' };
   const missing = i.shortfall - netOf(flying);

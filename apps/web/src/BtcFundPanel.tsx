@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import type { BitcoinFunding, DealFunding } from './api';
+import type { BitcoinFunding, BitcoinUncredited, DealFunding } from './api';
 import { fmtBtc, isPositive } from './btc';
 import { btcScreen, markSent, unmark, type SentMarks } from './btc-funding';
 import { BtcPayCard } from './BtcPayCard';
@@ -25,14 +25,18 @@ function Uncounted({ text, network, txid }: { text: string; network: string; txi
   );
 }
 
-/** What came and was not counted, said for as long as the deal is being funded: too late, or too small. */
-export function BtcUncounted({ network, bitcoin }: { network: string; bitcoin: BitcoinFunding }) {
+/** What came and was not counted, too late or too small, and what to do about it: in every state of the deal. */
+export function BtcUncounted({ network, uncredited, funding }: {
+  network: string; uncredited: BitcoinUncredited;
+  /** The deal is still being paid in: a payment too small then leaves as much to send. */
+  funding: boolean;
+}) {
   const { t } = useTranslation();
   return (
-    <>
-      {bitcoin.late.map((p) => <Uncounted key={p.txid} network={network} txid={p.txid} text={t('btc.fund.late', { amount: fmtBtc(p.amount) })} />)}
-      {bitcoin.tooSmall.map((p) => <Uncounted key={p.txid} network={network} txid={p.txid} text={t('btc.fund.tooSmall', { amount: fmtBtc(p.amount) })} />)}
-    </>
+    <div className="mt-4 space-y-2">
+      {uncredited.late.map((p) => <Uncounted key={p.txid} network={network} txid={p.txid} text={t('btc.fund.late', { amount: fmtBtc(p.amount) })} />)}
+      {uncredited.tooSmall.map((p) => <Uncounted key={p.txid} network={network} txid={p.txid} text={t(funding ? 'btc.fund.tooSmall' : 'btc.fund.tooSmallAfter', { amount: fmtBtc(p.amount) })} />)}
+    </div>
   );
 }
 

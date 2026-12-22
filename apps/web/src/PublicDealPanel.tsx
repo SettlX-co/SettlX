@@ -125,6 +125,8 @@ export function PublicDealPanel({ deal, me, finalise, busy: actionBusy, onApprov
   const myWallet = iAmBuyer ? deal.buyerRefundWallet : deal.sellerPayoutWallet;
   const fundedOrBeyond = !beforeFunding && !['DRAFT', 'PROPOSED'].includes(deal.state);
   const fullyDeposited = !!funding && !isPositive(funding.shortfall);
+  // Said to the buyer whatever became of the deal, cancelled included: it is their bitcoin, and nothing sends it back by itself.
+  const uncredited = btc && iAmBuyer ? payouts?.uncredited ?? funding?.bitcoin : undefined;
   const approved = !!finalise && finalise.approvals.some((a) => a.approver === 'BUYER');
   const defaultReason = kind === 'stellar' ? t('rails.public.reasonStellar') : t('rails.public.reasonGeneric');
 
@@ -160,6 +162,9 @@ export function PublicDealPanel({ deal, me, finalise, busy: actionBusy, onApprov
         )}
       </div>
 
+      {uncredited && (uncredited.late.length > 0 || uncredited.tooSmall.length > 0)
+        && <BtcUncounted network={chain} uncredited={uncredited} funding={beforeFunding && !fullyDeposited} />}
+
       {/* ---- the seller before funding ---- */}
       {!iAmBuyer && beforeFunding && (
         <p className="mt-5 text-sm text-cream-dim">{t('rails.public.sellerWaiting', { chain: chainName })}</p>
@@ -183,7 +188,6 @@ export function PublicDealPanel({ deal, me, finalise, busy: actionBusy, onApprov
             ? t('btc.fund.needs', { needed: fmtBtc(funding.needed), balance: fmtBtc(funding.balance), fee: feePct(deal.feeBps) })
             : t('rails.public.needs', { needed: m(funding.needed), balance: m(funding.balance), fee: feePct(deal.feeBps) })}</p>
 
-          {btc && funding.bitcoin && <BtcUncounted network={chain} bitcoin={funding.bitcoin} />}
           {fullyDeposited ? (
             <div className="rounded-xl border border-gold/30 p-4 space-y-2">
               <p className="text-sm flex items-center gap-1.5"><Check size={14} className="text-emerald-600 dark:text-emerald-400" />{t('rails.public.arrived')}</p>

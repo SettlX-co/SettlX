@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { api } from './api';
-import type { BitcoinPayment, BitcoinSweep, RailNetwork, UnconfirmedPayout } from './api';
+import type { BitcoinPayment, BitcoinSweep, RailNetwork, UnconfirmedPayout, UncreditedPayments } from './api';
 import { fmtBtc } from './btc';
 import { rescueRefusal, type Rescue } from './btc-rescue';
 import { railLabel, txUrl } from './rail-names';
@@ -98,6 +98,31 @@ export function BtcSweeps({ network, sweeps, canAct, onDone }: { network: RailNe
       {s.abandon && <GiveUp action="sweep" id={s.id} canAct={canAct} onDone={onDone} />}
     </div>
   ));
+}
+
+/** Bitcoin that came for a deal and is not credited: nothing in SettlX sends it back, so it is a person's to settle with the buyer. */
+export function BtcUncreditedList({ list }: { list: UncreditedPayments | null }) {
+  const { t } = useTranslation();
+  const age = useAge();
+  if (!list?.rows.length) return null;
+  return (
+    <div className="space-y-2">
+      <h3 className="text-cream font-medium">{t('btc.ops.uncredited')}</h3>
+      <p className="text-cream-dim text-sm">{t('btc.ops.uncreditedHint')}</p>
+      <ul className="rounded-xl border border-ink-600 divide-y divide-ink-600/50">
+        {list.rows.map((p) => (
+          <li key={`${p.txid}:${p.vout}`} className="flex flex-wrap items-baseline gap-x-4 gap-y-1 p-3 text-sm">
+            <span className="text-cream">{fmtBtc(p.amount)} BTC</span>
+            <span className={p.kind === 'late' ? 'text-amber-700 dark:text-amber-300' : 'text-cream-dim'}>{t(`btc.ops.uncreditedKind.${p.kind}`)}</span>
+            <span className="text-cream-dim font-mono text-xs">{p.deal ? p.deal.reference ?? p.deal.id.slice(0, 8) : t('btc.ops.noDeal')}</span>
+            <span className="text-cream-dim text-xs">{t('btc.ops.seenAgo', { age: age(p.seenAt) })}</span>
+            <TxLink network={p.network} txid={p.txid} />
+          </li>
+        ))}
+      </ul>
+      {list.total > list.rows.length && <p className="text-cream-dim text-xs">{t('btc.ops.uncreditedMore', { shown: list.rows.length, total: list.total })}</p>}
+    </div>
+  );
 }
 
 /** Payouts sent and not confirmed: a dead one is in no other list, since its row says paid. */

@@ -4,11 +4,11 @@
  * network name and removed after.
  */
 import { randomUUID } from 'node:crypto';
-import { eq, inArray } from 'drizzle-orm';
+import { eq, inArray, sql } from 'drizzle-orm';
 import { db, pg, schema } from '../../db/client';
 import { txidOf } from './fake-chain.fixture';
 import { bitcoinOnItsWay } from './funding-view';
-import { lastDepositTip, openSweepRow, paymentsByRef, paymentsOfDeposits, unconfirmedPayouts } from './read-store';
+import { lastDepositTip, openSweepRow, paymentsByRef, paymentsOfDeposits, uncreditedPayments, unconfirmedPayouts } from './read-store';
 import { bitcoinCreditStore, bitcoinPaymentStore, bitcoinSweepStore } from './store';
 import { bitcoinDepositFacts, bitcoinDepositView, bitcoinPaymentsOf } from './views';
 import type { BitcoinPaymentRecord, BitcoinPaymentState } from './payments';
@@ -69,6 +69,38 @@ suite('what the Bitcoin screens read', () => {
     expect(new Date(v.payBy).getTime()).toBeLessThan(new Date(v.creditUntil).getTime());
   });
 
+  it('lists what came too late or too small with its deal, late first, newest first, and how many there are beyond the limit', async () => {
+    const net = `${NET}-unc`;
+    const dealId = randomUUID();
+    const intentId = randomUUID();
+    const put = (label: string, state: string, days: number, depositId: string | null = intentId) => db.insert(schema.bitcoinDepositCredits).values({
+      network: net, depositRef: `ref:${net}:${label}`, depositId, intentId: depositId, address: 'a', txid: hex(`unc-${label}`), vout: 0, sats: BIG, state,
+      lastSeenTip: 1, createdAt: new Date(Date.now() - days * 86_400_000),
+    });
+    try {
+      await db.insert(schema.depositIntents).values({
+        id: intentId, userId: randomUUID(), dealId, accountRef: `acc:${net}`, origin: 'o', currency: 'BTC', declaredAmount: '1', quotedFee: '0', quotedNet: '1',
+        network: net, recipient: '0x1', expiresAt: new Date(),
+      });
+      await put('dust', 'DUST', 0); await put('old', 'EXPIRED_INTENT', 3); await put('new', 'EXPIRED_INTENT', 1, null); await put('fine', 'CREDITED', 0);
+      const all = await uncreditedPayments(net, 10);
+      expect(all.total).toBe(3);
+      expect(all.rows.map((r) => [r.txid, r.kind, r.dealId, r.sats])).toEqual([
+        [hex('unc-new'), 'late', null, BIG], [hex('unc-old'), 'late', dealId, BIG], [hex('unc-dust'), 'too_small', dealId, BIG],
+      ]);
+      expect(await uncreditedPayments(net, 1)).toMatchObject({ total: 3, rows: [{ txid: hex('unc-new') }] });
+      expect(await uncreditedPayments(`${net}-none`, 10)).toEqual({ total: 0, rows: [] });
+    } finally {
+      await db.delete(schema.bitcoinDepositCredits).where(eq(schema.bitcoinDepositCredits.network, net));
+      await db.delete(schema.depositIntents).where(eq(schema.depositIntents.id, intentId));
+    }
+  });
+
+  it('finds the payments of a deposit by an index: a screen asks every few seconds', async () => {
+    const rows = await db.execute(sql`SELECT indexdef FROM pg_indexes WHERE tablename = 'bitcoin_deposit_credits'`) as unknown as Array<{ indexdef: string }>;
+    expect(rows.some((r) => /\(deposit_id\)/.test(r.indexdef))).toBe(true);
+  });
+
   const payment = async (label: string, state: BitcoinPaymentState, status: string) => {
     const store = bitcoinPaymentStore(NET);
     const wid = randomUUID();
@@ -99,6 +131,7 @@ suite('what the Bitcoin screens read', () => {
     await payment('done', 'CONFIRMED', 'PAID');
     const reorged = await payment('reorged', 'REORGED_AFTER_PAY', 'PAID');
     const left = await payment('left', 'ABANDONED_CONFLICTED', 'PAID');
+    await payment('retried', 'ABANDONED_CONFLICTED', 'BURNED');
     const byRef = await paymentsByRef([planned.redemptionRef, held.redemptionRef, '0xnone']);
     expect([...byRef.keys()].sort()).toEqual([planned.redemptionRef, held.redemptionRef].sort());
     expect(byRef.get(held.redemptionRef)!.inputs[0].sats).toBe(BIG);

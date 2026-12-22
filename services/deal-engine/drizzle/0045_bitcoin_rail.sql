@@ -56,6 +56,9 @@ CREATE INDEX IF NOT EXISTS "bitcoin_deposit_credits_state_idx" ON "bitcoin_depos
 --> statement-breakpoint
 CREATE INDEX IF NOT EXISTS "bitcoin_deposit_credits_sweep_idx" ON "bitcoin_deposit_credits" ("sweep_id");
 --> statement-breakpoint
+-- A deposit's own payments: the buyer's screen asks for them every few seconds.
+CREATE INDEX IF NOT EXISTS "bitcoin_deposit_credits_deposit_idx" ON "bitcoin_deposit_credits" ("deposit_id");
+--> statement-breakpoint
 -- A sweep of credited deposits into the treasury: the signed transaction and its txid are written before it is
 -- broadcast, it is only ever re-sent as recorded, and at most one per network is open (PLANNED or BROADCAST).
 -- ABANDONED: given up by an operator once the chain shows it nowhere and none of its inputs spent (sweep.ts

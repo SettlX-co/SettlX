@@ -82,6 +82,8 @@ describe('a payout row on Bitcoin', () => {
       const offered = (await bitcoinPaymentView(await t.record(), t.row, t.proofs())).abandon;
       const act = offered === 'unsigned' ? abandonUnsignedAsOperator : abandonConflictedAsOperator;
       const at = `${state} on a ${status} row, ${dead ? 'dead' : 'alive'}`;
+      // Given up, and put back in the queue by Retry: the next pass pays it afresh. The engine would take it out again.
+      if (state === 'ABANDONED_CONFLICTED' && status === 'BURNED') { expect([at, offered]).toEqual([at, null]); continue; }
       if (offered) expect([at, (await act(t.op, REF)).status]).toEqual([at, 200]);
       else {
         // Not offered: refused, or already given up with nothing left to change.
@@ -107,6 +109,16 @@ describe('a payout row on Bitcoin', () => {
     const off = await bitcoinPaymentView(await t.record(), t.row, null);
     expect(off.abandon).toBeNull();
     expect(off).not.toHaveProperty('unchecked');
+  });
+});
+
+describe('after a dead payment is given up and Retry is pressed', () => {
+  it('offers nothing while the row waits for the next pass', async () => {
+    const t = await setup();
+    t.kill();
+    expect(await abandonConflictedAsOperator(t.op, REF)).toMatchObject({ status: 200 });
+    t.row.status = 'BURNED'; // POST /v1/rails/withdrawals/:id/retry
+    expect(await bitcoinPaymentView(await t.record(), t.row, t.proofs())).toMatchObject({ state: 'ABANDONED_CONFLICTED', abandon: null });
   });
 });
 
