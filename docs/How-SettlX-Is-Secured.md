@@ -2,7 +2,7 @@
 
 *Plain-language explanation. No cryptography background needed.*
 
-> **Circulation:** internal and partner use. Section 5 lists what is live and what is
+> **Circulation:** internal and partner use. Section 6 lists what is live and what is
 > still being built. Do not publish externally until everything there is green.
 
 ---
@@ -11,7 +11,7 @@
 
 Your money sits in an escrow that needs **two signatures out of three** to move —
 yours, your counterparty's and SettlX's — and SettlX only holds one of them. Your
-documents are encrypted, each with its own key. The public ledger records that a
+documents are encrypted before they are stored. The public ledger records that a
 payment happened and how much, but **never who you are, what you are shipping, or
 where it is going**.
 
@@ -28,6 +28,10 @@ Every deal runs in one of two modes, agreed with SettlX before you trade:
 
 There is a limit to that confidentiality, and this document is specific about where
 it is. Section 3 is the part most vendors leave out.
+
+We are also preparing for **quantum computers**, which may one day break the locks most
+of the internet uses. The signatures on your escrow and the way back into your key vault
+already have a second lock of a new kind. Section 4 says which parts, and which not.
 
 ---
 
@@ -219,15 +223,17 @@ Information about a deal lives in four places. Each is protected differently.
 
 ### Documents — contracts, bills of lading, LCs, inspection photos
 
-Every document is encrypted with its **own individual key**, before it leaves our
-systems. There is no master key that opens everything.
+Every document is encrypted before it is stored, and is held outside any public
+storage. A stolen backup of the files, or a copy of the database, yields unreadable data.
 
-That matters because it limits damage. If a key is ever compromised, it exposes the
-documents that key protects — not the archive. A stolen backup, a leaked
-configuration file, or a copy of the database yields unreadable data.
+**Today all deal documents are encrypted under one key**, kept in SettlX's key manager
+and in no file or configuration. So that key is worth protecting above most others: if it
+were ever compromised together with the stored files, it would open all of them. A key for
+each document, tied to its deal, is not built yet *(section 6)*. The identity documents you
+give us to be verified are already apart: each customer's are under a key of their own.
 
-Each document is also cryptographically tied to the deal it belongs to. A file lifted
-from one deal cannot be slipped into another; the decryption simply fails.
+Each document also carries a fingerprint of its content, so a file that was altered or
+swapped does not match its record.
 
 ### Deal details — the commercial substance
 
@@ -284,7 +290,7 @@ size happened on a certain date. You cannot see who, or what for.
 SettlX, and no node answers anyone outside the platform: there is no public access
 point to query it. Your own balance is shown to you by the platform, for your own
 wallet and nothing else. What does stay public is the money entering and leaving
-through Stellar or Ethereum *(section 3.1)*.
+through Stellar, Ethereum or Bitcoin *(section 3.1)*.
 
 ---
 
@@ -306,7 +312,7 @@ amount moved on some date between two anonymous addresses. They cannot connect i
 you, your counterparty, or your cargo.
 
 *On SecureX* this applies to the deposits and withdrawals on the public chains (a
-deposit arriving on Stellar or Ethereum, a payout leaving it), not to the deal itself:
+deposit arriving on Stellar, Ethereum or Bitcoin, a payout leaving it), not to the deal itself:
 the SecureX ledger, where the deal settles, is read by the platform alone.
 
 **The one caution:** anyone who already knows your escrow address can read that
@@ -329,7 +335,8 @@ logged with the person, the document, and the reason, and unusual bulk access ra
 an alert.
 
 In private mode this lasts while the deal does. Once a closed deal is erased, its
-documents and terms can no longer be opened by anyone, SettlX included; what remains
+documents are deleted and the key to its terms is destroyed, so neither can be opened by
+anyone, SettlX included; what remains
 is the compliance record *(section 2)*, which holds none of them. A public deal is
 never erased, so this access lasts as long as the deal is kept.
 
@@ -401,7 +408,63 @@ to date just before a deal goes, and a deal whose record cannot be kept is not e
 
 ---
 
-## 4. What this adds up to
+## 4. Quantum computers: what is protected, and what is not
+
+### Why this matters before they exist
+
+Most of the locks on the internet rest on sums that an ordinary computer cannot do and a
+large quantum computer could. No machine able to break them exists today. Two things make
+it worth acting now:
+
+- **What is copied today can be opened later.** Someone can record encrypted traffic, or
+  steal an encrypted backup, and simply wait.
+- **A signature can be forged** by whoever can work out the secret key behind it. An
+  escrow that moves on signatures has to think about that before the day comes.
+
+### Two locks instead of one
+
+New kinds of lock, built to resist quantum computers, were standardised in 2024. They are
+young, and young locks sometimes turn out to have flaws. So we do not replace the old lock
+with the new one: we use **both, and both must be opened**. If quantum computers break the
+old one, the new one still holds. If a flaw is found in the new one, the old one still
+holds.
+
+| What | What that means for you |
+|---|---|
+| **The signatures on your escrow** | You, your counterparty and SettlX each sign with both kinds of key at once. The escrow itself refuses a signature that has only the old kind. A forger would have to break both. |
+| **The connection to SettlX** | What passes between your browser and us is closed with both kinds of lock, so a recording made today should stay closed. Current browsers do this by themselves; an old one gets the old lock only. |
+| **The way back into your key vault** | If you lose your security key, your vault is rebuilt from two of three sealed parts. Each part is sealed twice, once with each kind of lock, so a stolen copy of our database does not open them, now or later. |
+| **What we store** | Documents, deal details and records use a kind of encryption that quantum computers do not break at the strength we use. Nothing had to change. |
+
+You have nothing to do. Your browser makes and uses the new keys on its own.
+
+### What is not protected
+
+- **The public blockchains.** Stellar, Ethereum and Bitcoin still use the old kind of
+  signature. So does the money held there, on its way in or out and in our vaults. Those
+  networks have to change first; no company can do it for them.
+- **Your security key** (the passkey you sign in with) uses the old kind of signature, as
+  all of them do today. Your vault does not rest on that signature: it is opened by a
+  secret the security key works out, which is of the kind quantum computers do not break.
+- **The keys SettlX runs SecureX with**, including the one that creates the tokens that
+  mirror your deposits, are still of the old kind. The double signature protects what
+  leaves your escrow, not these.
+- **What came before.** Deals opened before 12 December 2026 and vaults created before
+  14 December 2026 keep the single lock they were created with.
+
+### What we do not claim
+
+We do not call SettlX "quantum-safe" or "quantum-proof". The program that checks the new
+signatures was written by others and **has had no outside audit yet**; it runs on our test
+network only until it has. And researchers are still testing the new locks: work published
+in 2026 describes a possible line of attack on this family, one that is far out of reach
+at the sizes used. That is exactly why we never rely on them alone, and why the escrow can
+use a different one for new deals: a second, built on entirely different mathematics, is
+already installed beside the first.
+
+---
+
+## 5. What this adds up to
 
 For a counterparty worried that a trade will be traced back to them, here is the
 honest picture.
@@ -429,7 +492,7 @@ And inside SettlX, after a private deal closes and is erased:
 
 ---
 
-## 5. What is live today, and what is still being built
+## 6. What is live today, and what is still being built
 
 Confidence in the above depends on knowing which parts are running.
 
@@ -440,7 +503,8 @@ Confidence in the above depends on knowing which parts are running.
 | Refund window: once it has passed, SettlX's key no longer counts | **Live** on SecureX. On Stellar the buyer can also refund alone after the deadline |
 | Public and private modes; public deals paid out automatically to the wallet or bank account named on the deal | **Live on the devnet** |
 | Hash-chained audit log with verification | **Live** |
-| Document encryption (individual key per document) | **Live** |
+| Document encryption | **Live**, under one key for all deal documents; each customer's identity documents have a key of their own |
+| An individual key per document, tied to its deal | **Not built yet** |
 | Field-level encryption of deal content and PII | **Partly wired** — core tables done, several remaining |
 | Encrypted documents held outside public storage | **Live** for new documents. Documents stored before the move are still on public IPFS, encrypted |
 | Document access control (who may open what) | **In progress** — being hardened, not yet complete |
@@ -454,7 +518,10 @@ Confidence in the above depends on knowing which parts are running.
 | SecureX ledger readable by the platform alone (no public node access) | **Live** |
 | SettlX financing part of a deal from its own lender wallet, never client money; repaid first from what the deal returns; crypto deals only | **Live on the devnet** |
 | Back-to-back deals: one escrow, which pays the supplier's share of each released sale milestone to SettlX for the supplier in the release itself; each party seeing only their own deal; the supplier's deal erased at close | **Live on the devnet**. The trader's key never holds the supplier's money. SettlX makes the last payment to the supplier, from its own wallet. The escrow's new part is not yet externally audited |
-| Key custody moved to HSM/KMS | **Planned** |
+| Two kinds of signature on the escrow, against quantum computers *(section 4)* | **Live on the devnet** for new deals on SecureX. The program that checks them is not yet externally audited |
+| Connection protected against being recorded now and opened later *(section 4)* | **Live on the devnet**, with any browser that supports it |
+| Recovery of your key vault sealed with both kinds of lock *(section 4)* | **Live on the devnet** for new vaults |
+| Platform keys held in a dedicated key manager instead of in files | **Live on the devnet**, on the same server as the application. A server of its own is needed before production |
 
 **The custody row deserves a plain explanation.** Section 1's promise — *SettlX cannot
 move your money on its own* — depends on the buyer and the seller each holding their
@@ -480,4 +547,5 @@ today."*
 - `Confidentiality-Position.md` — the detailed argument for why Stellar, aimed at
   technical reviewers who ask about privacy chains
 - `Technical Architecture.md` — system architecture and diagrams
+- `Key-Vault.md` — how your keys are held and recovered, for a technical reader
 - `Security-Assessment-2026-08.md` — the assessment the in-progress items come from

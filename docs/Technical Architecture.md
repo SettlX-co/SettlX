@@ -236,7 +236,7 @@ A8).
 SettlX as signers. But the parties' Stellar wallets are custodial by default, so
 SettlX's software signs for the buyer's and seller's seats and the two-of-three rule
 is enforced by the application rather than by the contract
-(`How-SettlX-Is-Secured.md`, section 5).
+(`How-SettlX-Is-Secured.md`, section 6).
 
 ## The fiat rail
 
@@ -461,7 +461,8 @@ destroyed verifiably. Each deal is split in two:
   confirmed by counsel), then destroyed: its secret and payload are deleted, so it
   can never be decrypted again, and the platform log records that it was.
 - the **commercial content**: the description, terms, milestones' wording,
-  documents and history. Encrypted under the deal's own key, and erased with it.
+  documents and history. Encrypted under the deal's own key, and erased with it. Stored
+  document files are the exception: they share one key (`doc-crypto.ts`), and are deleted.
 
 **Erasing a closed private deal.** Only private deals are erased (a public deal is
 kept for good), and only where `SECUREX_ERASE=on` and compliance records are kept. When the escrow has closed the deal (Settled or Refunded), nothing is left on
