@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { Address, Keypair, nativeToScVal } from '@stellar/stellar-sdk';
+import { Address, Keypair, StrKey, hash, nativeToScVal, xdr } from '@stellar/stellar-sdk';
 import { notSent, NotSent } from '../outcome';
 import { assetBalance, type StellarRail } from '../stellar';
 import { invoke, readContract, type InvokeDeps } from '../soroban';
@@ -37,7 +37,7 @@ const TOKEN_DECIMALS = 7; // a Stellar Asset Contract counts in stroops
 const KIND_NONE = 0;
 const KIND_VAULT = 1;
 /**
- * A proposal's deadline: the runner records it, and the envelope's maxTime
+ * A proposal's deadline (and a vault creation's): the runner records it, and the envelope's maxTime
  * never passes it (soroban.ts), so a proposal not found on the chain after
  * it never will be. Covers the co-signer's answer (75 s at most) and the
  * envelope's two minutes, with room to spare.
@@ -57,6 +57,23 @@ export function ownerZeroKeypair(vault: VaultRow, serverSecret: string): Keypair
     throw new NotSent(`owner-0 key for vault ${vault.id} does not parse`);
   }
 }
+
+/** The address at which `registry` builds a vault for `saltHex`: known before it is built, from the registry and the salt alone. */
+export function vaultAddressOf(passphrase: string, registry: string, saltHex: string): string {
+  const from = new xdr.ContractIdPreimageFromAddress({ address: new Address(registry).toScAddress(), salt: Buffer.from(saltHex, 'hex') });
+  return StrKey.encodeContract(hash(xdr.HashIdPreimage.envelopeTypeContractId(new xdr.HashIdPreimageContractId({
+    networkId: hash(Buffer.from(passphrase)), contractIdPreimage: xdr.ContractIdPreimage.contractIdPreimageFromAddress(from),
+  })).toXDR()));
+}
+
+/** A vault asked for whose creation has not been seen through: its owner 0, its salt, and when it can no longer land (ms). */
+interface Opening { owner0: Keypair; salt: string; until: number }
+/**
+ * Openings not seen through, by registry. Kept for the process and not in the
+ * driver, which is built again for every pass. Lost in a restart: the vault,
+ * if it landed, is then one nobody holds owner 0 of, and empty for good.
+ */
+const openings = new Map<string, Opening>();
 
 export function stellarReserveDriver(
   rail: StellarRail, registry: string, decimals: number, expected: ExpectedKeys,
@@ -101,6 +118,19 @@ export function stellarReserveDriver(
     return Buffer.from(id as Uint8Array).toString('hex');
   };
 
+  /** The vault at `address`, checked to be the one opened with `owner0`, as the runner stores it. */
+  const opened = async (address: string, owner0: Keypair) => {
+    // The owners the vault itself was built with, in their fixed order [server, cosigner, cold].
+    const owners = ((await readFn(d, address, 'owners', [])) as string[]).map(String);
+    if (owners.length !== 3 || owners[0] !== owner0.publicKey()) {
+      openings.delete(registry); // not ours, and never will be
+      throw new Error(`vault ${address} is not owned by the owner 0 kept here`);
+    }
+    const delay = Number(await readFn(d, registry, 'delay', []));
+    openings.delete(registry);
+    return { address, owners, serverSecret: owner0.secret(), activeAt: new Date(Date.now() + delay * 1000) };
+  };
+
   return {
     network: 'stellar-testnet',
     oneOutflowPerVault: false,
@@ -127,6 +157,15 @@ export function stellarReserveDriver(
     vaultBalance: async (address) => fromStroops(await readFn(d, sac, 'balance', [addr(address)])),
 
     async createVault() {
+      // One sent earlier whose outcome was never read: it may have landed, and its owner 0 is held only here. Asking for
+      // another with a new key would leave it behind and pay for it again, every pass for as long as the answer stays unreadable.
+      const earlier = openings.get(registry);
+      if (earlier) {
+        const address = vaultAddressOf(rail.passphrase, registry, earlier.salt);
+        if (Number(await readFn(d, registry, 'kind_of', [addr(address)])) === KIND_VAULT) return opened(address, earlier.owner0);
+        if (Date.now() <= earlier.until) throw new Error(`create_vault: vault ${address}: its outcome is not known yet; looked up again next pass`);
+        openings.delete(registry); // it never landed, and no longer can
+      }
       // The pair the registry would stamp now (keys(): cosigner, cold): never one SettlX does not hold, or the
       // vault's other two owners could be the multisig's (`keys` event). Read before anything is sent.
       const keys = await readFn(d, registry, 'keys', []);
@@ -135,14 +174,16 @@ export function stellarReserveDriver(
       if (!isSettlxPair(expected, cosigner, cold)) throw new ForeignStampedKeys('stellar-testnet', cosigner, cold, expected, 'registry');
       const owner0 = Keypair.random();
       const salt = randomBytes(32).toString('hex');
-      const { value } = await invokeFn(d, registry, 'create_vault',
-        [addr(rail.sponsor.publicKey()), addr(owner0.publicKey()), bytes32(salt)], [rail.sponsor]);
-      const address = String(value);
-      // The owners the vault itself was built with, in their fixed order [server, cosigner, cold].
-      const owners = ((await readFn(d, address, 'owners', [])) as string[]).map(String);
-      if (owners.length !== 3 || owners[0] !== owner0.publicKey()) throw new Error(`vault ${address} is not owned by the owner 0 kept here`);
-      const delay = Number(await readFn(d, registry, 'delay', []));
-      return { address, owners, serverSecret: owner0.secret(), activeAt: new Date(Date.now() + delay * 1000) };
+      const until = Date.now() + PROPOSAL_WINDOW_MS;
+      openings.set(registry, { owner0, salt, until });
+      try {
+        const { value } = await invokeFn(d, registry, 'create_vault',
+          [addr(rail.sponsor.publicKey()), addr(owner0.publicKey()), bytes32(salt)], [rail.sponsor], undefined, Math.floor(until / 1000));
+        return await opened(String(value), owner0);
+      } catch (e) {
+        if (e instanceof NotSent) openings.delete(registry); // certainly not on the chain: nothing to look up
+        throw e;
+      }
     },
 
     async sweep() { throw new Error('Stellar deposits land in the hot wallet; nothing to sweep'); },

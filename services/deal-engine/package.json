@@ -60,7 +60,7 @@
     "@settlx/settlement": "workspace:^",
     "@settlx/shared": "workspace:*",
     "@simplewebauthn/server": "^13.3.2",
-    "@stellar/stellar-sdk": "16.0.1",
+    "@stellar/stellar-sdk": "16.4.1",
     "@tensorflow/tfjs": "4.22.0",
     "@tensorflow/tfjs-backend-wasm": "4.22.0",
     "@tesseract.js-data/eng": "1.0.0",
