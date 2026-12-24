@@ -1,104 +1,152 @@
 # SettlX
 
-Trust infrastructure for global trade. Regulated, non-custodial escrow settling on
-Stellar in USDC and EURC, with native 2-of-3 multisig release, physical-inspection
-inputs, and a tamper-evident audit trail.
+Trust infrastructure for global trade. A deal's money sits in a two-of-three escrow
+between the buyer, the seller and SettlX, on SecureX, SettlX's private chain. Money
+comes in and goes out on public chains, or through a partner bank for fiat. Inspection
+reports are release conditions, and every step is written to a hash-chained audit trail.
 
-## Quick start (local)
+**Status:** running on a devnet, with test money only. The contracts and the
+post-quantum verifiers have had no external audit. What stands between this and real
+money is listed, item by item, in [`docs/Mainnet-Readiness.md`](docs/Mainnet-Readiness.md).
 
-Prerequisites: Node 20+, pnpm 9+, PostgreSQL 16, internet access (Stellar testnet).
+## How a deal moves
+
+1. **Two modes.** A *public* deal is paid straight to the wallet or bank account stamped
+   on it. A *private* deal runs from balances companies keep with SettlX on SecureX.
+2. **Money in.** Deposits on Stellar, Ethereum and other EVM test networks, or Bitcoin
+   testnet, or a bank wire. Each is mirrored one for one by a token on SecureX: a USD
+   mirror, one per fiat currency, and mBTC. Nothing is converted.
+3. **Escrow.** Every movement out of it needs two signatures out of the buyer's, the
+   seller's and SettlX's. SettlX alone cannot move it. Each party signs in the browser,
+   with keys derived from a vault that only their passkey opens.
+4. **Money out.** What the escrow releases is paid on the rail the money came from.
+
+Deals created earlier on Stellar keep settling in their own Soroban escrow. The whole
+design is in [`docs/Technical Architecture.md`](docs/Technical%20Architecture.md).
+
+## Quantum resistance
+
+A large enough quantum computer would break the public-key cryptography almost
+everything uses today (ECDSA, ECIES, X25519). Two things follow: traffic and databases
+copied now could be opened later, and signatures could be forged once such a machine
+exists. SettlX answers with **hybrids**: a post-quantum algorithm is added to the
+classical one and both must hold, so breaking either alone gains nothing.
+
+| What | Protection | Where it runs |
+|---|---|---|
+| Traffic between browsers and SettlX | TLS key exchange X25519 + ML-KEM-768 (`X25519MLKEM768`), for every browser that offers it. An alert fires if the server stops negotiating it. | Devnet |
+| Escrow signatures on SecureX | ECDSA **and** ML-DSA-65 (FIPS 204) over the same message, from the buyer, the seller and SettlX. The escrow records each party's post-quantum key when the deal is created and refuses an ECDSA signature alone. | Devnet, for deals created since 12 December 2026, whatever their currency |
+| Key vault recovery shares | Each share is encrypted twice, with ECIES and with ML-KEM-768 (FIPS 203) + AES-256-GCM, to keys that do not derive from each other. A copy of the database plus a quantum computer opens none. | Devnet, for vaults created since 14 December 2026 |
+| Data at rest, sessions, secrets | AES-256 and HMAC-SHA256, which quantum computers do not break at these sizes. Platform secrets live in OpenBao. | Devnet |
+
+**What is not quantum-resistant**
+
+- **The public chains.** Stellar, Ethereum and Bitcoin sign with classical curves, so the
+  money held there does too: deposit addresses, vaults and the Bitcoin treasury. That
+  changes when those networks do.
+- **Passkeys.** WebAuthn authenticators sign with classical curves.
+- **SecureX's own plumbing.** Transactions, validators and SettlX's operating keys are
+  ECDSA, including the key that mints the mirror tokens. The hybrid check protects what
+  leaves an escrow, not these.
+- **What came before.** Deals and vaults created before the dates above keep the
+  protection they were created with, and a deal stays ECDSA-only if one of its parties
+  registered a key from an app too old to make a post-quantum one. Traffic from a browser too old to offer ML-KEM is
+  protected by X25519 only.
+
+**What to know before relying on it**
+
+- The on-chain verifiers are third-party code with **no external audit**, and stay on the
+  devnet until they have one.
+- ML-KEM and ML-DSA rest on the same family of problems (module lattices), and research on
+  attacks against it is active. That is why nothing here relies on them alone. The escrow
+  picks the algorithm by a scheme number fixed in each deal, so another can be used for new
+  deals; one built on hash functions only, SLH-DSA, is already registered beside ML-DSA.
+- SettlX's own post-quantum seed must never be lost: open deals need it to sign. Its backup
+  and replacement are in [`docs/runbooks/key-custody.md`](docs/runbooks/key-custody.md).
+
+To check it yourself:
 
 ```bash
-# 1. Install
-pnpm install
+# the live site: "Negotiated TLS1.3 group: X25519MLKEM768" (needs OpenSSL 3.5 or later)
+openssl s_client -connect secure.settlx.co:443 -groups X25519MLKEM768 </dev/null 2>/dev/null | grep Negotiated
 
-# 2. Create the database (psql, as a superuser)
-#    CREATE DATABASE settlx;
-#    CREATE USER settlx WITH PASSWORD 'settlx';
-#    GRANT ALL PRIVILEGES ON DATABASE settlx TO settlx;
-#    \c settlx
-#    GRANT ALL ON SCHEMA public TO settlx;
-#    ALTER SCHEMA public OWNER TO settlx;
-
-# 3. Generate persistent Stellar testnet keys
-pnpm --filter @settlx/settlement exec tsx src/keygen.ts
-#    Copy the five S... secrets into services/deal-engine/.env
-
-# 4. Apply migrations
-pnpm --filter @settlx/deal-engine db:generate
-pnpm --filter @settlx/deal-engine db:migrate
-
-# 5. Build + test
-pnpm build
-pnpm test
-
-# 6. Run the API
-pnpm --filter @settlx/deal-engine exec tsx src/server.ts
+# the signatures, the sealed recovery shares and the recovery code
+cd packages/shared && npx jest pq share-kem recovery-code
 ```
 
-Then run the demo script in `docs/03-api.md` to drive a deal from creation to an
-on-chain `RELEASED` state with a verifiable explorer link.
+More: [`docs/Key-Vault.md`](docs/Key-Vault.md) for the vault and its recovery,
+`docs/Mainnet-Readiness.md` row B5 for what mainnet still needs. The escrow contract, its
+verifiers, the measurements and the inventory of every cryptographic use are in the
+private blockchain repository (`docs/Crypto-Inventory.md` there).
 
-## Run the end-to-end demo
+## Running it locally
 
-This drives a full trade settlement: deal creation → compliance → on-chain 2-of-3
-escrow → inspection → release → audit verification. It settles a real transaction on
-the Stellar testnet and prints a clickable explorer link.
-
-**1. Start the API** (in one terminal):
+You need Node 22 or later, pnpm 9 (through `corepack`), PostgreSQL 16, and the private
+blockchain repository checked out **beside** this one, in a folder named
+`private blockchain`: `@securex/core` is linked from it.
 
 ```bash
+# 1. The shared cryptography, in the private blockchain repository
+npm install && npx tsc -b packages/core
+
+# 2. This repository
+corepack pnpm install
+corepack pnpm build
+
+# 3. A database: postgres://settlx:settlx@localhost:5432/settlx
+docker compose up -d
+
+# 4. Settings: copy the example, then set at least DATABASE_URL and
+#    JWT_SECRET (32 characters or more: openssl rand -hex 32)
 cd services/deal-engine
-npx tsx src/server.ts        # listens on http://localhost:3000
+cp .env.example .env
+
+# 5. Create the tables, then ask what is missing or wrong in the settings
+corepack pnpm db:migrate
+corepack pnpm checkup
+
+# 6. The API, on the PORT in .env
+corepack pnpm dev
 ```
 
-**2. Run the demo** (in a second terminal):
+The web app, in another terminal: `VITE_API_BASE=http://localhost:4000 corepack pnpm --filter web dev`
+(4000 is the port in `.env.example`; the address of the app must be in `ALLOWED_ORIGINS`).
 
-Windows (PowerShell):
-```powershell
-.\scripts\demo.ps1
-```
+Each rail, SecureX and each optional service turns on when its settings are present;
+`.env.example` explains them all. dotenv does not overwrite variables already set in your
+shell: if `.env` looks right and the values are wrong, open a new terminal.
 
-Mac / Linux (requires curl + jq):
+## Tests
+
 ```bash
-./scripts/demo.sh
+corepack pnpm test         # every package's unit tests
+corepack pnpm typecheck
+cd apps/web && npx tsc -b  # the web app: `tsc -p .` checks nothing there
 ```
 
-Override the API base URL with the `SETTLX_API` environment variable if needed.
+End-to-end scripts drive a running engine through its real routes, one per product:
+`services/deal-engine/src/e2e-*.ts`. The Bitcoin one runs entirely on your machine, on a
+private Bitcoin network: [`services/deal-engine/e2e/README.md`](services/deal-engine/e2e/README.md).
 
-**What you'll see:** the deal moves through each lifecycle state, the escrow is
-provisioned as a native 2-of-3 multisig (SettlX, Banque Delubac, arbitration), the
-release is co-signed and submitted on-chain, and the audit trail is verified
-(`chain intact: true`, 11 events). The seller receives the **full invoice amount**;
-the platform fee is borne by the buyer on top of the deal price (LC convention).
+## What is where
 
-Click the printed `explorer` link to inspect the settlement transaction on
-stellar.expert.
+| Path | What |
+|---|---|
+| `apps/web` | The web app: buyers, sellers and operators (React, Vite) |
+| `services/deal-engine` | The API and everything behind it: deals, rails, payouts, accounts, compliance (Fastify, PostgreSQL) |
+| `services/securex` | The client for SecureX's contracts |
+| `services/cosigner` | The second signer of the reserve vaults, run on its own machine |
+| `services/settlement` | Stellar: accounts, assets and the Soroban escrow's client |
+| `packages/shared` | Deal state machine, key vault, post-quantum signing and sealing |
+| `contracts/` | Soroban contracts (Rust). SecureX's Solidity contracts are in the private blockchain repository |
+| `ops/` | Deploying the engine, and OpenBao |
 
-> The Stellar testnet resets periodically (next: 16 December 2026). After a reset,
-> re-run `keygen.ts` and re-fund the escrow/seller accounts via Friendbot.
+## Documents
 
-## .env (services/deal-engine/.env)
-
-```
-DATABASE_URL=postgres://settlx:settlx@localhost:5432/settlx
-HORIZON_URL=https://horizon-testnet.stellar.org
-ESCROW_SECRET=S...
-SETTLX_SECRET=S...
-DELUBAC_SECRET=S...
-ARBITRATION_SECRET=S...
-SELLER_SECRET=S...
-```
-
-> **Stellar testnet resets periodically** (next: 16 December 2026). After a reset,
-> re-run keygen and re-fund the accounts.
-
-> **Gotcha:** dotenv does not overwrite environment variables already set in your
-> shell. If `.env` looks correct but values are wrong, open a fresh terminal.
-
-## Docs
-
-- `docs/01-architecture.md` — system architecture and diagrams
-- `docs/02-state-machine.md` — deal lifecycle
-- `docs/03-api.md` — HTTP API reference and demo script
-- `docs/adr/` — architecture decision records
+- [`docs/Technical Architecture.md`](docs/Technical%20Architecture.md): the system, the escrows, the rails, what is built
+- [`docs/deal-state-machine.md`](docs/deal-state-machine.md) and [`docs/domain-model.md`](docs/domain-model.md): a deal's life and its data
+- [`docs/api-specification.md`](docs/api-specification.md): the HTTP API
+- [`docs/How-SettlX-Is-Secured.md`](docs/How-SettlX-Is-Secured.md): security in plain language
+- [`docs/Key-Vault.md`](docs/Key-Vault.md): how a user's keys are held and recovered
+- [`docs/Mainnet-Readiness.md`](docs/Mainnet-Readiness.md): what is open before real money
+- [`docs/runbooks/`](docs/runbooks/): key custody, reserve custody, the Bitcoin rail
