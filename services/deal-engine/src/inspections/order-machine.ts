@@ -500,11 +500,13 @@ export async function schedule(ctx: MachineCtx, orderId: string, date: string, a
 export const FILE_STATUSES: readonly InspectionOrderStatus[] = ['ACCEPTED', 'SCHEDULED', 'REPORTED'];
 
 export interface FileInput {
+  id: string;
   kind: InspectionFileKind;
   filename: string;
   storageRef: string;
   iv: string;
   authTag: string;
+  wrappedKey: string;
   sha256: string;
   uploadedBy: string;
 }

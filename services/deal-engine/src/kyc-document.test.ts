@@ -3,7 +3,8 @@ import { mkdtempSync, rmSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { LocalKeyService } from './crypto/key-service';
-import { encryptDocument, decryptDocument } from './doc-crypto';
+import { decryptDocument } from './doc-crypto';
+import { sealedUnderPlatformKey } from './doc-crypto.fixture';
 import { putBlob, getBlob, deleteBlob } from './blob-store';
 import {
   sniffIdDocument, sealIdDocument, openIdDocument, storageRefOf, IdDocumentIntegrityError,
@@ -96,7 +97,7 @@ describe('a scan sealed under its customer key', () => {
 
 describe('scans uploaded before the per-customer key', () => {
   it('still open under the platform document key', async () => {
-    const blob = encryptDocument(JPEG);
+    const blob = sealedUnderPlatformKey(JPEG);
     const storageRef = await putBlob(blob.ciphertext);
     const legacy = `${storageRef}|${blob.iv}|${blob.authTag}`;
     expect(storageRefOf(legacy)).toBe(storageRef);

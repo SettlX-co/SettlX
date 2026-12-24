@@ -70,7 +70,7 @@ import { checkEvmTokens, checkMirrorDecimals, depositWallet, devnetMintTo, evmRa
 import { backedByOrigins, freeOn, checkLegs, proposeSplit, railLimitsOf, readEachRail, unreadableRail, type RailLimits } from './rails/availability';
 import { applyReserve, reservedByChain } from './rails/reserve';
 import multipart from '@fastify/multipart';
-import { encryptDocument, decryptDocument } from './doc-crypto';
+import { openDealDocument, sealDealDocument } from './doc-crypto';
 import { putBlob, getBlob, deleteBlob } from './blob-store';
 import { sniffIdDocument, sealIdDocument, openIdDocument, storageRefOf, IdDocumentIntegrityError } from './kyc-document';
 import { runDocumentCheck, type DocumentCheck, type KycRowForCheck } from './kyc/document-check';
@@ -8501,7 +8501,8 @@ app.post('/v1/deals/:id/presentations/:pid/documents', { preHandler: requireAuth
   // Previously unguarded beyond `requireAuth`: any authenticated user could
   // inject a forged document into another party's LC presentation and have it
   // written into that deal's audit chain.
-  if (!(await loadDealForCaller(req, reply, id))) return;
+  const deal = await loadDealForCaller(req, reply, id);
+  if (!deal) return;
   const file = await (req as any).file();
   if (!file) return reply.code(400).send({ error: 'no file' });
 
@@ -8511,8 +8512,10 @@ app.post('/v1/deals/:id/presentations/:pid/documents', { preHandler: requireAuth
   const requiredDocumentId = (fields.requiredDocumentId?.value as string) ?? null;
   const signature = (fields.signature?.value as string) ?? null;
 
-  // 1. encrypt
-  const blob = encryptDocument(plaintext);
+  // 1. encrypt under a key of its own, bound to this document and its deal. The ids as the row will hold them:
+  // the URL may spell the deal's in capitals, and the file would then not open.
+  const doc = { id: randomUUID(), dealId: String(deal.id) };
+  const blob = await sealDealDocument(keys(), doc, plaintext);
 
   // 2. verify the signature covers THIS document (plaintext hash)
   if (signature) {
@@ -8528,23 +8531,23 @@ app.post('/v1/deals/:id/presentations/:pid/documents', { preHandler: requireAuth
   //
   // Not IPFS. The blob is encrypted either way, but a CID cannot be
   // unpublished: pinning made every LC presentation permanently retrievable by
-  // anyone who learned the hash, leaving AES-GCM and DOC_ENCRYPTION_KEY as the
-  // only thing between a leaked key and the whole document history. See
+  // anyone who learned the hash, leaving its encryption as the only thing
+  // between a leaked key and the document. See
   // blob-store.ts.
   const storageRef = await putBlob(blob.ciphertext);
 
   // 4. persist
   const row = await repo.addPresentedDocument({
+    ...doc,
     presentationId: pid,
-    dealId: id,
     requiredDocumentId,
     filename: file.filename,
     docType,
-    storageRef, iv: blob.iv, authTag: blob.authTag, sha256: blob.sha256,
+    storageRef, iv: blob.iv, authTag: blob.authTag, wrappedKey: blob.wrappedKey, sha256: blob.sha256,
     signature, signerSubjectId: signature ? u.userId : null,
   });
 
-  await repo.recordAudit(id, u.userId, 'LC_DOCUMENT_PRESENTED', {
+  await repo.recordAudit(doc.dealId, u.userId, 'LC_DOCUMENT_PRESENTED', {
     presentationId: pid, docType, storageRef, sha256: blob.sha256, signed: !!signature,
   });
 
@@ -8575,7 +8578,7 @@ app.get('/v1/presented-documents/:docId/content', { preHandler: requireAuth }, a
   const ciphertext = await getBlob(doc.storageRef);
   let plaintext: Buffer;
   try {
-    plaintext = decryptDocument(ciphertext, doc.iv, doc.authTag);
+    plaintext = await openDealDocument(keys(), { ...doc, dealId: String(doc.dealId) }, ciphertext);
   } catch {
     return reply.code(502).send({ error: 'decryption/integrity check failed' });
   }

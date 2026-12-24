@@ -461,8 +461,12 @@ destroyed verifiably. Each deal is split in two:
   confirmed by counsel), then destroyed: its secret and payload are deleted, so it
   can never be decrypted again, and the platform log records that it was.
 - the **commercial content**: the description, terms, milestones' wording,
-  documents and history. Encrypted under the deal's own key, and erased with it. Stored
-  document files are the exception: they share one key (`doc-crypto.ts`), and are deleted.
+  documents and history. Encrypted under the deal's own key, and erased with it. Each stored
+  document file has a random key of its own, wrapped under the deal's key on the file's row
+  (`wrapped_key`), with the deal's id and the document's bound to both as associated data
+  (`doc-crypto.ts`). The files are deleted, and a copy that survived no longer opens. Files
+  stored before migration 0048 (`wrapped_key` null) are the exception: they share one key
+  (`DOC_ENCRYPTION_KEY`, now only read with), and only their deletion removes them.
 
 **Erasing a closed private deal.** Only private deals are erased (a public deal is
 kept for good), and only where `SECUREX_ERASE=on` and compliance records are kept. When the escrow has closed the deal (Settled or Refunded), nothing is left on

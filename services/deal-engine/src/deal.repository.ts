@@ -4030,13 +4030,15 @@ export class DealRepository {
     return acct ?? null;
   }
 
+  /** `id` is chosen by the caller: the file was sealed with it (doc-crypto.ts). */
   async addPresentedDocument(input: {
-    presentationId: string; dealId: string; requiredDocumentId?: string | null;
+    id: string; presentationId: string; dealId: string; requiredDocumentId?: string | null;
     filename: string; docType: string;
-    storageRef: string; iv: string; authTag: string; sha256: string;
+    storageRef: string; iv: string; authTag: string; wrappedKey: string; sha256: string;
     signature?: string | null; signerSubjectId?: string | null;
   }) {
     const sealed = await sealRow(keys(), 'lc_presented_documents', {
+      id: input.id,
       dealId: input.dealId,
       filename: input.filename,
       docType: input.docType,
@@ -4049,7 +4051,7 @@ export class DealRepository {
         requiredDocumentId: input.requiredDocumentId ?? null,
         filename: sealed.filename,
         docType: sealed.docType,
-        storageRef: input.storageRef, iv: input.iv, authTag: input.authTag, sha256: input.sha256,
+        storageRef: input.storageRef, iv: input.iv, authTag: input.authTag, wrappedKey: input.wrappedKey, sha256: input.sha256,
         signature: input.signature ?? null,
         signerSubjectId: input.signerSubjectId ?? null,
       })
@@ -4829,8 +4831,8 @@ export class DealRepository {
    *     overwritten -- which is what erases a deal created before deals had
    *     their own secret;
    *   - the deal's secret, so its key can never be derived again and anything
-   *     still encrypted under it (audit payloads, any copy in a backup) is
-   *     unreadable from here on.
+   *     still encrypted under it (audit payloads, stored files, any copy in a
+   *     backup) is unreadable from here on.
    *
    * What stays: the deal's id, state and dates -- not who its parties were,
    * nor any amount. Its milestones and its audit chain are deleted (the chain
@@ -4925,7 +4927,8 @@ export class DealRepository {
         .onConflictDoUpdate({ target: schema.dealSecrets.dealId, set: { secret: null, erasedAt: new Date() } });
     });
     secretCache.set(dealId, { v: 'erased', at: Date.now() });
-    // Stored files go last: a failure here leaves an unreadable blob, not a readable deal.
+    // Stored files go last. One that fails to go is unreadable: its key was wrapped under the deal's, gone just above
+    // (doc-crypto.ts). Not so a file of before that, under the platform key: only its deletion removes it.
     for (const d of lcDocs) await deleteBlob(d.ref).catch(() => {});
     for (const f of inspectionFiles) await deleteBlob(f.ref).catch(() => {});
     // That it happened, and nothing else: the platform log keeps the id only.

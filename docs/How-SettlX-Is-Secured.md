@@ -226,11 +226,18 @@ Information about a deal lives in four places. Each is protected differently.
 Every document is encrypted before it is stored, and is held outside any public
 storage. A stolen backup of the files, or a copy of the database, yields unreadable data.
 
-**Today all deal documents are encrypted under one key**, kept in SettlX's key manager
-and in no file or configuration. So that key is worth protecting above most others: if it
-were ever compromised together with the stored files, it would open all of them. A key for
-each document, tied to its deal, is not built yet *(section 6)*. The identity documents you
-give us to be verified are already apart: each customer's are under a key of their own.
+**Each deal document has a key of its own, tied to its deal.** The key is random, made for
+that one document, and is itself locked under a key that belongs to the deal. So one
+deal's key opens nothing of another's, and a file moved to another deal, or passed off as
+another document, does not open. Documents stored before this was built stay under the
+single key they then shared, which now only reads them. The identity documents you give us
+to be verified are apart: each customer's are under a key of their own.
+
+When a private deal is erased, its documents are deleted and the deal's key is destroyed
+with it. A copy of the encrypted files that survived somewhere could then no longer be
+opened. One limit: a database backup made before the erasure still holds part of what that
+key is made from, until the backup is itself deleted. On its own it opens nothing: the other
+part is in SettlX's key manager.
 
 Each document also carries a fingerprint of its content, so a file that was altered or
 swapped does not match its record.
@@ -335,9 +342,8 @@ logged with the person, the document, and the reason, and unusual bulk access ra
 an alert.
 
 In private mode this lasts while the deal does. Once a closed deal is erased, its
-documents are deleted and the key to its terms is destroyed, so neither can be opened by
-anyone, SettlX included; what remains
-is the compliance record *(section 2)*, which holds none of them. A public deal is
+documents are deleted and the key to its terms and documents is destroyed, so neither can
+be opened by anyone, SettlX included; what remains is the compliance record *(section 2)*, which holds none of them. A public deal is
 never erased, so this access lasts as long as the deal is kept.
 
 What we will never claim: "end-to-end encrypted" or "zero-knowledge." We hold keys.
@@ -503,8 +509,8 @@ Confidence in the above depends on knowing which parts are running.
 | Refund window: once it has passed, SettlX's key no longer counts | **Live** on SecureX. On Stellar the buyer can also refund alone after the deadline |
 | Public and private modes; public deals paid out automatically to the wallet or bank account named on the deal | **Live on the devnet** |
 | Hash-chained audit log with verification | **Live** |
-| Document encryption | **Live**, under one key for all deal documents; each customer's identity documents have a key of their own |
-| An individual key per document, tied to its deal | **Not built yet** |
+| Document encryption | **Live**; each customer's identity documents have a key of their own |
+| An individual key per document, tied to its deal | **Live** for new documents. Documents stored before it remain readable under the one key they shared |
 | Field-level encryption of deal content and PII | **Partly wired** — core tables done, several remaining |
 | Encrypted documents held outside public storage | **Live** for new documents. Documents stored before the move are still on public IPFS, encrypted |
 | Document access control (who may open what) | **In progress** — being hardened, not yet complete |

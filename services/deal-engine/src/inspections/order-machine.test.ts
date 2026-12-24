@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import {
   acceptOffer, acceptWithReserve, addFile, addOffer, cancelOrder, ChargeFailure, CHARGE_SETTLE_MS, closeOrder, currentOffers,
   markQuoting, publishReport, reconcileCharge, recordRefundPaid, reopen, requestOrders, schedule, settleForeignCharge, waive,
@@ -70,7 +71,7 @@ function memoryStore() {
     async file(fileId) { return files.find((f) => f.id === fileId) ?? null; },
     async insertFile(f) {
       const version = files.filter((x) => x.orderId === f.orderId && x.kind === f.kind).length + 1;
-      const row: InspectionFileRow = { ...f, id: id('file'), version, createdAt: new Date() };
+      const row: InspectionFileRow = { ...f, version, createdAt: new Date() };
       files.push(row);
       return row;
     },
@@ -448,7 +449,7 @@ describe('scheduling', () => {
 
 const SHA = 'a'.repeat(64);
 const file = (kind: string, sha256 = SHA) => ({
-  kind: kind as 'REPORT_PDF', filename: `${kind}.pdf`, storageRef: `file:${kind}`, iv: 'iv', authTag: 'tag', sha256, uploadedBy: 'op',
+  id: randomUUID(), kind: kind as 'REPORT_PDF', filename: `${kind}.pdf`, storageRef: `file:${kind}`, iv: 'iv', authTag: 'tag', wrappedKey: 'd1.k', sha256, uploadedBy: 'op',
 });
 const CRITERIA = milestone().inspectionCriteria!;
 const RESULTS = [

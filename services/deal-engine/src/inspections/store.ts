@@ -48,7 +48,7 @@ function toResult(r: typeof schema.inspectionResults.$inferSelect): InspectionRe
 function toFile(r: typeof schema.inspectionFiles.$inferSelect): InspectionFileRow {
   return {
     id: r.id, orderId: r.orderId, dealId: r.dealId, kind: r.kind as InspectionFileKind, filename: r.filename,
-    storageRef: r.storageRef, iv: r.iv, authTag: r.authTag, sha256: r.sha256, version: r.version,
+    storageRef: r.storageRef, iv: r.iv, authTag: r.authTag, wrappedKey: r.wrappedKey, sha256: r.sha256, version: r.version,
     uploadedBy: r.uploadedBy, createdAt: r.createdAt,
   };
 }
@@ -168,11 +168,11 @@ export const inspectionStore: InspectionStore = {
       const [{ next }] = await db.select({ next: sql<number>`coalesce(max(${schema.inspectionFiles.version}), 0)::int + 1` })
         .from(schema.inspectionFiles)
         .where(and(eq(schema.inspectionFiles.orderId, f.orderId), eq(schema.inspectionFiles.kind, f.kind)));
-      const sealed = await sealRow(keys(), 'inspection_files', { dealId: f.dealId, filename: f.filename });
+      const sealed = await sealRow(keys(), 'inspection_files', { id: f.id, dealId: f.dealId, filename: f.filename });
       try {
         const [r] = await db.insert(schema.inspectionFiles).values({
           id: sealed.id, orderId: f.orderId, dealId: f.dealId, kind: f.kind, filename: sealed.filename,
-          storageRef: f.storageRef, iv: f.iv, authTag: f.authTag, sha256: f.sha256, version: next, uploadedBy: f.uploadedBy,
+          storageRef: f.storageRef, iv: f.iv, authTag: f.authTag, wrappedKey: f.wrappedKey, sha256: f.sha256, version: next, uploadedBy: f.uploadedBy,
         }).returning();
         return toFile((await openRow(keys(), 'inspection_files', r))!);
       } catch (e) {

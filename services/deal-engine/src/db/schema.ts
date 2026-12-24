@@ -852,6 +852,7 @@ export const inspectionFiles = pgTable('inspection_files', {
   storageRef: text('storage_ref').notNull(),
   iv: text('iv').notNull(),
   authTag: text('auth_tag').notNull(),
+  wrappedKey: text('wrapped_key'),                           // as lc_presented_documents.wrapped_key
   sha256: text('sha256').notNull(),                          // of the plaintext; anchored in the audit chain
   version: integer('version').notNull(),
   uploadedBy: text('uploaded_by').notNull(),
@@ -951,6 +952,8 @@ export const lcPresentedDocuments = pgTable('lc_presented_documents', {
   storageRef: text('storage_ref').notNull(),
   iv: text('iv').notNull(),                 // base64
   authTag: text('auth_tag').notNull(),      // base64
+  // The file's own key, sealed under the deal's key (doc-crypto.ts). Null: stored before, under the platform key.
+  wrappedKey: text('wrapped_key'),
   sha256: text('sha256').notNull(),         // hex, plaintext hash (signed)
   // signing
   signature: text('signature'),             // base64 Ed25519 sig over presentation payload

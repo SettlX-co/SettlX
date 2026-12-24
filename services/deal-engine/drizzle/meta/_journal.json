@@ -337,6 +337,13 @@
       "when": 1794387600000,
       "tag": "0047_bitcoin_review",
       "breakpoints": true
+    },
+    {
+      "idx": 48,
+      "version": "7",
+      "when": 1794474000000,
+      "tag": "0048_document_keys",
+      "breakpoints": true
     }
   ]
 }
