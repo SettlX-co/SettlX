@@ -1,6 +1,13 @@
+import { randomBytes, randomUUID } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import Fastify from 'fastify';
+import { putBlob } from '../blob-store';
+import { LocalKeyService, resetKeyService, setDealSecrets, setKeyService } from '../crypto';
+import { sealedUnderPlatformKey } from '../doc-crypto.fixture';
 import { registerInspectionRoutes, seqParam, type InspectionRouteDeps } from './routes';
-import type { InspectionOrder, InspectionStore } from './types';
+import type { InspectionFileRow, InspectionOrder, InspectionStore, NewFile } from './types';
 
 describe("a milestone's number in an inspection route", () => {
   it('is a whole number from 1 to 99', () => {
@@ -305,5 +312,107 @@ describe('an inspection on a deal in BTC', () => {
     const r = await ask(null, method, path);
     expect(r.status).toBe(404);
     expect(r.touched).toHaveLength(1);
+  });
+});
+
+describe("an inspection file's own key, tied to its deal", () => {
+  const DEAL_ID = randomUUID();
+  const ORDER_ID = randomUUID();
+  const PHOTO = Buffer.from('a photograph of twenty tonnes of cashew nuts');
+  const ENV = ['DOC_STORAGE', 'DOC_STORAGE_PATH', 'DOC_ENCRYPTION_KEY'] as const;
+  const saved = ENV.map((k) => [k, process.env[k]] as const);
+  let root: string;
+  let files: InspectionFileRow[];
+  let secret: Buffer | 'erased';
+
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), 'settlx-insp-'));
+    process.env.DOC_STORAGE = 'local';
+    process.env.DOC_STORAGE_PATH = root;
+    process.env.DOC_ENCRYPTION_KEY = randomBytes(32).toString('base64');
+    files = [];
+    secret = randomBytes(32);
+    setKeyService(new LocalKeyService(randomBytes(32)));
+    setDealSecrets({ secretFor: async (id) => (id === DEAL_ID ? secret : null) });
+  });
+  afterEach(() => {
+    rmSync(root, { recursive: true, force: true });
+    setDealSecrets(null);
+    resetKeyService();
+    for (const [k, v] of saved) if (v === undefined) delete process.env[k]; else process.env[k] = v;
+  });
+
+  async function ask(method: 'GET' | 'POST', url: string) {
+    const app = Fastify();
+    const order = { id: ORDER_ID, dealId: DEAL_ID, milestoneSeq: 1, status: 'SCHEDULED', chargeTx: '0xc' } as unknown as InspectionOrder;
+    const store = {
+      order: async () => ({ ...order }),
+      file: async (id: string) => files.find((f) => f.id === id) ?? null,
+      insertFile: async (f: NewFile) => { const row = { ...f, version: 1, createdAt: new Date() }; files.push(row); return row; },
+    } as unknown as InspectionStore;
+    registerInspectionRoutes(app, {
+      repo: {}, store, ctx: { store, audit: async () => {}, now: () => new Date() },
+      requireAuth: async (req: any) => { req.user = { role: 'CUSTOMER', userId: 'buyer-1' }; },
+      requireSettlx: async (req: any) => {
+        req.user = { role: 'OPERATOR', institution: 'SETTLX', userId: 'op-1' };
+        req.file = async () => ({ filename: 'photo.jpg', toBuffer: async () => PHOTO });
+      },
+      loadDealForCaller: async (_req: any, _reply: any, id: string) => ({ id, buyerId: 'buyer-1', sellerId: 'seller-1' }),
+      contentDisposition: () => 'attachment',
+    } as unknown as InspectionRouteDeps);
+    const res = await app.inject({ method, url });
+    await app.close();
+    return res;
+  }
+  const upload = () => ask('POST', `/v1/inspections/orders/${ORDER_ID}/files?kind=PHOTO`);
+  const read = (id: string) => ask('GET', `/v1/inspections/files/${id}`);
+
+  it('is made at upload, kept with the row and never shown, and opens the file for the parties', async () => {
+    const up = await upload();
+    expect(up.statusCode).toBe(201);
+    expect(files[0].wrappedKey).toMatch(/^d1\./);
+    expect(up.json().id).toBe(files[0].id);
+    for (const k of ['wrappedKey', 'iv', 'authTag', 'storageRef']) expect(up.json()).not.toHaveProperty(k);
+    const got = await read(files[0].id);
+    expect(got.statusCode).toBe(200);
+    expect(got.rawPayload).toEqual(PHOTO);
+  });
+
+  it('does not open the file moved to another deal, nor once its deal is erased', async () => {
+    await upload();
+    const own = files[0];
+    files[0] = { ...own, dealId: randomUUID() };
+    expect((await read(own.id)).statusCode).toBe(502);
+    files[0] = own;
+    secret = 'erased';
+    expect((await read(own.id)).statusCode).toBe(502);
+  });
+
+  it('still opens a file stored before files had their own keys', async () => {
+    const { ciphertext, ...old } = sealedUnderPlatformKey(PHOTO);
+    const id = randomUUID();
+    files.push({
+      id, orderId: ORDER_ID, dealId: DEAL_ID, kind: 'PHOTO', filename: 'old.jpg', storageRef: await putBlob(ciphertext), ...old, wrappedKey: null,
+      version: 1, uploadedBy: 'op', createdAt: new Date(),
+    });
+    expect((await read(id)).rawPayload).toEqual(PHOTO);
+  });
+});
+
+describe("a deal's inspection orders", () => {
+  it("list their files without what opens them", async () => {
+    const DEAL_ID = randomUUID();
+    const order = { id: 'order-1', dealId: DEAL_ID, milestoneSeq: 1, status: 'REPORTED' } as unknown as InspectionOrder;
+    const row = { id: 'f-1', filename: 'photo.jpg', storageRef: 'file:x', iv: 'iv', authTag: 'tag', wrappedKey: 'd1.k', sha256: 'ab' };
+    const store = { ordersOf: async () => [order], offers: async () => [], results: async () => [], files: async () => [row] } as unknown as InspectionStore;
+    const app = Fastify();
+    registerInspectionRoutes(app, {
+      repo: { listMilestones: async () => [] }, store, ctx: { store, audit: async () => {}, now: () => new Date() },
+      requireAuth: async (req: any) => { req.user = { role: 'CUSTOMER', userId: 'buyer-1' }; }, requireSettlx: async () => {},
+      loadDealForCaller: async () => ({ id: DEAL_ID, buyerId: 'buyer-1', sellerId: 'seller-1', fundingCurrency: 'USDC' }),
+    } as unknown as InspectionRouteDeps);
+    const res = await app.inject({ method: 'GET', url: `/v1/deals/${DEAL_ID}/inspections` });
+    await app.close();
+    expect(res.json().orders[0].files).toEqual([{ id: 'f-1', filename: 'photo.jpg', sha256: 'ab' }]);
   });
 });

@@ -370,6 +370,13 @@ async function main() {
       line(publicDocs > 0 ? WARN : OK, 'documents on public IPFS', publicDocs > 0
         ? `${publicDocs} pinned before the move — encrypted, but permanently retrievable by CID`
         : 'none — all ciphertext is in the private store');
+      // Files from before each had a key of its own (drizzle/0048): while any is left, DOC_ENCRYPTION_KEY opens them all.
+      const [{ n: sharedKeyDocs }] = await sql<{ n: number }[]>`
+        select ((select count(*) from lc_presented_documents where wrapped_key is null)
+          + (select count(*) from inspection_files where wrapped_key is null))::int n`;
+      line(sharedKeyDocs > 0 ? WARN : OK, 'deal files under the shared key', sharedKeyDocs > 0
+        ? `${sharedKeyDocs} stored before each file had its own key — DOC_ENCRYPTION_KEY opens them`
+        : 'none — each file has its own key');
 
       // Address reuse is a public-ledger leak that database encryption does
       // nothing about: one address per party makes a trading house's whole book
@@ -406,7 +413,7 @@ async function main() {
   line(storage.ready ? OK : BAD, `DOC_STORAGE=${storage.backend}`, storage.detail);
   if (!storage.ready) problems.push(`document storage is not usable: ${storage.detail}`);
   const docKey = secretOrUndefined('DOC_ENCRYPTION_KEY');
-  line(docKey ? OK : BAD, 'DOC_ENCRYPTION_KEY', docKey ? '' : 'NOT SET — documents cannot be read or written');
+  line(docKey ? OK : BAD, 'DOC_ENCRYPTION_KEY', docKey ? '' : 'NOT SET — files stored before each had its own key cannot be read');
   if (!docKey) problems.push('DOC_ENCRYPTION_KEY is not set');
 
   const demoMint = (process.env.STELLAR_NETWORK_PASSPHRASE ?? '').includes('Test')

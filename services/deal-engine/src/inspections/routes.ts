@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import {
   INSPECTION_FILE_KINDS, INSPECTION_ORDER_ENDED, INSPECTION_ORDER_STATUSES, inspectionSiteMissing, nextInspectionActor,
@@ -6,7 +7,8 @@ import {
 import type { InspectionFileKind } from '@settlx/shared';
 import type { DealRepository } from '../deal.repository';
 import type { SecurexAction } from '../securex/actions';
-import { encryptDocument, decryptDocument } from '../doc-crypto';
+import { keys } from '../crypto';
+import { openDealDocument, sealDealDocument } from '../doc-crypto';
 import { putBlob, getBlob } from '../blob-store';
 import { btcProductRefusal, UUID_RE } from '../modes-guards';
 import { InspectionRefused } from './refusals';
@@ -125,7 +127,7 @@ export function registerInspectionRoutes(app: FastifyInstance, d: InspectionRout
       offers: rankOffers(offers),
       results,
       // A file is read through GET /v1/inspections/files/:fileId; where it is stored and its key material stay here.
-      files: files.map(({ storageRef: _s, iv: _i, authTag: _a, ...f }) => f),
+      files: files.map(({ storageRef: _s, iv: _i, authTag: _a, wrappedKey: _w, ...f }) => f),
     };
   };
 
@@ -313,7 +315,7 @@ export function registerInspectionRoutes(app: FastifyInstance, d: InspectionRout
     if (!file) return notFound(reply);
     if (!(await readableDeal(req, reply, file.dealId))) return;
     let plaintext: Buffer;
-    try { plaintext = decryptDocument(await getBlob(file.storageRef), file.iv, file.authTag); }
+    try { plaintext = await openDealDocument(keys(), file, await getBlob(file.storageRef)); }
     catch { return reply.code(502).send({ error: 'decryption/integrity check failed' }); }
     reply.header('Content-Type', 'application/octet-stream');
     reply.header('Cache-Control', 'no-store');
@@ -443,7 +445,7 @@ export function registerInspectionRoutes(app: FastifyInstance, d: InspectionRout
     return machine.settleForeignCharge(d.ctx, o.id, check, actor);
   });
 
-  // The report, photos and certificates: encrypted and stored like LC documents, each a new version, anchored by the machine.
+  // The report, photos and certificates: each encrypted under its own key and stored like LC documents, each a new version, anchored by the machine.
   app.post('/v1/inspections/orders/:oid/files', { preHandler: d.requireSettlx }, async (req, reply) => {
     const { oid } = req.params as any;
     const order = UUID_RE.test(String(oid)) ? await d.store.order(oid) : null;
@@ -463,14 +465,15 @@ export function registerInspectionRoutes(app: FastifyInstance, d: InspectionRout
     }
     const file = await (req as any).file();
     if (!file) return reply.code(400).send({ error: 'no file' });
-    const blob = encryptDocument(await file.toBuffer());
+    const id = randomUUID();
+    const blob = await sealDealDocument(keys(), { id, dealId: order.dealId }, await file.toBuffer());
     const storageRef = await putBlob(blob.ciphertext);
     const actor = actorOf((req as any).user);
     try {
       const row = await machine.addFile(d.ctx, order.id, {
-        kind, filename: String(file.filename ?? 'file'), storageRef, iv: blob.iv, authTag: blob.authTag, sha256: blob.sha256, uploadedBy: actor,
+        id, kind, filename: String(file.filename ?? 'file'), storageRef, iv: blob.iv, authTag: blob.authTag, wrappedKey: blob.wrappedKey, sha256: blob.sha256, uploadedBy: actor,
       }, actor);
-      const { storageRef: _s, iv: _i, authTag: _a, ...shown } = row;
+      const { storageRef: _s, iv: _i, authTag: _a, wrappedKey: _w, ...shown } = row;
       return reply.code(201).send(shown);
     } catch (e) { return sendRefusal(reply, e); }
   });

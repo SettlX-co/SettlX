@@ -77,6 +77,8 @@ export interface InspectionFileRow {
   storageRef: string;
   iv: string;
   authTag: string;
+  /** The file's own key, sealed under its deal's (doc-crypto.ts); null for a file stored before, under the platform key. */
+  wrappedKey: string | null;
   sha256: string;
   version: number;
   uploadedBy: string;
@@ -101,7 +103,8 @@ export type OrderPatch = Partial<Pick<InspectionOrder,
   | 'conditionalAcceptedAt' | 'cancellationFee' | 'refundDue'>>;
 export type NewOffer = Omit<InspectionOffer, 'id' | 'status' | 'createdAt'>;
 export type NewResult = Omit<InspectionResult, 'id' | 'orderId' | 'dealId'>;
-export type NewFile = Omit<InspectionFileRow, 'id' | 'version' | 'createdAt'>;
+/** Its id is chosen by the caller: the file was sealed with it (doc-crypto.ts). */
+export type NewFile = Omit<InspectionFileRow, 'version' | 'createdAt'>;
 
 /**
  * Where orders and their offers, results and files are kept. The drizzle
