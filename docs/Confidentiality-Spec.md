@@ -44,6 +44,10 @@ encrypted under it. Compromise of that one value — a leaked `.env`, a host
 backup, a misconfigured log — decrypts the entire historical corpus at once.
 There is no blast-radius containment and no per-deal or per-recipient separation.
 
+> **Closed for new documents** — each has its own key, wrapped under its deal's
+> (§R1). Files stored before migration 0048 stay under `DOC_ENCRYPTION_KEY`, which
+> encrypts nothing new. `pnpm checkup` counts them.
+
 **(b) The filename is pinned to Pinata in cleartext.**
 ```ts
 form.append('pinataMetadata', JSON.stringify({ name: `${name}.enc` }));  // ipfs.ts:14
@@ -112,6 +116,25 @@ implementations, and avoids hand-rolled key agreement.
 
 Consequence: compromising any one recipient's key exposes only the documents
 shared with that recipient. There is no key whose loss exposes the corpus.
+
+**Implemented, with one recipient: the platform** (`doc-crypto.ts`, LC presentations
+and inspection files). Each file is sealed under a random DEK. The DEK is wrapped with
+AES-256-GCM under the deal's own key (`deal:<dealId>`, `crypto/key-service.ts`) and
+stored on the file's row as `wrapped_key`. What differs from the text above, and what
+it does not give:
+
+- **No HPKE.** §R2 made SettlX the only party that decrypts: buyer, seller and
+  inspector read through its authenticated routes and hold no unwrapping key. With
+  one recipient that is also the sender, a symmetric wrap is enough.
+- **Erasure reaches the files.** The deal's key is derived from the root key and the
+  deal's erasable secret, so destroying the secret makes every DEK of the deal
+  unrecoverable, and with it any surviving copy of a file. A database backup made
+  before the erasure still holds the secret, until that backup is deleted.
+- **The root key still opens the corpus, together with the database.** Per-deal keys
+  are derived from `DATA_ROOT_KEY` in the application's memory; §R3's key service is
+  what would change that.
+- **The version marker** is `wrapped_key` itself: `d1.…` for this scheme, null for a
+  file stored before it, under `DOC_ENCRYPTION_KEY`. Those are not re-encrypted.
 
 ### R2. Trust boundary — DECIDED: SettlX is inside it
 
@@ -229,6 +252,10 @@ Use the AEAD's additional authenticated data: `AAD = dealId || documentId || ver
 A ciphertext lifted from one deal cannot be replayed into another; the auth tag
 fails. Cheap, and it closes a class of substitution attack that encryption alone
 does not.
+
+**Implemented** for files with their own key (§R1): the scheme's version, the deal id
+and the document id are bound to the file and to its wrapped key. The document id is
+therefore chosen before the file is sealed.
 
 ### R6. Metadata hygiene
 
@@ -968,9 +995,10 @@ The requirement is met when all of the following hold and are demonstrated:
   (§R11), PII under the per-user key, blind indexes for columns that must stay
   searchable or unique (§R12), audit-chain adaptation (§R13), invite-token
   hashing and password peppering (§3c.3 D). See §3c.3b for coverage.
-- **Phase 2 — documents.** Envelope encryption with per-document DEKs, AAD
-  binding, metadata hygiene, migration off public IPFS to private encrypted
-  storage, and closing the §R8 authorization hole.
+- **Phase 2 — documents.** ✅ *Done:* envelope encryption with per-document DEKs
+  (§R1), AAD binding (§R5), migration off public IPFS to private encrypted storage
+  (§R7). *Remaining:* the rest of metadata hygiene (§R6: EXIF, size buckets) and
+  the §R8 authorization work.
 - **Phase 3 — key custody and unlinkability.** Move the root key out of the
   environment file into a KMS/HSM with per-deal wrapping keys, attributable
   per-operation unwrap with audit logging and bulk-access alerting. *(Unlinkable
