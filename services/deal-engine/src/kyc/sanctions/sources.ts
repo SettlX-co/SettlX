@@ -1,3 +1,4 @@
+import { StringDecoder } from 'node:string_decoder';
 import countries from 'i18n-iso-countries';
 import en from 'i18n-iso-countries/langs/en.json';
 
@@ -52,29 +53,46 @@ export const SOURCES: Record<SourceId, { label: string; urls: string[] }> = {
 
 // ---------------------------------------------------------------- CSV
 
+/** A file's text, a piece at a time: a character cut by the end of a piece comes with the next. */
+function* pieces(file: string | Buffer, bytes: number): Generator<string> {
+  if (typeof file === 'string') { yield file; return; }
+  const decoder = new StringDecoder('utf8');
+  for (let at = 0; at < file.length; at += bytes) yield decoder.write(file.subarray(at, at + bytes));
+  yield decoder.end();
+}
+
 /**
  * RFC 4180: quoted fields may hold the delimiter, quotes ("") and newlines.
  *
  * Yields one row at a time. The UK file is 50 MB; turning it into one array
  * of rows first took the process past 1.5 GB, on a server the API shares.
+ * Given the file's bytes, it does not make one text of them either: twice
+ * the file's size on the heap, which stopped the engine.
  */
-export function* csvRows(text: string, delimiter = ','): Generator<string[]> {
+export function* csvRows(file: string | Buffer, delimiter = ',', pieceBytes = 1 << 16): Generator<string[]> {
   let row: string[] = [];
   let field = '';
   let quoted = false;
-  const s = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
-  for (let i = 0; i < s.length; i++) {
-    const c = s[i];
-    if (quoted) {
-      if (c === '"') {
-        if (s[i + 1] === '"') { field += '"'; i++; } else quoted = false;
-      } else field += c;
-      continue;
+  let closing = false; // a quote was read in a quoted field: its end, unless another follows
+  let first = true;
+  for (const s of pieces(file, pieceBytes)) {
+    for (let i = 0; i < s.length; i++) {
+      const c = s[i];
+      if (first) { first = false; if (c === '\ufeff') continue; }
+      if (closing) {
+        closing = false;
+        if (c === '"') { field += '"'; continue; }
+        quoted = false;
+      }
+      if (quoted) {
+        if (c === '"') closing = true; else field += c;
+        continue;
+      }
+      if (c === '"') quoted = true;
+      else if (c === delimiter) { row.push(field); field = ''; }
+      else if (c === '\n') { row.push(field); yield row; row = []; field = ''; }
+      else if (c !== '\r') field += c;
     }
-    if (c === '"') quoted = true;
-    else if (c === delimiter) { row.push(field); field = ''; }
-    else if (c === '\n') { row.push(field); yield row; row = []; field = ''; }
-    else if (c !== '\r') field += c;
   }
   if (field || row.length) { row.push(field); yield row; }
 }
@@ -119,7 +137,7 @@ function finish(map: Map<string, SanctionEntry>): SanctionEntry[] {
  * Individuals are written "SURNAME, Given Names"; order does not matter to
  * the matcher. Birth dates and nationality live in the remarks text.
  */
-export function parseOfac(primaries: string[], aliases: string[]): SanctionEntry[] {
+export function parseOfac(primaries: Array<string | Buffer>, aliases: Array<string | Buffer>): SanctionEntry[] {
   const map = new Map<string, SanctionEntry>();
   for (const csv of primaries) {
     for (const r of csvRows(csv)) {
@@ -184,7 +202,7 @@ export function parseUn(xml: string): SanctionEntry[] {
 // ---------------------------------------------------------------- EU
 
 /** One row per name, birth date, citizenship...; grouped by Entity_LogicalId. */
-export function parseEu(csv: string): SanctionEntry[] {
+export function parseEu(csv: string | Buffer): SanctionEntry[] {
   const rows = csvRows(csv, ';');
   const h = rows.next().value ?? [];
   const col = (name: string) => h.indexOf(name);
@@ -219,7 +237,7 @@ export function parseEu(csv: string): SanctionEntry[] {
  * name. Name 6 is the surname (or the whole name of an entity), Name 1-5
  * the rest.
  */
-export function parseUk(csv: string): SanctionEntry[] {
+export function parseUk(csv: string | Buffer): SanctionEntry[] {
   const rows = csvRows(csv);
   // Not `for...of` with `break`: breaking out of it closes the generator,
   // and the rows below the header would never be read.
