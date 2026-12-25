@@ -16,6 +16,12 @@ import { SOURCES, parseEu, parseOfac, parseUk, parseUn, type SanctionEntry, type
  * with every screening, so a reviewer can see when a "clear" rests on stale
  * data. A list that has never loaded makes every screening `unavailable`,
  * not `clear`: absence of a list is not absence of a match.
+ *
+ * ## Files stay bytes
+ *
+ * The UK file is 50 MB, and as one text on the heap about 97: more than the
+ * engine has left. A file is compared by the digest of its bytes, and its
+ * bytes are read a piece at a time (sources.ts) only when that has changed.
  */
 
 export const REFRESH_EVERY_MS = 12 * 60 * 60_000;
@@ -33,13 +39,20 @@ export interface ListStatus {
 
 type Fetch = (url: string, init?: RequestInit) => Promise<Response>;
 
-function parse(source: SourceId, files: string[]): SanctionEntry[] {
+function parse(source: SourceId, files: Buffer[]): SanctionEntry[] {
   switch (source) {
     case 'OFAC': return parseOfac([files[0], files[2]], [files[1], files[3]]);
-    case 'UN': return parseUn(files[0]);
+    case 'UN': return parseUn(files[0].toString('utf8')); // 2 MB
     case 'EU': return parseEu(files[0]);
     case 'UK': return parseUk(files[0]);
   }
+}
+
+/** The files' digest, joined by a NUL so that moving bytes from one to the next changes it. */
+function digestOf(files: Buffer[]): string {
+  const h = createHash('sha256');
+  files.forEach((f, i) => { if (i) h.update('\u0000'); h.update(f); });
+  return h.digest('hex');
 }
 
 export class SanctionsLists {
@@ -82,7 +95,7 @@ export class SanctionsLists {
       const m = meta[id];
       if (!m) continue;
       try {
-        const files = await Promise.all(SOURCES[id].urls.map((_, i) => readFile(join(this.dir!, `${id}.${i}`), 'utf8')));
+        const files = await Promise.all(SOURCES[id].urls.map((_, i) => readFile(join(this.dir!, `${id}.${i}`))));
         this.accept(id, files, m.fetchedAt, m.sha256);
       } catch (e: any) {
         this.log.warn({ err: e, source: id }, 'saved sanctions list could not be loaded');
@@ -100,13 +113,13 @@ export class SanctionsLists {
     for (const id of Object.keys(SOURCES) as SourceId[]) {
       const st = this.status.get(id)!;
       try {
-        const files: string[] = [];
+        const files: Buffer[] = [];
         for (const url of SOURCES[id].urls) {
           const res = await this.fetchImpl(url, { signal: AbortSignal.timeout(180_000) });
           if (!res.ok) throw new Error(`HTTP ${res.status} from ${new URL(url).host}`);
-          files.push(Buffer.from(await res.arrayBuffer()).toString('utf8'));
+          files.push(Buffer.from(await res.arrayBuffer()));
         }
-        const sha256 = createHash('sha256').update(files.join('\u0000')).digest('hex');
+        const sha256 = digestOf(files);
         const fetchedAt = new Date().toISOString();
         if (sha256 === st.sha256) {
           st.fetchedAt = fetchedAt;
@@ -130,7 +143,7 @@ export class SanctionsLists {
     return changed;
   }
 
-  private accept(id: SourceId, files: string[], fetchedAt: string, sha256: string) {
+  private accept(id: SourceId, files: Buffer[], fetchedAt: string, sha256: string) {
     const parsed = parse(id, files);
     // A download that parses to almost nothing is a changed format or an
     // error page, not a list that emptied overnight.
@@ -143,12 +156,12 @@ export class SanctionsLists {
     this.index = new SanctionsIndex([...this.entries.values()].flat());
   }
 
-  private async save(id: SourceId, files: string[]) {
+  private async save(id: SourceId, files: Buffer[]) {
     if (!this.dir) return;
     await mkdir(this.dir, { recursive: true });
     for (let i = 0; i < files.length; i++) {
       const path = join(this.dir, `${id}.${i}`);
-      await writeFile(path + '.tmp', files[i], 'utf8');
+      await writeFile(path + '.tmp', files[i]);
       await rename(path + '.tmp', path);
     }
   }

@@ -1,4 +1,7 @@
-import { parseCsv, parseOfac, parseUn, parseEu, parseUk, SOURCES, type SanctionEntry } from './sources';
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { join } from 'node:path';
+import { csvRows, parseCsv, parseOfac, parseUn, parseEu, parseUk, SOURCES, type SanctionEntry } from './sources';
 import { nameSimilarity, tokens, jaroWinkler } from './names';
 import { SanctionsIndex } from './screen';
 import { SanctionsLists } from './lists';
@@ -44,6 +47,16 @@ describe('reading the lists', () => {
     expect(parseCsv('a,"b, c","say ""hi""","two\nlines"\nx,y')).toEqual([
       ['a', 'b, c', 'say "hi"', 'two\nlines'], ['x', 'y'],
     ]);
+  });
+
+  // A file is read from its bytes a piece at a time: a piece may end inside a character, or between the two quotes of "".
+  it('reads the same rows from the bytes of a file, wherever its pieces are cut', () => {
+    const text = '\ufeffa,"b, c","say ""hi""","two\r\nlines"\r\n\u0418\u0432\u0430\u043d,\ud83d\ude00,"","""",z"q\r\nlast,"open""';
+    const whole = [...csvRows(text)];
+    expect(whole[0]).toEqual(['a', 'b, c', 'say "hi"', 'two\r\nlines']);
+    expect(whole[1]).toEqual(['\u0418\u0432\u0430\u043d', '\ud83d\ude00', '', '"', 'zq\r\nlast,open']);
+    const bytes = Buffer.from(text, 'utf8');
+    for (let piece = 1; piece <= bytes.length; piece++) expect([...csvRows(bytes, ',', piece)]).toEqual(whole);
   });
 
   it('reads OFAC: names, aliases, birth year and nationality from the remarks', () => {
@@ -173,6 +186,28 @@ describe('keeping the lists', () => {
     expect(lists.ready).toBe(true);
     expect(await lists.refresh()).toEqual([]);
   });
+
+  // The digests saved by earlier versions must still mean "unchanged", or a deploy screens everyone again.
+  it('identifies a list by the digest of its files joined by a NUL, as saved copies are', async () => {
+    const lists = new SanctionsLists(null, fakeFetch(FILES), quiet, 1);
+    await lists.refresh();
+    const digest = (files: string[]) => createHash('sha256').update(files.join('\u0000')).digest('hex');
+    const of = (id: string) => lists.lists().find((l) => l.source === id)!.sha256;
+    expect(of('OFAC')).toBe(digest([OFAC_SDN, OFAC_ALT, '', '']));
+    expect(of('EU')).toBe(digest([EU_CSV]));
+  });
+
+  // On the devnet, 2026-12-25: the UK file is 50 MB, twice that as text. Every refresh turned it into text, changed or
+  // not, and ran the engine out of heap; started again, it downloaded it again, and stopped again, fourteen times.
+  // Node 22, which the engine runs on, keeps such a text on the heap; Node 24 does not, hence the second figure.
+  it('refreshes a 50 MB list within a small heap, new, unchanged and changed, never as one text', () => {
+    const out = execFileSync(process.execPath,
+      ['--max-old-space-size=90', '--import', 'tsx', join(__dirname, 'big-list.fixture.ts')],
+      { cwd: join(__dirname, '..', '..', '..'), encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    const { said, longest } = JSON.parse(out);
+    expect(said).toEqual([['UK'], [], ['UK']]);
+    expect(longest).toBeLessThan(1_000_000);
+  }, 90_000);
 
   it('keeps the last good copy of a list whose publisher is down, and says so', async () => {
     const lists = new SanctionsLists(null, fakeFetch(FILES), quiet, 1);
