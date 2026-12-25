@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { Keypair, StrKey, scValToNative } from '@stellar/stellar-sdk';
 import { NotSent } from '../outcome';
-import { stellarReserveDriver } from './stellar-vaults';
+import { stellarReserveDriver, vaultAddressOf } from './stellar-vaults';
 import { ForeignStampedKeys } from './stamped-keys';
 
 // Real-format addresses: the driver encodes every one of them as an ScAddress.
@@ -331,5 +331,91 @@ describe('the stamped pair (final review I-1)', () => {
     await expect(d.stampedKeys(vaultRow(CVAULT))).resolves.toEqual([GCO, GCOLD]);
     await expect(d.stampedKeys(vaultRow(CVAULT))).resolves.toEqual([GCO, GCOLD]);
     expect(reads).toEqual(['owners vault']);
+  });
+});
+
+test('vaultAddressOf is the address the registry builds a vault at (the testnet vault of 2026-10-31, transaction 96e4bab3...)', () => {
+  expect(vaultAddressOf('Test SDF Network ; September 2015', 'CCCJAYVC4PCPEJYEMXYJHVAUYC5G2M3AUUXCZ4FLYK2YXLJAX3AVX432',
+    'c2d02c37a5900ddd32f4c7cd8f10288c6d80e3487028ad977d85b2bed8a9d7b9')).toBe('CAHDWLWIPJNYOC3OMQJZSGOIJLFPIYAIP2XZUMSQD3NTVSC3BAALCM4S');
+});
+
+describe('createVault: a creation whose outcome is not known is looked up, never simply sent again with another key', () => {
+  const T0 = 1_900_000_000_000;
+  let now = T0;
+  beforeEach(() => { now = T0; jest.spyOn(Date, 'now').mockImplementation(() => now); });
+  afterEach(() => { jest.restoreAllMocks(); });
+
+  /** A registry of its own per test. `answer` is what each create_vault does; `landed` are the vaults it lists. */
+  function registry(answer: (n: number) => void) {
+    const reg = C();
+    const sent: Array<{ owner0: string; address: string; notAfter: number }> = [];
+    const landed = new Map<string, string>(); // address -> owner 0
+    const broken = new Set<string>(); // reads that fail
+    const r = rail();
+    const invokeFn = (async (_d: any, _c: string, _fn: string, args: any[], _s: Keypair[], _co: any, notAfter: number) => {
+      const [, owner0, salt] = native(args);
+      const address = vaultAddressOf(r.passphrase, reg, Buffer.from(salt).toString('hex'));
+      sent.push({ owner0, address, notAfter });
+      answer(sent.length);
+      landed.set(address, owner0);
+      return { hash: 'h', value: address };
+    }) as any;
+    const readFn = (async (_d: any, c: string, fn: string, args: any[]) => {
+      if (broken.has(fn)) throw new Error(`${fn}: rpc 502`);
+      if (fn === 'keys') return [GCO, GCOLD];
+      if (fn === 'delay') return 86400n;
+      if (fn === 'kind_of') return landed.has(native(args)[0]) ? 1 : 0;
+      if (fn === 'owners' && landed.has(c)) return [landed.get(c), GCO, GCOLD];
+      throw new Error(`unexpected read ${fn}`);
+    }) as any;
+    // A new driver every time, as each pass of the engine builds one.
+    return { sent, landed, broken, create: () => stellarReserveDriver(r, reg, 6, EXPECTED, invokeFn, readFn).createVault() };
+  }
+
+  test('it landed although its answer could not be read: the next pass takes that vault, with its key, and sends nothing', async () => {
+    const g = registry(() => { throw new Error('create_vault: transaction h not confirmed by its time limit'); });
+    await expect(g.create()).rejects.toThrow(/not confirmed/);
+    g.landed.set(g.sent[0].address, g.sent[0].owner0);
+    const v = await g.create();
+    expect(v.address).toBe(g.sent[0].address);
+    expect(v.owners).toEqual([g.sent[0].owner0, GCO, GCOLD]);
+    expect(Keypair.fromSecret(v.serverSecret).publicKey()).toBe(g.sent[0].owner0);
+    expect(g.sent).toHaveLength(1);
+  });
+
+  test('it landed and a read after it failed: likewise', async () => {
+    const g = registry(() => {});
+    g.broken.add('owners');
+    await expect(g.create()).rejects.toThrow(/rpc 502/);
+    g.broken.clear();
+    expect((await g.create()).address).toBe(g.sent[0].address);
+    expect(g.sent).toHaveLength(1);
+  });
+
+  test('while it may still land, or cannot be looked up, nothing is sent; once it no longer can, a new one is', async () => {
+    const g = registry((n) => { if (n === 1) throw new Error('socket hang up'); });
+    await expect(g.create()).rejects.toThrow(/hang up/);
+    const deadline = g.sent[0].notAfter * 1000; // the envelope's maxTime is never later
+    expect(deadline).toBeGreaterThan(T0);
+    now = deadline;
+    await expect(g.create()).rejects.toThrow(/outcome is not known yet/);
+    now = deadline + 3600_000;
+    g.broken.add('kind_of');
+    await expect(g.create()).rejects.toThrow(/rpc 502/);
+    expect(g.sent).toHaveLength(1);
+    g.broken.clear();
+    const v = await g.create();
+    expect(g.sent).toHaveLength(2);
+    expect(v.address).toBe(g.sent[1].address);
+    expect(g.sent[1].owner0).not.toBe(g.sent[0].owner0);
+  });
+
+  test('one that certainly never reached the chain is not waited for, and a vault returned is not returned again', async () => {
+    const g = registry((n) => { if (n === 1) throw new NotSent('create_vault: simulation failed'); });
+    await expect(g.create()).rejects.toBeInstanceOf(NotSent);
+    const a = await g.create();
+    const b = await g.create();
+    expect(g.sent).toHaveLength(3);
+    expect([a.address, b.address]).toEqual([g.sent[1].address, g.sent[2].address]);
   });
 });

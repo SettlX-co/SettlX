@@ -1,3 +1,4 @@
+import { dirname } from 'node:path';
 import { Account, Address, Keypair, Networks, SorobanDataBuilder, StrKey, xdr, nativeToScVal, type Transaction } from '@stellar/stellar-sdk';
 import { NotSent } from './outcome';
 import { invoke, readContract } from './soroban';
@@ -172,4 +173,38 @@ test('readContract simulates and returns the native value, sending nothing', asy
   const f = fakeServer([]);
   await expect(readContract({ server: f.server, passphrase: Networks.TESTNET, source: Keypair.random() }, f.contract, 'delay', [])).resolves.toBe(7);
   expect(f.sent).toHaveLength(0);
+});
+
+/**
+ * Stellar testnet's own answer to getLatestLedger (ledger 6425746, 2026-12-24, protocol 30). Its StellarValue is of type 3
+ * (STELLAR_VALUE_SIGNED_MS), which stellar-sdk before 16.4.0 cannot read: every call that signs an authorisation then stops
+ * at getLatestLedger, before anything is sent. The settlement library makes the same call with its own copy of the SDK.
+ */
+const PROTOCOL_30_HEADER = 'AAAAHgQwWP4AUZn5sTIGXBOophqd1ZT7sgm1Em9QzwjAHMzkACFBIvRAstL5Q6tGpROYlU6XaYdly7aGr3fC+WhGPkQAAAAAay2gxQAAAAAAAAADAAABoqo8A0MAAAAAtV0Qsrt9KE7VwDpHpeG1kMkPV4NVRxzEUHu+ggTSPIsAAABATH0He4kMOIsXOgPk3YGKzubqA3XGa/FRjVbj4eRizBEll9yIjlFCBrmXzO32jZ5sZXHx0maOlYPH0TiGIJjTBYdzmlJZAQyNeG7VyONDvy1PSHx3vxUGku0d7zjd2B+oepvkCiiKnNYxfBDD1N2AyhdPJOZXy0FZ3gUErGuFwl4AYgySDeC2s6dkAAAAAHRRsRSeCgAAAAAAAAAAABYAcgAAAGQATEtAAAAAyBUrnzYyg8mvytcOFf0DpXErqVQj/6+onrTcsHpLJIjW2/2jlLFx7A1LlXvreIhTdsYPk/J+Oms5hCp2JjnQMZcb/S4Ol5iUjZkLLzDbNJt2ZEvTRY4q1wKSSGRm3LkiudagLr30gwHyZqrZeJzjR4hxJnYj1fqpC48clitFun9VAAAAAA==';
+/** The smallest LedgerCloseMeta (v0) around that header: no transactions, no upgrades, no SCP messages. */
+const protocol30Meta = () => Buffer.concat([
+  Buffer.alloc(4), Buffer.alloc(32), Buffer.from(PROTOCOL_30_HEADER, 'base64'), Buffer.alloc(4), // v0, then the header's hash, itself and its ext
+  Buffer.alloc(32), Buffer.alloc(4), Buffer.alloc(4), Buffer.alloc(4), Buffer.alloc(4), // the empty transaction set, and three empty lists
+]).toString('base64');
+
+describe('a protocol 30 ledger header is read', () => {
+  const settlement = dirname(require.resolve('@settlx/settlement/package.json'));
+  test.each([
+    ['the engine', '@stellar/stellar-sdk'],
+    ['the settlement library', require.resolve('@stellar/stellar-sdk', { paths: [settlement] })],
+  ])('by %s: invoke gets past getLatestLedger and sends', async (_who, sdk) => {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const server = new (require(sdk).rpc.Server)('https://rpc.invalid');
+    server.httpClient.post = async (_url: string, body: { id: number; method: string }) => {
+      expect(body.method).toBe('getLatestLedger');
+      return { data: { jsonrpc: '2.0', id: body.id, result: {
+        id: '09', protocolVersion: 30, sequence: 6425746, closeTime: '1798152389', headerXdr: PROTOCOL_30_HEADER, metadataXdr: protocol30Meta(),
+      } } };
+    };
+    const local = Keypair.random();
+    const f = fakeServer([local.publicKey()]);
+    f.server.getLatestLedger = () => server.getLatestLedger();
+    await expect(invoke(deps(f), f.contract, 'create_vault', [], [local])).resolves.toEqual({ hash: 'h', value: 7 });
+    expect(sentAuth(f.sent[0])[0].credentials().address().signatureExpirationLedger()).toBe(6425746 + 60);
+  });
 });
